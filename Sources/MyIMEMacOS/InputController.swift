@@ -6728,7 +6728,14 @@ final class InputController: IMKInputController {
         // Asking the client for the location can handle the next key event
         // before it returns, so the page is read from the candidates after it
         let anchor = locationCoordinator.candidateAnchor(for: sender)
-        guard let anchorFrame = anchor.location else {
+        // A placeholder in the middle of a composition does not take away
+        // the panel already shown for it: it stays where this composition
+        // was found while the location is asked for again. A panel not yet
+        // shown waits for a real location
+        let keptAnchor = anchor.shouldRetry && primaryCandidatePanel.isVisible
+            ? locationCoordinator.compositionAnchor
+            : nil
+        guard let anchorFrame = anchor.location ?? keptAnchor else {
             primaryCandidatePanel.hide()
             if anchor.shouldRetry {
                 scheduleCandidateLocationRetry(for: sender)
@@ -6738,7 +6745,12 @@ final class InputController: IMKInputController {
             )
             return
         }
-        cancelCandidateLocationRetry()
+        // A place kept after a placeholder is asked for again
+        if anchor.shouldRetry {
+            scheduleCandidateLocationRetry(for: sender)
+        } else {
+            cancelCandidateLocationRetry()
+        }
         let pageRange = LinearCandidateNavigator.pageRange(
             containing: selectedCandidateIndex ?? 0,
             pageSize: Self.maximumCandidateCount,
@@ -7386,8 +7398,11 @@ final class InputController: IMKInputController {
 
     private func dismissInputSessionPanels(
         using policy: InputPanelDismissalPolicy,
-        traceSource: String = "panels"
+        traceSource: String = "panels",
+        file: StaticString = #fileID,
+        line: UInt = #line
     ) {
+        notePanelDismissal("dismiss policy=\(policy)", file: file, line: line)
         trace("candidateGeneration.cancel", sender: client(), detail: "source=\(traceSource)")
         cancelInputCandidateSearches()
         candidateSearchCoordinator.cancel(.dictionaryDefinition)
@@ -8041,9 +8056,21 @@ final class InputController: IMKInputController {
         updateCandidateDeletionShortcutCapture()
     }
 
-    private func hideConversionPanels() {
+    private func hideConversionPanels(file: StaticString = #fileID, line: UInt = #line) {
+        notePanelDismissal("hideConversionPanels", file: file, line: line)
         cancelCandidateLocationRetry()
         panelCoordinator.hideConversionPanels()
+    }
+
+    /// With `PanelDiagnosticsEnabled`, where the candidate panel was closed
+    /// from while shown and the state of the composition then, never its
+    /// text
+    private func notePanelDismissal(_ reason: String, file: StaticString, line: UInt) {
+        guard primaryCandidatePanel.isVisible,
+              UserDefaults.standard.bool(forKey: "PanelDiagnosticsEnabled") else { return }
+        Self.lifecycleLogger.notice(
+            "PANELDIAG close \(reason, privacy: .public) at=\(String(describing: file), privacy: .public):\(line, privacy: .public) controller=\(self.controllerID, privacy: .public) bufferLength=\(self.inputBuffer.count, privacy: .public) revision=\(self.inputRevision, privacy: .public) selected=\(self.selectedCandidateIndex.map(String.init) ?? "none", privacy: .public) candidates=\(self.currentCandidates.count, privacy: .public)"
+        )
     }
 
     private func insertIntoInputBuffer(_ text: String) {

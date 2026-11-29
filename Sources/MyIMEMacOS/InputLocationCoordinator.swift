@@ -20,6 +20,11 @@ final class InputLocationCoordinator {
         anchorSession.compositionAnchor.map(String.init(describing:)) ?? "nil"
     }
 
+    /// Where this composition was last found, if it was
+    var compositionAnchor: NSRect? {
+        anchorSession.compositionAnchor
+    }
+
     var lastValidLocationDescription: String {
         anchorSession.lastValidLocation.map(String.init(describing:)) ?? "nil"
     }

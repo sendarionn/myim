@@ -1,5 +1,6 @@
 @preconcurrency import AppKit
 import MyIMECore
+import OSLog
 
 enum CandidateNavigationDirection: Equatable {
     case left
@@ -345,6 +346,23 @@ final class CandidatePanelController: NSObject {
     private var itemSizes: [NSSize] = []
     var onSelectionChanged: ((Int?) -> Void)?
 
+    /// Diagnostics of the panel appearing and disappearing, enabled with
+    /// `defaults write io.github.sendarionn.inputmethod.myime PanelDiagnosticsEnabled -bool true`;
+    /// they record where it was shown or hidden from, never the text
+    private static let diagnosticsKey = "PanelDiagnosticsEnabled"
+    private static let diagnosticsLogger = Logger(
+        subsystem: "io.github.sendarionn.inputmethod.myime",
+        category: "candidate-panel"
+    )
+    private let panelID = String(UInt(bitPattern: ObjectIdentifier(NSObject()).hashValue) % 100_000)
+
+    private func notePanelChange(_ change: String, file: StaticString, line: UInt) {
+        guard UserDefaults.standard.bool(forKey: Self.diagnosticsKey) else { return }
+        Self.diagnosticsLogger.notice(
+            "PANELDIAG \(change, privacy: .public) panel=\(self.panelID, privacy: .public) at=\(String(describing: file), privacy: .public):\(line, privacy: .public) rows=\(self.candidates.count, privacy: .public) frame=\(NSStringFromRect(self.panel.frame), privacy: .public)"
+        )
+    }
+
     override init() {
         collectionView = NSCollectionView()
         layout = NSCollectionViewFlowLayout()
@@ -417,16 +435,16 @@ final class CandidatePanelController: NSObject {
     }
 
     var isVisible: Bool {
-        panel.isVisible
+        isPanelShown
     }
 
     var auxiliaryFrames: [NSRect] {
-        guidePanel.isVisible ? [guidePanel.frame] : []
+        isGuideShown ? [guidePanel.frame] : []
     }
 
     var visibleFrame: NSRect? {
-        guard panel.isVisible else { return nil }
-        return guidePanel.isVisible
+        guard isPanelShown else { return nil }
+        return isGuideShown
             ? panel.frame.union(guidePanel.frame)
             : panel.frame
     }
@@ -443,11 +461,11 @@ final class CandidatePanelController: NSObject {
 
     /// 右隣のパネルが画面内へ収まるよう、候補パネル一式を左へ移動する
     func makeRoomOnRight(width: CGFloat, spacing: CGFloat) {
-        guard panel.isVisible,
+        guard isPanelShown,
               let visibleFrame = screenContaining(panel.frame)?.visibleFrame else {
             return
         }
-        let groupFrame = guidePanel.isVisible
+        let groupFrame = isGuideShown
             ? panel.frame.union(guidePanel.frame)
             : panel.frame
         let requestedShift = min(
@@ -461,7 +479,7 @@ final class CandidatePanelController: NSObject {
             x: panel.frame.minX + shift,
             y: panel.frame.minY
         ))
-        if guidePanel.isVisible {
+        if isGuideShown {
             guidePanel.setFrameOrigin(NSPoint(
                 x: guidePanel.frame.minX + shift,
                 y: guidePanel.frame.minY
@@ -470,8 +488,8 @@ final class CandidatePanelController: NSObject {
     }
 
     func contains(screenPoint: NSPoint) -> Bool {
-        (panel.isVisible && panel.frame.contains(screenPoint))
-            || (guidePanel.isVisible && guidePanel.frame.contains(screenPoint))
+        (isPanelShown && panel.frame.contains(screenPoint))
+            || (isGuideShown && guidePanel.frame.contains(screenPoint))
     }
 
     /// Beside `anchorFrame` with the tops aligned, on the right when this
@@ -497,7 +515,7 @@ final class CandidatePanelController: NSObject {
         let deltaX = x - panel.frame.minX
         let deltaY = y - panel.frame.minY
         panel.setFrameOrigin(NSPoint(x: x, y: y))
-        if guidePanel.isVisible {
+        if isGuideShown {
             guidePanel.setFrameOrigin(NSPoint(
                 x: guidePanel.frame.minX + deltaX,
                 y: guidePanel.frame.minY + deltaY
@@ -529,7 +547,7 @@ final class CandidatePanelController: NSObject {
         let deltaX = panelOrigin.x - panel.frame.minX
         let deltaY = panelOrigin.y - panel.frame.minY
         panel.setFrameOrigin(panelOrigin)
-        if guidePanel.isVisible {
+        if isGuideShown {
             guidePanel.setFrameOrigin(NSPoint(
                 x: guidePanel.frame.minX + deltaX,
                 y: guidePanel.frame.minY + deltaY
@@ -569,7 +587,7 @@ final class CandidatePanelController: NSObject {
         let deltaY = y - panel.frame.minY
         panel.setFrameOrigin(NSPoint(x: x, y: y))
         // A caption stays attached to its panel
-        guard guidePanel.isVisible else { return }
+        guard isGuideShown else { return }
         guidePanel.setFrameOrigin(NSPoint(
             x: guidePanel.frame.minX + deltaX,
             y: guidePanel.frame.minY + deltaY
@@ -582,7 +600,7 @@ final class CandidatePanelController: NSObject {
             x: panel.frame.minX + offset,
             y: panel.frame.minY
         ))
-        if guidePanel.isVisible {
+        if isGuideShown {
             guidePanel.setFrameOrigin(NSPoint(
                 x: guidePanel.frame.minX + offset,
                 y: guidePanel.frame.minY
@@ -602,12 +620,18 @@ final class CandidatePanelController: NSObject {
         isAccented: Bool = false,
         reservedRightWidth: CGFloat = 0,
         reservesEmptyRow: Bool = false,
-        minimumPanelText: String? = nil
+        minimumPanelText: String? = nil,
+        file: StaticString = #fileID,
+        line: UInt = #line
     ) {
+        let wasHidden = !isPanelShown
+        // Shown again for the same key, the panel is not taken off screen
+        isHidePending = false
         panel.contentView?.layer?.borderWidth = isAccented ? 2 : 0
         panel.contentView?.layer?.borderColor = isAccented
             ? NSColor.controlAccentColor.cgColor
             : NSColor.clear.cgColor
+        let previousRows = (self.candidates, self.accessories, self.inputCaretIndicators)
         self.candidates = candidates
         // What each candidate is decides its mark, never its text
         self.accessories = candidates.indices.map {
@@ -706,6 +730,7 @@ final class CandidatePanelController: NSObject {
             panelWidth = contentWidth
             guideWidth = shortcutGuideWidth
         }
+        let previousItemSizes = itemSizes
         itemSizes = candidates.map { _ in
             NSSize(width: panelWidth, height: Self.itemHeight)
         }
@@ -785,18 +810,36 @@ final class CandidatePanelController: NSObject {
             reservedRightWidth: reservedRightWidth
         )
 
-        collectionView.reloadData()
+        // Rows shown as they are are not loaded again, so moving the
+        // selection or a result that changes nothing does not redraw them
+        let rowsChanged = previousRows.0 != self.candidates
+            || previousRows.1 != self.accessories
+            || previousRows.2 != self.inputCaretIndicators
+        if rowsChanged || previousItemSizes != itemSizes || !panel.isVisible {
+            collectionView.reloadData()
+        }
         if let selectedIndex {
-            select(index: selectedIndex)
-        } else {
+            if collectionView.selectionIndexPaths != [IndexPath(item: selectedIndex, section: 0)] {
+                select(index: selectedIndex)
+            }
+        } else if !collectionView.selectionIndexPaths.isEmpty {
             clearSelection()
         }
-        panel.orderFrontRegardless()
+        // Brought to the front only when not already in front
+        Self.orderFrontIfNeeded(panel)
+        if wasHidden {
+            notePanelChange("show", file: file, line: line)
+        }
         if hasGuide {
-            guidePanel.orderFrontRegardless()
+            Self.orderFrontIfNeeded(guidePanel)
         } else {
             guidePanel.orderOut(nil)
         }
+    }
+
+    private static func orderFrontIfNeeded(_ panel: NSPanel) {
+        guard !panel.isVisible || !panel.occlusionState.contains(.visible) else { return }
+        panel.orderFrontRegardless()
     }
 
     func select(index: Int) {
@@ -876,10 +919,31 @@ final class CandidatePanelController: NSObject {
         collectionView.selectionIndexPaths = []
     }
 
-    func hide() {
-        panel.orderOut(nil)
-        guidePanel.orderOut(nil)
+    /// Closed as far as the input method can tell at once; on screen it
+    /// stays until the key being handled is done, so a panel shown again
+    /// for the same key, as when a commit offers next inputs or a typed
+    /// letter replaces them, never blinks out
+    func hide(file: StaticString = #fileID, line: UInt = #line) {
+        if isPanelShown {
+            notePanelChange("hide", file: file, line: line)
+        }
+        guard panel.isVisible || guidePanel.isVisible else { return }
+        guard !isHidePending else { return }
+        isHidePending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isHidePending else { return }
+            self.isHidePending = false
+            self.notePanelChange("offscreen", file: file, line: line)
+            self.panel.orderOut(nil)
+            self.guidePanel.orderOut(nil)
+        }
     }
+
+    /// A hide waiting for the end of the key being handled
+    private var isHidePending = false
+
+    private var isPanelShown: Bool { panel.isVisible && !isHidePending }
+    private var isGuideShown: Bool { guidePanel.isVisible && !isHidePending }
 
     private func itemSize(
         for candidate: String,
@@ -955,10 +1019,10 @@ final class CandidatePanelController: NSObject {
             x: panelX,
             y: min(max(panelY, visibleFrame.minY), visibleFrame.maxY - groupHeight)
         )
-        panel.setFrame(
-            NSRect(origin: panelOrigin, size: panelSize),
-            display: panel.isVisible
-        )
+        let panelFrame = NSRect(origin: panelOrigin, size: panelSize)
+        if panel.frame != panelFrame {
+            panel.setFrame(panelFrame, display: panel.isVisible)
+        }
         guard hasGuide else { return }
         let guideX = min(
             max(panelOrigin.x, visibleFrame.minX),
@@ -967,13 +1031,10 @@ final class CandidatePanelController: NSObject {
         let guideY = fitsBelow
             ? panelOrigin.y - Self.guideSpacing - guideSize.height
             : panelOrigin.y + panelSize.height + Self.guideSpacing
-        guidePanel.setFrame(
-            NSRect(
-                origin: NSPoint(x: guideX, y: guideY),
-                size: guideSize
-            ),
-            display: guidePanel.isVisible
-        )
+        let guideFrame = NSRect(origin: NSPoint(x: guideX, y: guideY), size: guideSize)
+        if guidePanel.frame != guideFrame {
+            guidePanel.setFrame(guideFrame, display: guidePanel.isVisible)
+        }
     }
 
     private func screenContaining(_ frame: NSRect) -> NSScreen? {
