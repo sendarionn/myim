@@ -13,6 +13,11 @@ public struct SKKComposition: Equatable, Sendable {
         typed = String(firstLetter)
     }
 
+    /// The keys as typed, as left by an edit
+    public init(typed: String) {
+        self.typed = typed
+    }
+
     /// The keys as romaji, which is what the composition holds
     public var romaji: String { typed.lowercased() }
 
@@ -76,19 +81,30 @@ public struct SKKComposition: Equatable, Sendable {
 /// okuri-ari entries for かk come first in the dictionaries' order, with the
 /// okurigana after them, whatever the ordinary ranking or learning; then
 /// the ordinary candidates of the whole reading that end in the okurigana
-/// and convert the stem, so 書く and 描く stay while 角 and かく go; then the
-/// kana. Nothing else is added: with no candidate, Return commits the keys
-/// as typed
+/// and convert the stem, so 書く and 描く stay while 角 and かく go. The
+/// reading in hiragana is never offered, and words chosen before go first
+/// by `recencyRanks`. Nothing else is added: with no candidate, Return
+/// commits the keys as typed
 public enum SKKCandidateComposer {
     public static func candidates(
         input: String,
         composition: SKKComposition,
         standard: [Candidate],
+        recencyRanks: [String: Int] = [:],
         okuriAri: (String) -> [String],
         converter: RomajiConverter = RomajiConverter()
     ) -> [Candidate] {
+        // The reading itself in hiragana is no conversion, so it is not
+        // offered; Return commits the keys as typed
+        let readingKana = converter.hiragana(from: composition.romaji)
+        func ranked(_ candidates: [Candidate]) -> [Candidate] {
+            let words = candidates.filter { $0.storageText != readingKana }
+            let order = CandidateRecencyOrderer.ordered(words.map(\.storageText), ranks: recencyRanks)
+            let byText = Dictionary(words.map { ($0.storageText, $0) }, uniquingKeysWith: { first, _ in first })
+            return order.compactMap { byText[$0] }
+        }
         // `standard` holds only words that read exactly as typed
-        guard composition.okuriganaStart != nil else { return standard }
+        guard composition.okuriganaStart != nil else { return ranked(standard) }
         // The okurigana are still being typed
         guard let reading = composition.reading(converter: converter) else { return [] }
         let stemKatakana = converter.katakana(from: composition.parts.stem)
@@ -112,11 +128,8 @@ public enum SKKCandidateComposer {
             else { continue }
             append(candidate)
         }
-        append(Candidate(
-            storageText: reading.stem + reading.okurigana,
-            source: .automaticKana,
-            reading: input
-        ))
-        return result
+        // Chosen before, a word goes first; the rest keep the dictionaries'
+        // order
+        return ranked(result)
     }
 }

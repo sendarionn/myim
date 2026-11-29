@@ -66,7 +66,7 @@ struct SKKCompositionTests {
             standard: standard,
             okuriAri: { $0 == "かk" ? ["書", "欠"] : [] }
         ).map(\.storageText)
-        #expect(candidates == ["書く", "欠く", "描く", "かく"])
+        #expect(candidates == ["書く", "欠く", "描く"])
     }
 
     /// 取り付け ranked first by ordinary conversion or learning still
@@ -87,9 +87,9 @@ struct SKKCompositionTests {
             ).map(\.storageText)
         }
         #expect(candidates(["取付", "取り付"])
-            == ["取付け", "取り付け", "鳥付け", "とりつけ"])
+            == ["取付け", "取り付け", "鳥付け"])
         #expect(candidates(["取り付", "取付"])
-            == ["取り付け", "取付け", "鳥付け", "とりつけ"])
+            == ["取り付け", "取付け", "鳥付け"])
         // Without okurigana marked the ordinary order stays
         #expect(SKKCandidateComposer.candidates(
             input: "toritsuke",
@@ -109,6 +109,39 @@ struct SKKCompositionTests {
         #expect(SKKCandidateComposer.candidates(
             input: "skk", composition: skk, standard: [], okuriAri: { _ in [] }
         ).isEmpty)
+    }
+
+    /// A word chosen before goes first, okuri-ari or not; the rest keep
+    /// the dictionaries' order
+    @Test
+    func wordsChosenBeforeGoFirst() {
+        let standard = ["書く", "描く"].map {
+            Candidate(storageText: $0, source: .systemDictionary, reading: "kaku")
+        }
+        func candidates(_ ranks: [String: Int]) -> [String] {
+            SKKCandidateComposer.candidates(
+                input: "kaku",
+                composition: composition("KaKu"),
+                standard: standard,
+                recencyRanks: ranks,
+                okuriAri: { $0 == "かk" ? ["書", "欠"] : [] }
+            ).map(\.storageText)
+        }
+        #expect(candidates([:]) == ["書く", "欠く", "描く"])
+        #expect(candidates(["描く": 10]) == ["描く", "書く", "欠く"])
+        #expect(candidates(["欠く": 3, "描く": 10]) == ["描く", "欠く", "書く"])
+    }
+
+    /// The reading in hiragana is no conversion; words mixing kana and kanji
+    /// and katakana words stay
+    @Test
+    func theReadingInHiraganaIsNotOffered() {
+        let standard = ["かんじ", "漢字", "カンジ", "感じ"].map {
+            Candidate(storageText: $0, source: .systemDictionary, reading: "kanji")
+        }
+        #expect(SKKCandidateComposer.candidates(
+            input: "kanji", composition: composition("Kanji"), standard: standard, okuriAri: { _ in [] }
+        ).map(\.storageText) == ["漢字", "カンジ", "感じ"])
     }
 
     @Test

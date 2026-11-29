@@ -5284,6 +5284,7 @@ final class InputController: IMKInputController {
             input: inputBuffer,
             composition: skkComposition,
             standard: standard,
+            recencyRanks: candidateSelectionRanks(for: candidateSelectionReading),
             okuriAri: { key in
                 let entries = Self.skkOkuriAriCandidates[key] ?? []
                 // Whether okuri-ari entries are loaded at all and found for
@@ -6999,20 +7000,23 @@ final class InputController: IMKInputController {
         resetCandidateFilters()
         clearSessionTranslationCandidates()
 
+        let bufferBefore = Array(inputBuffer)
         if inputSession.deleteBackward(unit: unit) {
             cancelCandidateLocationRetry()
         }
-        skkComposition?.shorten(to: inputBuffer.count)
-        if inputBuffer.isEmpty || skkComposition?.romaji != inputBuffer {
-            skkComposition = nil
+        // The keys left keep their capitals: what went is found where the
+        // composition before and after differ, wherever the cursor was
+        if let typed = skkComposition.map({ Array($0.typed) }) {
+            let after = Array(inputBuffer)
+            let kept = zip(bufferBefore, after).prefix { $0 == $1 }.count
+            let left = String(typed.prefix(kept) + typed.suffix(max(after.count - kept, 0)))
+            skkComposition = !after.isEmpty && left.lowercased() == inputBuffer
+                ? SKKComposition(typed: left)
+                : nil
         }
         selectedCandidateIndex = nil
         previewWindow.hide()
-        setMarkedText(
-            compositionPrefix + inputBuffer,
-            in: sender,
-            selectionOffset: compositionPrefix.utf16.count + inputCursor
-        )
+        updateMarkedText(in: sender)
         refreshCandidates(client: sender)
         logPanelSnapshot(event: "delete.after", sender: sender)
         return true
