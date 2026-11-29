@@ -66,7 +66,7 @@ struct SKKCompositionTests {
             standard: standard,
             okuriAri: { $0 == "かk" ? ["書", "欠"] : [] }
         ).map(\.storageText)
-        #expect(candidates == ["書く", "欠く", "描く", "かく", "KaKu"])
+        #expect(candidates == ["書く", "欠く", "描く", "かく"])
     }
 
     /// 取り付け ranked first by ordinary conversion or learning still
@@ -87,20 +87,20 @@ struct SKKCompositionTests {
             ).map(\.storageText)
         }
         #expect(candidates(["取付", "取り付"])
-            == ["取付け", "取り付け", "鳥付け", "とりつけ", "ToritsuKe"])
+            == ["取付け", "取り付け", "鳥付け", "とりつけ"])
         #expect(candidates(["取り付", "取付"])
-            == ["取り付け", "取付け", "鳥付け", "とりつけ", "ToritsuKe"])
+            == ["取り付け", "取付け", "鳥付け", "とりつけ"])
         // Without okurigana marked the ordinary order stays
         #expect(SKKCandidateComposer.candidates(
             input: "toritsuke",
             composition: composition("Toritsuke"),
             standard: standard,
             okuriAri: { _ in ["取付"] }
-        ).map(\.storageText) == ["取り付け", "取付け", "鳥付け", "取付", "Toritsuke"])
+        ).map(\.storageText) == ["取り付け", "取付け", "鳥付け", "取付"])
     }
 
-    /// Capitals alone mark no okurigana, so the ordinary candidates of the
-    /// reading are offered and the keys as typed close them
+    /// Capitals alone mark no okurigana; with no word of the reading there
+    /// is no candidate, and Return commits the keys as typed
     @Test
     func capitalsAloneKeepTheirCase() {
         let skk = composition("SKK")
@@ -108,7 +108,7 @@ struct SKKCompositionTests {
         #expect(skk.romaji == "skk")
         #expect(SKKCandidateComposer.candidates(
             input: "skk", composition: skk, standard: [], okuriAri: { _ in [] }
-        ).map(\.storageText) == ["SKK"])
+        ).isEmpty)
     }
 
     @Test
@@ -118,13 +118,15 @@ struct SKKCompositionTests {
         ).isEmpty)
     }
 
+    /// Without okurigana the words that read exactly as typed are offered,
+    /// and nothing is added to them
     @Test
     func withoutOkuriganaTheOrdinaryCandidatesStay() {
         let standard = [Candidate(storageText: "スウィフト", source: .systemDictionary)]
         let candidates = SKKCandidateComposer.candidates(
             input: "swift", composition: composition("Swift"), standard: standard, okuriAri: { _ in [] }
         ).map(\.storageText)
-        #expect(candidates == ["スウィフト", "Swift"])
+        #expect(candidates == ["スウィフト"])
     }
 
     @Test
@@ -145,5 +147,42 @@ struct SKKCompositionTests {
         let settings = InputFeatureSettings(defaults: defaults)
         #expect(!settings.isSKKModeEnabled)
         #expect(settings.isLiveConversionEnabled)
+    }
+}
+
+@Suite
+struct SKKExactReadingTests {
+    /// An SKK conversion asks only for words that read exactly as typed: no
+    /// completions, English or predictions come with them
+    @Test
+    func onlyWordsOfTheReadingAreOffered() {
+        let system = IndexedDictionaryEngine(
+            data: Data("kanji\t漢字\nkanji\t感じ\nkanjiru\t感じる\n".utf8)
+        )
+        let source = StandardConversionCandidateSource(
+            userEngine: LayeredConversionEngine(engines: []),
+            importedEngine: LayeredConversionEngine(engines: []),
+            basicEngine: ConversionEngine(entries: []),
+            symbolEngine: ConversionEngine(entries: []),
+            systemEngine: system,
+            verbInflectionGenerator: VerbInflectionCandidateGenerator(entries: [])
+        )
+        func texts(exact: Bool) -> [String] {
+            source.candidates(for: .init(
+                input: "kanji",
+                conversionReading: "kanji",
+                englishCandidates: ["kanjis"],
+                contextualCandidates: ["次"],
+                exactReadingOnly: exact
+            )).map { $0.storageText }
+        }
+        let ordinary = texts(exact: false)
+        #expect(ordinary.contains("感じる"))
+        #expect(ordinary.contains("kanjis"))
+        let skk = texts(exact: true)
+        #expect(skk.contains("漢字") && skk.contains("感じ"))
+        #expect(!skk.contains("感じる"))
+        #expect(!skk.contains("kanjis"))
+        #expect(!skk.contains("次"))
     }
 }

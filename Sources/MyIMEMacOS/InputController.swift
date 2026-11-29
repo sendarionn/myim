@@ -4731,13 +4731,15 @@ final class InputController: IMKInputController {
                 : [],
             selectionHistory: candidateSelectionHistoryStore.snapshot,
             contextualCandidates: contextualCandidates,
-            learningEnabled: Self.diagnosticConfiguration.enables(.learning)
+            learningEnabled: Self.diagnosticConfiguration.enables(.learning),
+            // An SKK conversion offers only what reads as it was typed
+            exactReadingOnly: skkTypedText != nil
         ))
         sourceDuration = performanceClock.now - sourceStart
         let presentationStart = performanceClock.now
         let conversionCandidates = skkCandidates(standard: orderedCandidates)
         replaceCurrentCandidates(with: CandidateListInsertion.inserting(
-            emojiCandidates(after: conversionCandidates),
+            skkTypedText == nil ? emojiCandidates(after: conversionCandidates) : [],
             into: conversionCandidates,
             afterFirst: Self.maximumCandidateCount
         ))

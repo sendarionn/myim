@@ -8,6 +8,10 @@ public struct StandardConversionCandidateContext: Sendable {
     public let selectionHistory: CandidateSelectionHistory
     public let contextualCandidates: [String]
     public let learningEnabled: Bool
+    /// Only words that read exactly as typed, from the dictionaries and
+    /// their inflections and compositions, as an SKK conversion asks; no
+    /// completions, English, numbers or predictions
+    public let exactReadingOnly: Bool
 
     public init(
         input: String,
@@ -18,7 +22,8 @@ public struct StandardConversionCandidateContext: Sendable {
         selectionHistory: CandidateSelectionHistory =
             CandidateSelectionHistory(),
         contextualCandidates: [String] = [],
-        learningEnabled: Bool = true
+        learningEnabled: Bool = true,
+        exactReadingOnly: Bool = false
     ) {
         self.input = input
         self.conversionReading = conversionReading
@@ -28,6 +33,7 @@ public struct StandardConversionCandidateContext: Sendable {
         self.selectionHistory = selectionHistory
         self.contextualCandidates = contextualCandidates
         self.learningEnabled = learningEnabled
+        self.exactReadingOnly = exactReadingOnly
     }
 }
 
@@ -299,21 +305,23 @@ public struct StandardConversionCandidateSource: Sendable {
                 compositionRanks: fullReadingRanks
             )
             : nil
+        let exact = context.exactReadingOnly
+        func unlessExact<Value>(_ values: [Value]) -> [Value] { exact ? [] : values }
         return CandidateAssembly().candidates(from: .init(
             reading: context.conversionReading,
             kana: kana,
             userExact: user.exact,
             learnedExact: learnedExact,
-            dateTime: context.javaScriptCandidates.filter {
+            dateTime: unlessExact(context.javaScriptCandidates.filter {
                 $0.kind == .dynamicDateTime
-            },
-            numericPrefix: numericPrefixes,
-            javaScript: context.javaScriptCandidates.filter {
+            }),
+            numericPrefix: unlessExact(numericPrefixes),
+            javaScript: unlessExact(context.javaScriptCandidates.filter {
                 $0.kind == .staticValue
-            }.map(\.value),
-            supplementaryJavaScript: context.javaScriptCandidates.filter {
+            }.map(\.value)),
+            supplementaryJavaScript: unlessExact(context.javaScriptCandidates.filter {
                 $0.kind == .supplementary
-            }.map(\.value),
+            }.map(\.value)),
             symbolExact: symbols.exact,
             basicExact: basic.exact,
             systemExact: system.exact.filter {
@@ -321,31 +329,31 @@ public struct StandardConversionCandidateSource: Sendable {
             } + moraicNExact,
             deferredSystemExact: deferredSystemExact,
             importedExact: imported.reading.exact,
-            importedSpelling: imported.spelling.exact,
+            importedSpelling: unlessExact(imported.spelling.exact),
             inflection: [],
             generatedInflections: generatedVerbInflections,
             generatedAdjectiveInflections: adjectiveInflections,
             particle: particles,
             generatedParticles: generatedParticles,
             particleBases: particleBases,
-            userPrefix: user.prefix,
-            learnedCompletion: context.selectionHistory.completions(
+            userPrefix: unlessExact(user.prefix),
+            learnedCompletion: unlessExact(context.selectionHistory.completions(
                 for: context.conversionReading,
                 limit: 8
-            ),
-            symbolPrefix: symbols.prefix,
-            systemPrefix: system.prefix,
-            basicPrefix: basic.prefix,
-            importedPrefix: imported.reading.prefix + imported.spelling.prefix,
-            english: context.englishCandidates,
-            japaneseEnglish: context.japaneseEnglishCandidates,
-            uppercase: caseCandidates,
+            )),
+            symbolPrefix: unlessExact(symbols.prefix),
+            systemPrefix: unlessExact(system.prefix),
+            basicPrefix: unlessExact(basic.prefix),
+            importedPrefix: unlessExact(imported.reading.prefix + imported.spelling.prefix),
+            english: unlessExact(context.englishCandidates),
+            japaneseEnglish: unlessExact(context.japaneseEnglishCandidates),
+            uppercase: unlessExact(caseCandidates),
             recencyRanks: combinedDirectRanks,
             secondaryRanks: secondaryRanks,
             inflectionBaseRanks: context.learningEnabled
                 ? context.selectionHistory.inflectionBaseRanks
                 : [:],
-            contextualCandidates: context.contextualCandidates,
+            contextualCandidates: unlessExact(context.contextualCandidates),
             prioritizeKana: kana.first?.count == 1,
             longVowelNotationProtectedCandidates:
                 longVowelNotationProtectedCandidates

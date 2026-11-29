@@ -69,15 +69,16 @@ public struct SKKComposition: Equatable, Sendable {
     }
 }
 
-/// Conversion candidates for an SKK composition. Without okurigana they are
-/// the ordinary candidates of the reading, in their order. With okurigana,
+/// Conversion candidates for an SKK composition, given `standard`, the
+/// ordinary words that read exactly as typed. Without okurigana they are
+/// those, in their order. With okurigana,
 /// as `KaKu`, the okurigana say what is meant, so the SKK dictionaries'
 /// okuri-ari entries for かk come first in the dictionaries' order, with the
 /// okurigana after them, whatever the ordinary ranking or learning; then
 /// the ordinary candidates of the whole reading that end in the okurigana
 /// and convert the stem, so 書く and 描く stay while 角 and かく go; then the
-/// kana. The keys as typed close the list, so a capitalized English word
-/// can still be entered
+/// kana. Nothing else is added: with no candidate, Return commits the keys
+/// as typed
 public enum SKKCandidateComposer {
     public static func candidates(
         input: String,
@@ -86,9 +87,8 @@ public enum SKKCandidateComposer {
         okuriAri: (String) -> [String],
         converter: RomajiConverter = RomajiConverter()
     ) -> [Candidate] {
-        guard composition.okuriganaStart != nil else {
-            return appendingTyped(composition.typed, to: standard, reading: input)
-        }
+        // `standard` holds only words that read exactly as typed
+        guard composition.okuriganaStart != nil else { return standard }
         // The okurigana are still being typed
         guard let reading = composition.reading(converter: converter) else { return [] }
         let stemKatakana = converter.katakana(from: composition.parts.stem)
@@ -117,17 +117,6 @@ public enum SKKCandidateComposer {
             source: .automaticKana,
             reading: input
         ))
-        return appendingTyped(composition.typed, to: result, reading: input)
-    }
-
-    private static func appendingTyped(
-        _ typed: String,
-        to candidates: [Candidate],
-        reading: String
-    ) -> [Candidate] {
-        guard !candidates.contains(where: { $0.storageText == typed }) else {
-            return candidates
-        }
-        return candidates + [Candidate(storageText: typed, source: .uppercase, reading: reading)]
+        return result
     }
 }
