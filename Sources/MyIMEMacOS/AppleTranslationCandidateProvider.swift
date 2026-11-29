@@ -30,11 +30,14 @@ final class AppleTranslationCandidateProvider {
         panel.ignoresMouseEvents = true
     }
 
-    func translateJapanese(
+    /// `text` from the language `sourceIdentifier` into `targetIdentifier`;
+    /// nil for a pair macOS does not translate
+    func translate(
         _ text: String,
+        sourceIdentifier: String,
         targetIdentifier: String
     ) async -> String? {
-        let sourceLanguage = Locale.Language(identifier: "ja")
+        let sourceLanguage = Locale.Language(identifier: sourceIdentifier)
         let targetLanguage = Locale.Language(identifier: targetIdentifier)
         let availability = LanguageAvailability()
         let status = await availability.status(

@@ -9,7 +9,7 @@ struct TranslationCandidateSourceTests {
             targetIdentifiers: ["en", "zh-Hans"]
         )
 
-        let groups = try await source.groups(for: "愛") { _, target in
+        let groups = try await source.groups(for: "愛") { _, _, target in
             target == "en" ? "love / affection" : "爱 / 爱情"
         }
 
@@ -25,7 +25,7 @@ struct TranslationCandidateSourceTests {
             targetIdentifiers: ["en", "fr"]
         )
 
-        let groups = try await source.groups(for: "テスト") { _, _ in
+        let groups = try await source.groups(for: "テスト") { _, _, _ in
             "test / test"
         }
 
@@ -39,7 +39,7 @@ struct TranslationCandidateSourceTests {
             targetIdentifiers: ["en", "zh-Hans", "ko"]
         )
 
-        let groups = try await source.groups(for: "愛") { _, target in
+        let groups = try await source.groups(for: "愛") { _, _, target in
             // Later languages answer sooner
             let delay: UInt64 = switch target {
             case "en": 3_000_000
@@ -57,7 +57,7 @@ struct TranslationCandidateSourceTests {
     func createsStructuredTranslationCandidates() async throws {
         let source = TranslationCandidateSource(targetIdentifiers: ["en"])
 
-        let groups = try await source.groups(for: "候補") { _, _ in
+        let groups = try await source.groups(for: "候補") { _, _, _ in
             "Candidate"
         }
 
@@ -76,7 +76,7 @@ struct TranslationCandidateSourceTests {
         )
 
         let groups = try await source.groups(for: "候補") {
-            input, target in
+            input, _, target in
             target == "en" ? nil : input
         }
 

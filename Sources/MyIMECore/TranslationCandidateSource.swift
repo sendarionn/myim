@@ -17,9 +17,11 @@ public struct TranslationCandidateGroup: Equatable, Sendable {
 }
 
 public struct TranslationCandidateSource: Sendable {
+    public let sourceIdentifier: String
     public let targetIdentifiers: [String]
 
-    public init(targetIdentifiers: [String]) {
+    public init(sourceIdentifier: String = "ja", targetIdentifiers: [String]) {
+        self.sourceIdentifier = sourceIdentifier
         self.targetIdentifiers = targetIdentifiers
     }
 
@@ -30,13 +32,14 @@ public struct TranslationCandidateSource: Sendable {
         for input: String,
         translate: (
             _ input: String,
+            _ sourceIdentifier: String,
             _ targetIdentifier: String
         ) async -> String?
     ) async throws -> [TranslationCandidateGroup] {
         var groups: [TranslationCandidateGroup] = []
         for targetIdentifier in targetIdentifiers {
             try Task.checkCancellation()
-            guard let translated = await translate(input, targetIdentifier)
+            guard let translated = await translate(input, sourceIdentifier, targetIdentifier)
             else {
                 continue
             }

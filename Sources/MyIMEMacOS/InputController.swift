@@ -2,6 +2,7 @@
 @preconcurrency import InputMethodKit
 import MyIMECore
 import MyIMELiveConversion
+import NaturalLanguage
 import OSLog
 
 @objc(MyIMEInputController)
@@ -3272,6 +3273,7 @@ final class InputController: IMKInputController {
         ) {
             updateTranslationCandidates(
                 for: candidate.commitText,
+                sources: candidate.sources,
                 destination: .standard,
                 client: sender
             )
@@ -6027,8 +6029,51 @@ final class InputController: IMKInputController {
         )
     }
 
+    /// Which way `text` is translated: a candidate in the first language
+    /// into the configured languages, one in another language into the
+    /// first language; nil where its language is not known well enough
+    private func translationDirection(
+        for text: String,
+        sources: Set<CandidateSourceKind>
+    ) -> TranslationDirection? {
+        TranslationDirection.resolve(
+            sourceIdentifier: CandidateLanguage.identifier(
+                for: text,
+                sources: sources,
+                isEnglishWord: Self.isEnglishWord,
+                recognize: Self.recognizeLanguage
+            ),
+            firstLanguageIdentifier: TranslationDirection.firstLanguageIdentifier(),
+            configuredTargets: Self.featureSettings.translationTargetLanguages.map(\.identifier)
+        )
+    }
+
+    /// Spelled as an English word or words, by the spelling dictionary the
+    /// English completions come from
+    private static func isEnglishWord(_ text: String) -> Bool {
+        guard text.unicodeScalars.allSatisfy({ $0.isASCII }) else { return false }
+        let misspelled = NSSpellChecker.shared.checkSpelling(
+            of: text,
+            startingAt: 0,
+            language: "en",
+            wrap: false,
+            inSpellDocumentWithTag: 0,
+            wordCount: nil
+        )
+        return misspelled.location == NSNotFound
+    }
+
+    private static func recognizeLanguage(_ text: String) -> (identifier: String, confidence: Double)? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let best = recognizer.languageHypotheses(withMaximum: 1).max(by: { $0.value < $1.value })
+        else { return nil }
+        return (best.key.rawValue, best.value)
+    }
+
     private func updateTranslationCandidates(
         for source: String,
+        sources: Set<CandidateSourceKind> = [],
         destination: TranslationCandidateDestination,
         client sender: Any
     ) {
@@ -6041,10 +6086,11 @@ final class InputController: IMKInputController {
         if case .fuzzy = destination {
             candidateSearchCoordinator.cancel(.fuzzy)
         }
-        let translates = Self.diagnosticConfiguration.enables(.translation)
+        let direction = Self.diagnosticConfiguration.enables(.translation)
             && Self.featureSettings.isAppleTranslationEnabled
-            && source.containsJapaneseText
-            && !Self.featureSettings.translationTargetLanguages.isEmpty
+            ? translationDirection(for: source, sources: sources)
+            : nil
+        let translates = direction != nil
         if translationCandidateSession.transition(
             toSourceIn: destination.channel,
             translates: translates
@@ -6054,7 +6100,7 @@ final class InputController: IMKInputController {
             )
             hideTranslationCandidatePanels()
         }
-        guard translates else {
+        guard let direction else {
             logTranslationDiagnostics(
                 "skip untranslated channel=\(destination.channel)"
             )
@@ -6062,7 +6108,7 @@ final class InputController: IMKInputController {
         }
         logTranslationDiagnostics("start channel=\(destination.channel)")
         panelCoordinator.reserveTranslationCandidateSpace(
-            languageCount: Self.featureSettings.translationTargetLanguages.count,
+            languageCount: direction.targetIdentifiers.count,
             onLeft: destination.channel.extendsLeft
         )
         guard let asyncSnapshot = currentInputSessionSnapshot() else {
@@ -6070,7 +6116,8 @@ final class InputController: IMKInputController {
         }
         trace("translation.start", sender: sender, detail: "source=\(source)")
         let translationSource = AppleTranslationCandidateSource(
-            targetIdentifiers: Self.featureSettings.translationTargetLanguages.map(\.identifier)
+            sourceIdentifier: direction.sourceIdentifier,
+            targetIdentifiers: direction.targetIdentifiers
         )
         candidateSearchCoordinator.start(
             .translation,
@@ -6083,11 +6130,14 @@ final class InputController: IMKInputController {
                 guard let self else { return false }
                 // The result belongs to the candidate selected now, in the
                 // same candidate group
+                // and is still translated the same way, as the languages
+                // may have changed meanwhile
                 let sourceIsStillSelected = self.currentTranslationSource
                     == TranslationSource(
                         text: source,
                         channel: destination.channel
                     )
+                    && self.translationDirection(for: source, sources: sources) == direction
                 self.logTranslationDiagnostics(
                     "result \(sourceIsStillSelected ? "accepted" : "rejected") channel=\(destination.channel)"
                 )
@@ -6106,9 +6156,11 @@ final class InputController: IMKInputController {
                     detail: "source=\(source) languages=\(groups.map(\.targetIdentifier)) count=\(groups.map(\.candidates.count))"
                 )
                 let channel = destination.channel
+                // Kept by the language too, as the same text may be
+                // translated another way
                 self.translationCandidateSession.store(
                     groups,
-                    for: source,
+                    for: "\(direction.sourceIdentifier)\u{1F}\(source)",
                     channel: channel
                 )
                 switch destination {
@@ -6127,6 +6179,7 @@ final class InputController: IMKInputController {
                         beside: self.primaryCandidatePanel.rowFrame(at: sourceRow)
                             ?? self.primaryCandidatePanel.frame,
                         channel: channel,
+                        languageCount: direction.targetIdentifiers.count,
                         client: sender
                     )
                 case .fuzzy:
@@ -6159,6 +6212,7 @@ final class InputController: IMKInputController {
                         } ?? self.secondaryCandidatePanel.visibleFrame
                             ?? self.primaryCandidatePanel.frame,
                         channel: channel,
+                        languageCount: direction.targetIdentifiers.count,
                         client: sender
                     )
                 }
@@ -6185,6 +6239,7 @@ final class InputController: IMKInputController {
         for source: String,
         beside sourceFrame: NSRect,
         channel: TranslationCandidateChannel,
+        languageCount: Int,
         client sender: Any
     ) {
         let visibleGroups = groups.map {
@@ -6193,8 +6248,7 @@ final class InputController: IMKInputController {
         let shownCount = panelCoordinator.showTranslationCandidates(
             TranslationPanelContent.panels(
                 for: visibleGroups,
-                configuredLanguageCount: Self.featureSettings
-                    .translationTargetLanguages.count
+                configuredLanguageCount: languageCount
             ).map {
                 (candidates: $0.candidates, caption: $0.caption)
             },
