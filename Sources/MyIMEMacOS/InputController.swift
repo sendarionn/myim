@@ -1859,6 +1859,14 @@ final class InputController: IMKInputController {
             "activated client=\(self.lifecycleCoordinator.clientBundleIdentifier ?? "unknown", privacy: .public) pid=\(ProcessInfo.processInfo.processIdentifier, privacy: .public) build=\(build, privacy: .public) commit=\(commit, privacy: .public) controller=\(self.controllerID, privacy: .public) sessionGeneration=\(activation.globalGeneration, privacy: .public) bufferLength=\(self.inputBuffer.count, privacy: .public) resumed=\(resumesTransientDeactivation, privacy: .public) deactivationDuration=\(activation.deactivationDuration ?? -1, privacy: .public) appGeneration=\(self.lifecycleCoordinator.applicationGeneration ?? 0, privacy: .public)"
         )
         trace("activateServer", sender: sender)
+        if Self.featureSettings.isAppleTranslationEnabled {
+            let first = TranslationDirection.firstLanguageIdentifier()
+            let targets = Self.featureSettings.translationTargetLanguages.map(\.identifier)
+                .filter { $0 != first }
+            TranslationPairAvailability.checkOnce(
+                pairs: targets.map { (first, $0) } + targets.map { ($0, first) }
+            )
+        }
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -6106,10 +6114,19 @@ final class InputController: IMKInputController {
         if case .fuzzy = destination {
             candidateSearchCoordinator.cancel(.fuzzy)
         }
-        let direction = Self.diagnosticConfiguration.enables(.translation)
+        // Pairs macOS was found not to translate are left out, so no room
+        // is made for a panel that never comes
+        let direction = (Self.diagnosticConfiguration.enables(.translation)
             && Self.featureSettings.isAppleTranslationEnabled
             ? translationDirection(for: source, sources: sources, languageIdentifier: languageIdentifier)
-            : nil
+            : nil).flatMap { direction -> TranslationDirection? in
+                let targets = direction.targetIdentifiers.filter {
+                    !TranslationPairAvailability.isUnavailable(from: direction.sourceIdentifier, to: $0)
+                }
+                return targets.isEmpty
+                    ? nil
+                    : TranslationDirection(sourceIdentifier: direction.sourceIdentifier, targetIdentifiers: targets)
+            }
         let translates = direction != nil
         if translationCandidateSession.transition(
             toSourceIn: destination.channel,
@@ -6727,7 +6744,14 @@ final class InputController: IMKInputController {
         )
         // Asking the client for the location can handle the next key event
         // before it returns, so the page is read from the candidates after it
+        let revisionBeforeAnchor = inputRevision
         let anchor = locationCoordinator.candidateAnchor(for: sender)
+        if revisionBeforeAnchor != inputRevision,
+           UserDefaults.standard.bool(forKey: "PanelDiagnosticsEnabled") {
+            Self.lifecycleLogger.notice(
+                "PANELDIAG reentered during location query revision=\(revisionBeforeAnchor, privacy: .public)->\(self.inputRevision, privacy: .public) controller=\(self.controllerID, privacy: .public)"
+            )
+        }
         // A placeholder in the middle of a composition does not take away
         // the panel already shown for it: it stays where this composition
         // was found while the location is asked for again. A panel not yet

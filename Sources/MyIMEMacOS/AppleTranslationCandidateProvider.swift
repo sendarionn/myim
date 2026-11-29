@@ -9,6 +9,56 @@ private final class TranslationHostPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// Language pairs macOS was found not to translate, as not supported or
+/// not downloaded, kept for the process so their panels are not made room
+/// for; a launch asks again, as after the languages are downloaded
+enum TranslationPairAvailability {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var unavailable: Set<String> = []
+
+    static func isUnavailable(from source: String, to target: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return unavailable.contains(key(source, target))
+    }
+
+    static func record(from source: String, to target: String, available: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if available {
+            unavailable.remove(key(source, target))
+        } else {
+            unavailable.insert(key(source, target))
+        }
+    }
+
+    private static func key(_ source: String, _ target: String) -> String {
+        "\(source)>\(target)"
+    }
+
+    nonisolated(unsafe) private static var hasChecked = false
+
+    /// Asks once per launch which of the pairs macOS translates, so the
+    /// first candidate chosen is not made room for in vain
+    static func checkOnce(pairs: [(source: String, target: String)]) {
+        lock.lock()
+        let checks = !hasChecked
+        hasChecked = true
+        lock.unlock()
+        guard checks, #available(macOS 15.0, *) else { return }
+        Task.detached {
+            let availability = LanguageAvailability()
+            for pair in pairs {
+                let status = await availability.status(
+                    from: Locale.Language(identifier: pair.source),
+                    to: Locale.Language(identifier: pair.target)
+                )
+                record(from: pair.source, to: pair.target, available: status == .installed)
+            }
+        }
+    }
+}
+
 @available(macOS 15.0, *)
 @MainActor
 final class AppleTranslationCandidateProvider {
@@ -43,6 +93,12 @@ final class AppleTranslationCandidateProvider {
         let status = await availability.status(
             from: sourceLanguage,
             to: targetLanguage
+        )
+        // Not translated here until languages are downloaded
+        TranslationPairAvailability.record(
+            from: sourceIdentifier,
+            to: targetIdentifier,
+            available: status == .installed
         )
         guard status != .unsupported else { return nil }
         guard status != .supported else { return nil }

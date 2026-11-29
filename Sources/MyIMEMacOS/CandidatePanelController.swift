@@ -356,8 +356,12 @@ final class CandidatePanelController: NSObject {
     )
     private let panelID = String(UInt(bitPattern: ObjectIdentifier(NSObject()).hashValue) % 100_000)
 
+    private var isDiagnosing: Bool {
+        UserDefaults.standard.bool(forKey: Self.diagnosticsKey)
+    }
+
     private func notePanelChange(_ change: String, file: StaticString, line: UInt) {
-        guard UserDefaults.standard.bool(forKey: Self.diagnosticsKey) else { return }
+        guard isDiagnosing else { return }
         Self.diagnosticsLogger.notice(
             "PANELDIAG \(change, privacy: .public) panel=\(self.panelID, privacy: .public) at=\(String(describing: file), privacy: .public):\(line, privacy: .public) rows=\(self.candidates.count, privacy: .public) frame=\(NSStringFromRect(self.panel.frame), privacy: .public)"
         )
@@ -625,6 +629,9 @@ final class CandidatePanelController: NSObject {
         line: UInt = #line
     ) {
         let wasHidden = !isPanelShown
+        let wasOnScreen = panel.isVisible
+        let frameBefore = panel.frame
+        let cancelledHide = isHidePending
         // Shown again for the same key, the panel is not taken off screen
         isHidePending = false
         panel.contentView?.layer?.borderWidth = isAccented ? 2 : 0
@@ -800,6 +807,31 @@ final class CandidatePanelController: NSObject {
         panel.contentView?.layer?.borderColor = isAccented
             ? NSColor.controlAccentColor.cgColor
             : NSColor.clear.cgColor
+        // A panel on screen changes all at once: the rows are loaded and
+        // laid out before it is resized or moved, and nothing in between is
+        // drawn, so it never shows empty or with the rows of before
+        if panel.isVisible {
+            panel.disableScreenUpdatesUntilFlush()
+            guidePanel.disableScreenUpdatesUntilFlush()
+        }
+        // Rows shown as they are are not loaded again, so moving the
+        // selection or a result that changes nothing does not redraw them
+        let rowsChanged = previousRows.0 != self.candidates
+            || previousRows.1 != self.accessories
+            || previousRows.2 != self.inputCaretIndicators
+        let reloads = rowsChanged || previousItemSizes != itemSizes || !panel.isVisible
+        if reloads {
+            collectionView.reloadData()
+            collectionView.layoutSubtreeIfNeeded()
+        }
+        if let selectedIndex {
+            if collectionView.selectionIndexPaths != [IndexPath(item: selectedIndex, section: 0)] {
+                select(index: selectedIndex)
+            }
+        } else if !collectionView.selectionIndexPaths.isEmpty {
+            clearSelection()
+        }
+
         positionPanels(
             near: anchorFrame,
             visibleFrame: visibleFrame,
@@ -809,26 +841,24 @@ final class CandidatePanelController: NSObject {
             reservedPanelHeight: reservedPanelHeight,
             reservedRightWidth: reservedRightWidth
         )
-
-        // Rows shown as they are are not loaded again, so moving the
-        // selection or a result that changes nothing does not redraw them
-        let rowsChanged = previousRows.0 != self.candidates
-            || previousRows.1 != self.accessories
-            || previousRows.2 != self.inputCaretIndicators
-        if rowsChanged || previousItemSizes != itemSizes || !panel.isVisible {
-            collectionView.reloadData()
-        }
-        if let selectedIndex {
-            if collectionView.selectionIndexPaths != [IndexPath(item: selectedIndex, section: 0)] {
-                select(index: selectedIndex)
-            }
-        } else if !collectionView.selectionIndexPaths.isEmpty {
-            clearSelection()
-        }
         // Brought to the front only when not already in front
+        let ordersFront = !panel.isVisible || !panel.occlusionState.contains(.visible)
         Self.orderFrontIfNeeded(panel)
         if wasHidden {
             notePanelChange("show", file: file, line: line)
+        }
+        if isDiagnosing {
+            let laidOutNow = collectionView.visibleItems().count
+            let detail = "update reload=\(reloads) rowsChanged=\(rowsChanged) frameChanged=\(frameBefore != panel.frame) orderFront=\(ordersFront) wasOnScreen=\(wasOnScreen) cancelledHide=\(cancelledHide) selected=\(selectedIndex.map(String.init) ?? "none") window=\(panel.windowNumber) occlusionVisible=\(panel.occlusionState.contains(.visible)) itemsNow=\(laidOutNow)"
+            notePanelChange(detail, file: file, line: line)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.notePanelChange(
+                    "nextRunLoop items=\(self.collectionView.visibleItems().count) onScreen=\(self.panel.isVisible)",
+                    file: file,
+                    line: line
+                )
+            }
         }
         if hasGuide {
             Self.orderFrontIfNeeded(guidePanel)
@@ -930,10 +960,15 @@ final class CandidatePanelController: NSObject {
         guard panel.isVisible || guidePanel.isVisible else { return }
         guard !isHidePending else { return }
         isHidePending = true
+        let requested = Date()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isHidePending else { return }
             self.isHidePending = false
-            self.notePanelChange("offscreen", file: file, line: line)
+            self.notePanelChange(
+                "offscreen afterMs=\(Int(Date().timeIntervalSince(requested) * 1000))",
+                file: file,
+                line: line
+            )
             self.panel.orderOut(nil)
             self.guidePanel.orderOut(nil)
         }
@@ -1021,7 +1056,7 @@ final class CandidatePanelController: NSObject {
         )
         let panelFrame = NSRect(origin: panelOrigin, size: panelSize)
         if panel.frame != panelFrame {
-            panel.setFrame(panelFrame, display: panel.isVisible)
+            panel.setFrame(panelFrame, display: false)
         }
         guard hasGuide else { return }
         let guideX = min(
@@ -1033,7 +1068,7 @@ final class CandidatePanelController: NSObject {
             : panelOrigin.y + panelSize.height + Self.guideSpacing
         let guideFrame = NSRect(origin: NSPoint(x: guideX, y: guideY), size: guideSize)
         if guidePanel.frame != guideFrame {
-            guidePanel.setFrame(guideFrame, display: guidePanel.isVisible)
+            guidePanel.setFrame(guideFrame, display: false)
         }
     }
 
