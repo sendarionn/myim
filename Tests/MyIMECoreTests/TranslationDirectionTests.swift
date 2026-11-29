@@ -19,10 +19,27 @@ struct TranslationDirectionTests {
         )
     }
 
+    /// Kana are Japanese, and kanji the Japanese dictionaries gave; other
+    /// kanji, as Chinese may be, are told by the recognizer or not at all
     @Test
     func japaneseIsToldByItsKanaAndKanji() {
         #expect(language("りんご") == "ja")
-        #expect(language("林檎") == "ja")
+        #expect(language("林檎", sources: [.systemDictionary]) == "ja")
+        #expect(language("苹果", recognized: ("zh-Hans", 0.9)) == "zh")
+        #expect(language("苹果", recognized: ("zh-Hans", 0.3)) == nil)
+    }
+
+    /// The language a candidate's source gives comes first, as for a
+    /// translation into Chinese
+    @Test
+    func aLanguageTheSourceGivesComesFirst() {
+        #expect(CandidateLanguage.identifier(
+            for: "苹果",
+            sources: [.translation],
+            languageIdentifier: "zh-Hans",
+            isEnglishWord: { _ in false },
+            recognize: { _ in nil }
+        ) == "zh")
     }
 
     /// A candidate made as English is English; a word of letters is

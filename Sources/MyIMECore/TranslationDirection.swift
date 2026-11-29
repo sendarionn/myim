@@ -36,29 +36,50 @@ public struct TranslationDirection: Equatable, Sendable {
     }
 }
 
-/// The language of a candidate, guessed only where it can be told: Japanese
-/// by its kana and kanji, English for a candidate made as English, and
-/// otherwise a word that is not romaji, by a dictionary of English words
-/// or a confident recognizer. A word of letters alone is not taken for
-/// English, so romaji typed for Japanese is not translated
+/// The language of a candidate, guessed only where it can be told: the
+/// language its source gives, as a translation's, comes first; English for
+/// a candidate made as English; Japanese for kana, and for kanji from the
+/// Japanese dictionaries and conversions; kanji from elsewhere, as Chinese
+/// may be, and a word of letters that is not romaji by a dictionary of
+/// English words or a confident recognizer. A word of letters alone is not
+/// taken for English, so romaji typed for Japanese is not translated
 public enum CandidateLanguage {
     public static let minimumConfidence = 0.6
+
+    /// Sources that say nothing of a candidate's language
+    private static let foreignOrUnknownSources: Set<CandidateSourceKind> = [
+        .unspecified, .englishCompletion, .japaneseEnglishDictionary,
+        .translation, .uppercase, .emoji
+    ]
 
     public static func identifier(
         for text: String,
         sources: Set<CandidateSourceKind> = [],
+        languageIdentifier: String? = nil,
         isEnglishWord: (String) -> Bool,
         recognize: (String) -> (identifier: String, confidence: Double)?
     ) -> String? {
+        if let languageIdentifier {
+            return Locale.Language(identifier: languageIdentifier).languageCode?.identifier
+                ?? languageIdentifier
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.unicodeScalars.contains(where: CharacterSet.letters.contains) else {
             return nil
         }
-        if trimmed.unicodeScalars.contains(where: isJapanese) {
-            return "ja"
-        }
         if !sources.isDisjoint(with: [.englishCompletion, .japaneseEnglishDictionary]) {
             return "en"
+        }
+        if trimmed.unicodeScalars.contains(where: isKana) {
+            return "ja"
+        }
+        if trimmed.unicodeScalars.contains(where: isKanji) {
+            // Kanji the Japanese dictionaries gave are Japanese; others may
+            // be Chinese and are told by the recognizer, or left alone
+            if !sources.subtracting(foreignOrUnknownSources).isEmpty {
+                return "ja"
+            }
+            return confident(recognize(trimmed))
         }
         // Letters that read as romaji may be Japanese typed as it is
         if RomajiConverter().hiragana(from: trimmed.lowercased().filter { !$0.isWhitespace }) != nil {
@@ -67,14 +88,24 @@ public enum CandidateLanguage {
         if isEnglishWord(trimmed) {
             return "en"
         }
-        guard let recognized = recognize(trimmed),
-              recognized.confidence >= minimumConfidence else { return nil }
-        return recognized.identifier
+        return confident(recognize(trimmed))
     }
 
-    private static func isJapanese(_ scalar: Unicode.Scalar) -> Bool {
+    private static func confident(
+        _ recognized: (identifier: String, confidence: Double)?
+    ) -> String? {
+        guard let recognized, recognized.confidence >= minimumConfidence else { return nil }
+        return Locale.Language(identifier: recognized.identifier).languageCode?.identifier
+            ?? recognized.identifier
+    }
+
+    private static func isKana(_ scalar: Unicode.Scalar) -> Bool {
+        (0x3040...0x30FF).contains(scalar.value)
+    }
+
+    private static func isKanji(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF:
+        case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF:
             true
         default:
             false

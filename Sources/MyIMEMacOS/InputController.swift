@@ -781,10 +781,6 @@ final class InputController: IMKInputController {
             return false
         }
 
-        // A capital typed with Shift in SKK mode starts an SKK conversion
-        // only with nothing being typed
-        let startsSKK = startsSKKConversion(event, characters: characters)
-
         // A conversion shown by itself and worked on is committed before
         // typing on, so the corrections are kept
         if isLiveAutoPreviewWorkedOn, let shown = livePreview?.text {
@@ -796,6 +792,11 @@ final class InputController: IMKInputController {
             recordSelectedCandidate()
             commit(selectedValue + compositionSuffix, to: sender)
         }
+
+        // A capital typed with Shift in SKK mode starts an SKK conversion
+        // only with nothing being typed, as after the candidate chosen was
+        // committed above
+        let startsSKK = startsSKKConversion(event, characters: characters)
 
         let isASCIIInput = characters.unicodeScalars.allSatisfy {
             (0x21...0x7e).contains($0.value)
@@ -3274,6 +3275,7 @@ final class InputController: IMKInputController {
             updateTranslationCandidates(
                 for: candidate.commitText,
                 sources: candidate.sources,
+                languageIdentifier: candidate.languageIdentifier,
                 destination: .standard,
                 client: sender
             )
@@ -4804,6 +4806,10 @@ final class InputController: IMKInputController {
             && !inputBuffer.isEmpty
     }
 
+    /// The letters the last live conversion was asked for; conversions of
+    /// letters since changed are skipped on the queue
+    private static let latestLiveConversionInput = LatestLiveConversionInput()
+
     /// Live conversion runs once the letters read as enough kana, counted
     /// without the converter, and not after Esc gave it up; until then only
     /// ordinary conversion is used
@@ -4851,7 +4857,11 @@ final class InputController: IMKInputController {
             presentLiveConversion(client: sender)
             return
         }
+        Self.latestLiveConversionInput.set(input)
         Self.liveConversionQueue.async { [weak self] in
+            // Letters typed on since make this conversion useless; it is
+            // not run, so neither the next one nor Return waits for it
+            guard Self.latestLiveConversionInput.get() == input else { return }
             let result = engine.convert(romaji: input)
             DispatchQueue.main.async {
                 guard let self, self.runsLiveConversion,
@@ -4883,6 +4893,7 @@ final class InputController: IMKInputController {
               liveConversion.candidates(for: inputBuffer).isEmpty,
               let engine = Self.liveConversionEngine else { return }
         let input = inputBuffer
+        Self.latestLiveConversionInput.set(input)
         let result = Self.liveConversionQueue.sync {
             engine.convert(romaji: input)
         }
@@ -5839,8 +5850,11 @@ final class InputController: IMKInputController {
             fuzzyCandidate.storageText,
             in: .fuzzy
         ) {
+            // Fuzzy candidates are Japanese words found for a corrected
+            // reading
             updateTranslationCandidates(
                 for: fuzzyCandidate.storageText,
+                sources: [.fuzzyCandidate],
                 destination: .fuzzy(reading: fuzzyCandidate.reading),
                 client: sender
             )
@@ -6037,12 +6051,14 @@ final class InputController: IMKInputController {
     /// first language; nil where its language is not known well enough
     private func translationDirection(
         for text: String,
-        sources: Set<CandidateSourceKind>
+        sources: Set<CandidateSourceKind>,
+        languageIdentifier: String? = nil
     ) -> TranslationDirection? {
         TranslationDirection.resolve(
             sourceIdentifier: CandidateLanguage.identifier(
                 for: text,
                 sources: sources,
+                languageIdentifier: languageIdentifier,
                 isEnglishWord: Self.isEnglishWord,
                 recognize: Self.recognizeLanguage
             ),
@@ -6077,6 +6093,7 @@ final class InputController: IMKInputController {
     private func updateTranslationCandidates(
         for source: String,
         sources: Set<CandidateSourceKind> = [],
+        languageIdentifier: String? = nil,
         destination: TranslationCandidateDestination,
         client sender: Any
     ) {
@@ -6091,7 +6108,7 @@ final class InputController: IMKInputController {
         }
         let direction = Self.diagnosticConfiguration.enables(.translation)
             && Self.featureSettings.isAppleTranslationEnabled
-            ? translationDirection(for: source, sources: sources)
+            ? translationDirection(for: source, sources: sources, languageIdentifier: languageIdentifier)
             : nil
         let translates = direction != nil
         if translationCandidateSession.transition(
@@ -6140,7 +6157,9 @@ final class InputController: IMKInputController {
                         text: source,
                         channel: destination.channel
                     )
-                    && self.translationDirection(for: source, sources: sources) == direction
+                    && self.translationDirection(
+                        for: source, sources: sources, languageIdentifier: languageIdentifier
+                    ) == direction
                 self.logTranslationDiagnostics(
                     "result \(sourceIsStillSelected ? "accepted" : "rejected") channel=\(destination.channel)"
                 )
@@ -6455,9 +6474,20 @@ final class InputController: IMKInputController {
             candidateDisplayValue(candidate),
             candidateValueForCommit(candidate)
         ]
-        let removesDictionaryEntry = userDictionaryStore.canRemove(
-            candidate: candidate
+        // Only the registration of the reading typed goes; the same text
+        // registered under another reading stays, and one that cannot be
+        // told apart is not removed
+        let dictionaryReadings = UserDictionaryEditor.sourceReadings(
+            of: candidate,
+            typedReading: UserDictionaryLookupReading.resolve(
+                conversionReading: conversionReading,
+                originalInput: inputBuffer
+            ),
+            in: userDictionaryStore.entries
         )
+        let removesDictionaryEntry = Set(dictionaryReadings.map {
+            RomajiCanonicalizer.canonicalInput(from: $0)
+        }).count == 1
         let removesHistory = candidateSelectionHistoryStore.containsAny(
             historyCandidates
         )
@@ -6477,6 +6507,11 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return
         }
+        // Made from several registrations, none of them is removed; the beep
+        // says so even when what was learned of the candidate goes
+        if sourceEntries.count > 1 || (!removesDictionaryEntry && dictionaryReadings.count > 1) {
+            NSSound.beep()
+        }
 
         do {
             if let sourceEntry {
@@ -6492,7 +6527,10 @@ final class InputController: IMKInputController {
                 rebuildConversionEngine()
             }
             if removesDictionaryEntry {
-                try userDictionaryStore.remove(candidate: candidate)
+                try userDictionaryStore.remove(
+                    candidate: candidate,
+                    matchingReadings: dictionaryReadings
+                )
                 do {
                     try nextInputCandidateCoordinator.suppressLearnedCandidate(
                         candidateValueForCommit(candidate)
@@ -7000,19 +7038,22 @@ final class InputController: IMKInputController {
         resetCandidateFilters()
         clearSessionTranslationCandidates()
 
-        let bufferBefore = Array(inputBuffer)
+        let lengthBefore = inputBuffer.count
+        let cursorBefore = inputCursor
         if inputSession.deleteBackward(unit: unit) {
             cancelCandidateLocationRetry()
         }
-        // The keys left keep their capitals: what went is found where the
-        // composition before and after differ, wherever the cursor was
-        if let typed = skkComposition.map({ Array($0.typed) }) {
-            let after = Array(inputBuffer)
-            let kept = zip(bufferBefore, after).prefix { $0 == $1 }.count
-            let left = String(typed.prefix(kept) + typed.suffix(max(after.count - kept, 0)))
-            skkComposition = !after.isEmpty && left.lowercased() == inputBuffer
-                ? SKKComposition(typed: left)
-                : nil
+        // The keys left keep their capitals: the letters before the cursor
+        // that went are removed from the keys as typed too
+        if var composition = skkComposition {
+            let removed = lengthBefore - inputBuffer.count
+            if removed > 0, cursorBefore >= removed,
+               composition.remove(cursorBefore - removed..<cursorBefore),
+               !inputBuffer.isEmpty, composition.romaji == inputBuffer {
+                skkComposition = composition
+            } else {
+                skkComposition = nil
+            }
         }
         selectedCandidateIndex = nil
         previewWindow.hide()
@@ -8497,5 +8538,24 @@ private extension String {
                 false
             }
         }
+    }
+}
+
+/// The letters the last live conversion was asked for, shared with the
+/// conversion queue
+private final class LatestLiveConversionInput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = ""
+
+    func set(_ input: String) {
+        lock.lock()
+        value = input
+        lock.unlock()
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }

@@ -47,6 +47,17 @@ public struct SKKComposition: Equatable, Sendable {
         typed = String(typed.prefix(length))
     }
 
+    /// The keys in `range` deleted, the rest kept as typed; false, with
+    /// nothing changed, when the range is not among the keys
+    @discardableResult
+    public mutating func remove(_ range: Range<Int>) -> Bool {
+        var keys = Array(typed)
+        guard range.lowerBound >= 0, range.upperBound <= keys.count else { return false }
+        keys.removeSubrange(range)
+        typed = String(keys)
+        return true
+    }
+
     /// The romaji before and after the okurigana mark
     public var parts: (stem: String, okurigana: String) {
         let romaji = Array(self.romaji)
@@ -86,6 +97,23 @@ public struct SKKComposition: Equatable, Sendable {
 /// by `recencyRanks`. Nothing else is added: with no candidate, Return
 /// commits the keys as typed
 public enum SKKCandidateComposer {
+    /// One candidate per text, in the order first found, keeping where
+    /// each of the same text came from, as an okuri-ari entry and the
+    /// ordinary dictionary both
+    static func merged(_ candidates: [Candidate]) -> [Candidate] {
+        var result: [Candidate] = []
+        var indexByText: [String: Int] = [:]
+        for candidate in candidates {
+            if let index = indexByText[candidate.storageText] {
+                result[index] = result[index].mergingOrigins(from: candidate)
+            } else {
+                indexByText[candidate.storageText] = result.count
+                result.append(candidate)
+            }
+        }
+        return result
+    }
+
     public static func candidates(
         input: String,
         composition: SKKComposition,
@@ -98,22 +126,19 @@ public enum SKKCandidateComposer {
         // offered; Return commits the keys as typed
         let readingKana = converter.hiragana(from: composition.romaji)
         func ranked(_ candidates: [Candidate]) -> [Candidate] {
-            let words = candidates.filter { $0.storageText != readingKana }
-            let order = CandidateRecencyOrderer.ordered(words.map(\.storageText), ranks: recencyRanks)
-            let byText = Dictionary(words.map { ($0.storageText, $0) }, uniquingKeysWith: { first, _ in first })
-            return order.compactMap { byText[$0] }
+            let words = merged(candidates.filter { $0.storageText != readingKana })
+            let byText = Dictionary(uniqueKeysWithValues: words.map { ($0.storageText, $0) })
+            return CandidateRecencyOrderer.ordered(words.map(\.storageText), ranks: recencyRanks)
+                .compactMap { byText[$0] }
         }
         // `standard` holds only words that read exactly as typed
         guard composition.okuriganaStart != nil else { return ranked(standard) }
         // The okurigana are still being typed
         guard let reading = composition.reading(converter: converter) else { return [] }
         let stemKatakana = converter.katakana(from: composition.parts.stem)
-        var seen = Set<String>()
         var result: [Candidate] = []
         func append(_ candidate: Candidate) {
-            if seen.insert(candidate.storageText).inserted {
-                result.append(candidate)
-            }
+            result.append(candidate)
         }
         for word in okuriAri(reading.okuriAriKey) {
             append(Candidate(

@@ -219,3 +219,39 @@ struct SKKExactReadingTests {
         #expect(!skk.contains("次"))
     }
 }
+
+@Suite
+struct SKKCompositionEditTests {
+    /// Keys deleted from the middle go by their place, not by their letter,
+    /// so the capitals left stay where they were
+    @Test
+    func deletingKeysKeepsTheCapitalsLeft() {
+        var keys = SKKComposition(typed: "AaA")
+        let removedMiddle = keys.remove(1..<2)
+        #expect(removedMiddle)
+        #expect(keys.typed == "AA")
+        var kaku = SKKComposition(typed: "KaKu")
+        let removedLast = kaku.remove(3..<4)
+        #expect(removedLast)
+        #expect(kaku.typed == "KaK")
+        #expect(kaku.okuriganaStart == 2)
+        let removedBeyond = kaku.remove(2..<9)
+        #expect(!removedBeyond)
+        #expect(kaku.typed == "KaK")
+    }
+
+    /// The same word from an okuri-ari entry and the ordinary dictionary is
+    /// shown once, keeping where it came from both ways
+    @Test
+    func theSameWordKeepsBothOrigins() throws {
+        var composition = SKKComposition(firstLetter: "K")
+        for key in "aKu" { composition.type(key) }
+        let standard = [Candidate(storageText: "書く", source: .systemDictionary, reading: "kaku")]
+        let candidates = SKKCandidateComposer.candidates(
+            input: "kaku", composition: composition, standard: standard, okuriAri: { _ in ["書"] }
+        )
+        #expect(candidates.map(\.storageText) == ["書く"])
+        let kaku = try #require(candidates.first)
+        #expect(kaku.hasSource(.importedDictionary) && kaku.hasSource(.systemDictionary))
+    }
+}

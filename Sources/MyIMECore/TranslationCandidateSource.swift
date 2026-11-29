@@ -45,7 +45,8 @@ public struct TranslationCandidateSource: Sendable {
             }
             var seen = Set<String>()
             let candidates = TranslationCandidateNormalizer.wordCandidates(
-                from: translated
+                from: translated,
+                targetIdentifier: targetIdentifier
             )
             .filter { $0 != input && seen.insert($0).inserted }
             .map {
@@ -53,7 +54,8 @@ public struct TranslationCandidateSource: Sendable {
                     storageText: $0,
                     source: .translation,
                     reading: input,
-                    attributes: [.generated]
+                    attributes: [.generated],
+                    languageIdentifier: targetIdentifier
                 )
             }
             guard !candidates.isEmpty else { continue }

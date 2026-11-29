@@ -47,6 +47,9 @@ public struct CandidateOrigin: Equatable, Sendable {
     /// Words the candidate is made from other than an inflection's base,
     /// as 私 of the composition 私は
     public let baseWords: [CandidateBaseWord]
+    /// The language the candidate is in, where its source says, as for a
+    /// translation
+    public let languageIdentifier: String?
 
     public init(
         source: CandidateSourceKind,
@@ -54,7 +57,8 @@ public struct CandidateOrigin: Equatable, Sendable {
         isLearnable: Bool = false,
         attributes: Attributes = [],
         inflectionBase: InflectionBaseIdentity? = nil,
-        baseWords: [CandidateBaseWord] = []
+        baseWords: [CandidateBaseWord] = [],
+        languageIdentifier: String? = nil
     ) {
         self.source = source
         self.reading = reading
@@ -62,6 +66,7 @@ public struct CandidateOrigin: Equatable, Sendable {
         self.attributes = attributes
         self.inflectionBase = inflectionBase
         self.baseWords = baseWords
+        self.languageIdentifier = languageIdentifier
     }
 }
 
@@ -81,6 +86,7 @@ public struct Candidate: Equatable, Sendable {
         attributes: CandidateOrigin.Attributes = [],
         inflectionBase: InflectionBaseIdentity? = nil,
         baseWords: [CandidateBaseWord] = [],
+        languageIdentifier: String? = nil,
         priority: Int? = nil,
         contextualMetadata: [String: String] = [:]
     ) {
@@ -91,7 +97,8 @@ public struct Candidate: Equatable, Sendable {
             isLearnable: isLearnable,
             attributes: attributes,
             inflectionBase: inflectionBase,
-            baseWords: baseWords
+            baseWords: baseWords,
+            languageIdentifier: languageIdentifier
         )]
         self.priority = priority
         self.contextualMetadata = contextualMetadata
@@ -133,6 +140,11 @@ public struct Candidate: Equatable, Sendable {
 
     public var selectionHistoryValue: String? {
         allowsSelectionHistory ? storageText : dynamicPreferenceID
+    }
+
+    /// The language a source of the candidate says it is in
+    public var languageIdentifier: String? {
+        origins.lazy.compactMap(\.languageIdentifier).first
     }
 
     public var uniqueInflectionBase: InflectionBaseIdentity? {

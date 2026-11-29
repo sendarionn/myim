@@ -249,6 +249,38 @@ public enum UserDictionaryEditor {
         }
     }
 
+    /// The readings `candidate` is registered under that the reading typed
+    /// finds it by: those equal to it, or failing them, those it begins,
+    /// as for a completion. Other readings of the same text are not among
+    /// them, so removing by these leaves them
+    public static func sourceReadings(
+        of candidate: String,
+        typedReading: String,
+        in entries: [DictionaryEntry]
+    ) -> [String] {
+        let typed = Set(
+            RomajiCanonicalizer.legacyLongVowelLookupInputs(from: typedReading)
+                .map { RomajiCanonicalizer.canonicalInput(from: $0) }
+        )
+        let registered = entries.filter { entry in
+            entry.candidates.contains { matches(stored: $0, candidate: candidate) }
+        }
+        let exact = registered.filter {
+            typed.contains(RomajiCanonicalizer.canonicalInput(from: $0.input))
+        }
+        let found = exact.isEmpty
+            ? registered.filter { entry in
+                let reading = RomajiCanonicalizer.canonicalInput(from: entry.input)
+                return typed.contains { reading.hasPrefix($0) }
+            }
+            : exact
+        var readings: [String] = []
+        for entry in found where !readings.contains(entry.input) {
+            readings.append(entry.input)
+        }
+        return readings
+    }
+
     private static func matches(stored: String, candidate: String) -> Bool {
         stored == candidate
             || DictionaryCandidateRepresentation.display(from: stored) == candidate

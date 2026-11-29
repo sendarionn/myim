@@ -28,10 +28,26 @@ struct TranslationCandidateNormalizerTests {
         #expect(TranslationCandidateNormalizer.wordCandidate(from: "to think") == "to think")
     }
 
+    /// English loses only the capital of a sentence's first word; words
+    /// written in capitals of their own keep them
     @Test
-    func lowercasesEveryTranslationCandidate() {
+    func englishKeepsItsOwnCapitals() {
         #expect(TranslationCandidateNormalizer.wordCandidates(
-            from: "LOVE / Wi-Fi; API Client"
-        ) == ["love", "wi-fi", "api client"])
+            from: "Apple / Wi-Fi; API Client; NASA"
+        ) == ["apple", "Wi-Fi", "API Client", "NASA"])
+    }
+
+    /// Other languages keep their spelling and articles
+    @Test
+    func otherLanguagesKeepTheirSpelling() {
+        #expect(TranslationCandidateNormalizer.wordCandidates(
+            from: "Buch", targetIdentifier: "de"
+        ) == ["Buch"])
+        #expect(TranslationCandidateNormalizer.wordCandidate(
+            from: "Die Katze", targetIdentifier: "de"
+        ) == "Die Katze")
+        #expect(TranslationCandidateNormalizer.wordCandidate(
+            from: "りんご", targetIdentifier: "ja"
+        ) == "りんご")
     }
 }
