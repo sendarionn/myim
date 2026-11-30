@@ -93,6 +93,36 @@ struct StandardConversionCandidateSourceTests {
         #expect(candidates.suffix(2).map(\.storageText) == ["Code", "CODE"])
     }
 
+    @Test(arguments: [
+        ("ringo", "apple", CandidateSourceKind.japaneseEnglishDictionary),
+        ("beauti", "beautiful", .englishCompletion),
+        ("game", "game", .englishCompletion)
+    ])
+    func routesEnglishCandidatesBackToJapanese(
+        reading: String, text: String, origin: CandidateSourceKind
+    ) throws {
+        let candidates = makeSource().candidates(for: .init(
+            input: reading,
+            conversionReading: reading,
+            englishCandidates: origin == .englishCompletion ? [text] : [],
+            japaneseEnglishCandidates: origin == .japaneseEnglishDictionary ? [text] : []
+        ))
+        let candidate = try #require(candidates.first { $0.commitText == text })
+        #expect(candidate.hasSource(origin))
+        let language = CandidateLanguage.identifier(
+            for: candidate.commitText,
+            sources: candidate.sources,
+            languageIdentifier: candidate.languageIdentifier,
+            isEnglishWord: { _ in false },
+            recognize: { _ in nil }
+        )
+        #expect(TranslationDirection.resolve(
+            sourceIdentifier: language,
+            firstLanguageIdentifier: "ja",
+            configuredTargets: ["en", "ko"]
+        ) == .init(sourceIdentifier: "en", targetIdentifiers: ["ja"]))
+    }
+
     @Test
     func keepsDirectTimeFormatsInStandardCandidates() {
         let candidates = makeSource().candidates(for: .init(

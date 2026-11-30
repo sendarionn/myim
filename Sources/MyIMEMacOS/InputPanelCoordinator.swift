@@ -325,7 +325,10 @@ final class InputPanelCoordinator {
         onLeft: Bool,
         near anchorFrame: NSRect
     ) -> Int {
-        hideTranslationCandidates()
+        // Reuse the panels already on screen when the source changes.
+        for window in translationCandidates.dropFirst(panels.count) {
+            window.hide()
+        }
         while translationCandidates.count < panels.count {
             translationCandidates.append(CandidatePanelController())
         }

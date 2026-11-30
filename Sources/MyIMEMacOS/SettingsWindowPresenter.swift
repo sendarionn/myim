@@ -1,7 +1,31 @@
 @preconcurrency import AppKit
+import SwiftUI
 
 final class SettingsWindowPresenter {
     private var window: NSWindow?
+
+#if canImport(Translation)
+    @available(macOS 15.0, *)
+    func prepareTranslationLanguages(firstLanguage: String, languages: [String]) {
+        guard let window, window.attachedSheet == nil, let language = languages.first else {
+            return
+        }
+        let sheet = NSWindow()
+        sheet.contentViewController = NSHostingController(rootView:
+            TranslationLanguagePreparationView(
+                firstLanguage: firstLanguage,
+                languages: languages,
+                close: { [weak window] in
+                    if let window, let sheet = window.attachedSheet {
+                        window.endSheet(sheet)
+                    }
+                },
+                language: language
+            )
+        )
+        window.beginSheet(sheet)
+    }
+#endif
 
     func show(
         near inputFrame: NSRect,

@@ -97,6 +97,7 @@ enum SettingsWindowBuilder {
         let toggleEnglishCompletion: Selector
         let toggleJapaneseEnglishCandidates: Selector
         let toggleAppleTranslation: Selector
+        let prepareTranslationLanguages: Selector
         let toggleTranslationLanguage: Selector
         let toggleNextInputPrediction: Selector
         let toggleFuzzyCandidates: Selector
@@ -173,6 +174,11 @@ enum SettingsWindowBuilder {
             target: target,
             to: stack
         )
+        if #available(macOS 15.0, *) {
+            addButtons([
+                ("翻訳言語データを準備", actions.prepareTranslationLanguages)
+            ], target: target, to: stack)
+        }
         addSection("履歴・学習", to: stack)
         addButtons([
             ("入力履歴を削除", actions.clearInputHistory),

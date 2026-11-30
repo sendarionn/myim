@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import os
 
 #if canImport(Translation)
 import Translation
@@ -9,62 +10,21 @@ private final class TranslationHostPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Language pairs macOS was found not to translate, as not supported or
-/// not downloaded, kept for the process so their panels are not made room
-/// for; a launch asks again, as after the languages are downloaded
-enum TranslationPairAvailability {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var unavailable: Set<String> = []
-
-    static func isUnavailable(from source: String, to target: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return unavailable.contains(key(source, target))
-    }
-
-    static func record(from source: String, to target: String, available: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        if available {
-            unavailable.remove(key(source, target))
-        } else {
-            unavailable.insert(key(source, target))
-        }
-    }
-
-    private static func key(_ source: String, _ target: String) -> String {
-        "\(source)>\(target)"
-    }
-
-    nonisolated(unsafe) private static var hasChecked = false
-
-    /// Asks once per launch which of the pairs macOS translates, so the
-    /// first candidate chosen is not made room for in vain
-    static func checkOnce(pairs: [(source: String, target: String)]) {
-        lock.lock()
-        let checks = !hasChecked
-        hasChecked = true
-        lock.unlock()
-        guard checks, #available(macOS 15.0, *) else { return }
-        Task.detached {
-            let availability = LanguageAvailability()
-            for pair in pairs {
-                let status = await availability.status(
-                    from: Locale.Language(identifier: pair.source),
-                    to: Locale.Language(identifier: pair.target)
-                )
-                record(from: pair.source, to: pair.target, available: status == .installed)
-            }
-        }
-    }
-}
-
 @available(macOS 15.0, *)
 @MainActor
 final class AppleTranslationCandidateProvider {
+    private static let logger = Logger(subsystem: "com.sendarionn.myim", category: "translation")
     private let panel: TranslationHostPanel
     private let host: NSHostingController<AnyView>
     private var pendingCompletion: ((String?) -> Void)?
+
+    static func availability(from source: String, to target: String) async
+        -> LanguageAvailability.Status {
+        await LanguageAvailability().status(
+            from: Locale.Language(identifier: source),
+            to: Locale.Language(identifier: target)
+        )
+    }
 
     init() {
         host = NSHostingController(rootView: AnyView(EmptyView()))
@@ -89,32 +49,18 @@ final class AppleTranslationCandidateProvider {
     ) async -> String? {
         let sourceLanguage = Locale.Language(identifier: sourceIdentifier)
         let targetLanguage = Locale.Language(identifier: targetIdentifier)
-        let availability = LanguageAvailability()
-        let status = await availability.status(
-            from: sourceLanguage,
-            to: targetLanguage
-        )
-        // Not translated here until languages are downloaded
-        TranslationPairAvailability.record(
-            from: sourceIdentifier,
-            to: targetIdentifier,
-            available: status == .installed
-        )
-        guard status != .unsupported else { return nil }
-        guard status != .supported else { return nil }
-
-        if status == .installed {
-            if #available(macOS 26.0, *) {
-                let session = TranslationSession(
-                    installedSource: sourceLanguage,
-                    target: targetLanguage
-                )
-                do {
-                    let response = try await session.translate(text)
-                    return response.targetText
-                } catch {
-                    return nil
-                }
+        guard !Task.isCancelled else { return nil }
+        if #available(macOS 26.0, *) {
+            let session = TranslationSession(
+                installedSource: sourceLanguage,
+                target: targetLanguage
+            )
+            do {
+                let response = try await session.translate(text)
+                return response.targetText
+            } catch {
+                Self.logFailure(error, from: sourceIdentifier, to: targetIdentifier)
+                return nil
             }
         }
 
@@ -130,7 +76,13 @@ final class AppleTranslationCandidateProvider {
                         sourceLanguage: sourceLanguage,
                         targetLanguage: targetLanguage
                     ) { [weak self] result in
-                        self?.finishPendingTranslation(with: result)
+                        switch result {
+                        case .success(let translated):
+                            self?.finishPendingTranslation(with: translated)
+                        case .failure(let error):
+                            Self.logFailure(error, from: sourceIdentifier, to: targetIdentifier)
+                            self?.finishPendingTranslation(with: nil)
+                        }
                     }
                 )
                 panel.alphaValue = 0
@@ -142,6 +94,11 @@ final class AppleTranslationCandidateProvider {
                 self?.finishPendingTranslation(with: nil)
             }
         }
+    }
+
+    private static func logFailure(_ error: Error, from source: String, to target: String) {
+        let failure = error as NSError
+        logger.error("requestFailed from=\(source, privacy: .public) to=\(target, privacy: .public) domain=\(failure.domain, privacy: .public) code=\(failure.code)")
     }
 
     private func finishPendingTranslation(with result: String?) {
@@ -160,7 +117,7 @@ private struct AppleTranslationRequestView: View {
     let text: String
     let sourceLanguage: Locale.Language
     let targetLanguage: Locale.Language
-    let completion: (String?) -> Void
+    let completion: (Result<String, Error>) -> Void
     @State private var completed = false
 
     var body: some View {
@@ -171,15 +128,105 @@ private struct AppleTranslationRequestView: View {
             ) { session in
                 guard !completed else { return }
                 do {
-                    try await session.prepareTranslation()
+                    guard await LanguageAvailability().status(
+                        from: sourceLanguage, to: targetLanguage
+                    ) == .installed, !Task.isCancelled else {
+                        completion(.failure(CancellationError()))
+                        return
+                    }
                     let translated = try await session.translate(text)
                     completed = true
-                    completion(translated.targetText)
+                    completion(.success(translated.targetText))
                 } catch {
                     completed = true
-                    completion(nil)
+                    completion(.failure(error))
                 }
             }
+    }
+}
+
+@available(macOS 15.0, *)
+struct TranslationLanguagePreparationView: View {
+    let firstLanguage: String
+    let languages: [String]
+    let close: () -> Void
+    @State var language: String
+    @State private var reversed = false
+    @State private var status: LanguageAvailability.Status?
+    @State private var configuration: TranslationSession.Configuration?
+    @State private var message: String?
+
+    private var source: String { reversed ? language : firstLanguage }
+    private var target: String { reversed ? firstLanguage : language }
+    private var pair: String { "\(source)>\(target)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("言語", selection: $language) {
+                ForEach(languages, id: \.self) { identifier in
+                    Text(name(identifier)).tag(identifier)
+                }
+            }
+            Picker("方向", selection: $reversed) {
+                Text("\(name(firstLanguage)) → \(name(language))").tag(false)
+                Text("\(name(language)) → \(name(firstLanguage))").tag(true)
+            }
+            Text(message ?? statusText)
+            HStack {
+                Button("閉じる", action: close)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("ダウンロード") {
+                    message = nil
+                    configuration = .init(
+                        source: Locale.Language(identifier: source),
+                        target: Locale.Language(identifier: target)
+                    )
+                }
+                .disabled(status != .supported || configuration != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .disabled(configuration != nil)
+        .task(id: pair) {
+            status = nil
+            message = nil
+            await refreshStatus()
+        }
+        .translationTask(configuration) { session in
+            do {
+                try await session.prepareTranslation()
+                await refreshStatus()
+                if status == .supported {
+                    message = "言語データを準備中"
+                }
+            } catch {
+                message = "言語データを準備できませんでした"
+            }
+            configuration = nil
+        }
+    }
+
+    private var statusText: String {
+        switch status {
+        case .installed: "利用可能"
+        case .supported: "言語データが必要"
+        case .unsupported: "非対応の言語ペア"
+        default: "確認中"
+        }
+    }
+
+    private func refreshStatus() async {
+        let result = await AppleTranslationCandidateProvider.availability(
+            from: source, to: target
+        )
+        guard !Task.isCancelled else { return }
+        status = result
+    }
+
+    private func name(_ identifier: String) -> String {
+        Locale.current.localizedString(forLanguageCode: identifier) ?? identifier
     }
 }
 #endif
