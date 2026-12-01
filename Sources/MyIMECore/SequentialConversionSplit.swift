@@ -3,8 +3,8 @@
 /// without retyping the rest
 ///
 /// Only symbols are split at, and only where the symbol cannot belong to
-/// the words around it, so `example.com`, `3.14`, `14:30`, `a-to`, and
-/// `hello,world` stay whole. Input the existing conversions take as a whole,
+/// the words around it, so `example.com`, `3.14`, `14:30`, and `a-to`
+/// stay whole. Input the existing conversions take as a whole,
 /// such as `1,000`, `100cm`, or `1+2=`, is not split either
 public struct SequentialConversionSplit: Equatable, Sendable {
     /// Punctuation split off the end of a word
@@ -54,13 +54,9 @@ public struct SequentialConversionSplit: Equatable, Sendable {
               let index = firstBoundary(in: characters) else {
             return nil
         }
-        if !isCarried {
-            // A calculation, mail address, or whole conversion stays one unit
-            guard characters.last != "=",
-                  !characters.contains("@"),
-                  !convertsAsWhole(input) else {
-                return nil
-            }
+        guard !hasStructuralSymbols(input),
+              isCarried || !convertsAsWhole(input) else {
+            return nil
         }
         return Self(
             unit: String(characters[..<index]),
@@ -91,11 +87,14 @@ public struct SequentialConversionSplit: Equatable, Sendable {
         convertsAsGroup: (String) -> Bool
     ) -> Self? {
         let run = characters.prefix(while: isSymbol)
-        let unitLength: Int
-        if run.count > 1, convertsAsGroup(String(run)) {
-            unitLength = run.count
-        } else {
-            unitLength = 1
+        var unitLength = 1
+        if run.count > 1 {
+            for count in stride(from: run.count, through: 2, by: -1) {
+                if convertsAsGroup(String(run.prefix(count))) {
+                    unitLength = count
+                    break
+                }
+            }
         }
         guard unitLength < characters.count else { return nil }
         return Self(
@@ -131,13 +130,24 @@ public struct SequentialConversionSplit: Equatable, Sendable {
             if character == ",", previous.isNumber, next?.isNumber == true {
                 continue
             }
-            // A symbol between letters may be a word or a typo such as
-            // `a=to`, so only one beside a number is split at
-            if previous.isNumber || next?.isNumber == true {
-                return index
-            }
+            return index
         }
         return nil
+    }
+
+    private static func hasStructuralSymbols(_ input: String) -> Bool {
+        if input.contains(where: { "@/\\=".contains($0) })
+            || input.lowercased() == "c++" {
+            return true
+        }
+        // A fragment or query can follow a bare domain without a scheme.
+        let host = input.prefix { $0 != "?" && $0 != "#" }
+        guard host.count < input.count,
+              let dot = host.lastIndex(of: "."),
+              dot != host.startIndex else { return false }
+        let topLevelDomain = host[host.index(after: dot)...]
+        return topLevelDomain.count >= 2
+            && topLevelDomain.allSatisfy { $0.isASCII && $0.isLetter }
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {

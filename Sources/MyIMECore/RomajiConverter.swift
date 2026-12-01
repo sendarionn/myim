@@ -3,12 +3,15 @@ import Foundation
 public struct RomajiConverter: Sendable {
     public init() {}
 
-    public func hiragana(from input: String) -> String? {
+    public func hiragana(from input: String, preservingUnconverted: Bool = false) -> String? {
         guard !input.isEmpty else {
             return nil
         }
 
-        let source = Array(input.lowercased())
+        let original = preservingUnconverted ? Array(input) : []
+        let source = preservingUnconverted
+            ? original.map { $0.isASCII ? Character($0.lowercased()) : $0 }
+            : Array(input.lowercased())
         var result = ""
         var index = 0
 
@@ -29,7 +32,10 @@ public struct RomajiConverter: Sendable {
             }
 
             if source[index] == "n" {
-                if index + 1 == source.count {
+                let next = index + 1 < source.count ? source[index + 1] : nil
+                if next == nil || preservingUnconverted && next.map({
+                    !($0.isASCII && $0.isLetter) && $0 != "'" && $0 != "-"
+                }) == true {
                     // The n after an n read as ん waits for the vowel of
                     // な行, so kann reads かん until kanno makes it かんの
                     if index == 0 || source[index - 1] != "n" {
@@ -38,7 +44,7 @@ public struct RomajiConverter: Sendable {
                     index += 1
                     continue
                 }
-                let next = source[index + 1]
+                guard let next else { return nil }
                 if next == "'" {
                     result.append("ん")
                     index += 2
@@ -67,15 +73,17 @@ public struct RomajiConverter: Sendable {
                 }
             }
             if !matched {
-                return nil
+                guard preservingUnconverted else { return nil }
+                result.append(original[index])
+                index += 1
             }
         }
 
         return result
     }
 
-    public func katakana(from input: String) -> String? {
-        guard let hiragana = hiragana(from: input) else {
+    public func katakana(from input: String, preservingUnconverted: Bool = false) -> String? {
+        guard let hiragana = hiragana(from: input, preservingUnconverted: preservingUnconverted) else {
             return nil
         }
 

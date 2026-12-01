@@ -39,8 +39,8 @@ public struct InputSession: Equatable, Sendable {
     public private(set) var inputRevision: UInt = 0
     public private(set) var input = ""
     public private(set) var cursorPosition = 0
-    /// The input is punctuation left after the text before it was
-    /// committed; any edit makes it ordinary input again
+    /// The input contains units waiting after a commit. Editing starts
+    /// boundary detection again on the edited input.
     public private(set) var carriesRemainder = false
 
     public init() {}

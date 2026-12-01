@@ -37,6 +37,7 @@ public struct CandidateOrigin: Equatable, Sendable {
 
         public static let generated = Self(rawValue: 1 << 0)
         public static let preservesLongVowelNotation = Self(rawValue: 1 << 1)
+        public static let replacesWholeConversionUnit = Self(rawValue: 1 << 2)
     }
 
     public let source: CandidateSourceKind
@@ -110,6 +111,13 @@ public struct Candidate: Equatable, Sendable {
 
     public var commitText: String {
         DictionaryCandidateRepresentation.value(from: storageText)
+    }
+
+    public func commitText(appendingConversionSuffix suffix: String) -> String {
+        if hasSource(.liveConversion) || hasAttribute(.replacesWholeConversionUnit) {
+            return commitText
+        }
+        return commitText + suffix
     }
 
     public var hasDistinctCommitText: Bool {

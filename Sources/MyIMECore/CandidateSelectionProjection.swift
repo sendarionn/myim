@@ -38,8 +38,9 @@ public enum CandidateSelectionProjection {
     public static func markedText(
         for candidate: Candidate,
         prefix: String = "",
+        conversionSuffix: String = "",
         suffix: String = ""
     ) -> String {
-        prefix + candidate.commitText + suffix
+        prefix + candidate.commitText(appendingConversionSuffix: conversionSuffix) + suffix
     }
 }

@@ -22,7 +22,7 @@ struct SequentialConversionSplitTests {
     }
 
     @Test(arguments: [
-        "example.com", "3.14", "hello,world", "yu-za-", ",", "!?",
+        "example.com", "3.14", "yu-za-", ",", "!?",
         "100.", "e.g", "watashiha", "14:30"
     ])
     func keepsInputWithoutTrailingTextPunctuation(input: String) {
@@ -154,17 +154,23 @@ struct SequentialConversionSplitTests {
     // MARK: Numbers and symbols
 
     /// Every split keeps the input whole and in order
-    @Test(arguments: [
+    static let unitExamples: [(String, [String])] = [
         ("123+456", ["123", "+", "456"]),
         ("100*200", ["100", "*", "200"]),
         ("123#456", ["123", "#", "456"]),
         ("100cm+200cm", ["100cm", "+", "200cm"]),
         ("watashiha,100!", ["watashiha", ",", "100", "!"]),
+        ("watashiha#tsugi", ["watashiha", "#", "tsugi"]),
+        ("2026nen#tsugi", ["2026nen", "#", "tsugi"]),
+        ("watashiha#", ["watashiha", "#"]),
+        ("hello,world", ["hello", ",", "world"]),
         ("1+2+3", ["1", "+", "2", "+", "3"]),
         ("123+-456", ["123", "+", "-", "456"]),
         ("123#", ["123", "#"]),
         ("watashiha!?", ["watashiha", "!", "?"])
-    ])
+    ]
+
+    @Test(arguments: unitExamples)
     func splitsIntoUnitsFromTheFront(input: String, units: [String]) {
         #expect(Self.units(of: input) == units)
         #expect(Self.units(of: input).joined() == input)
@@ -174,7 +180,9 @@ struct SequentialConversionSplitTests {
     @Test(arguments: [
         "14:30", "3.14", "1,000", "1,00", "100cm", "1nin", "1+2=",
         "2026/10/22", "2026-10-22", "example.com", "user@example.com",
-        "a-to", "a=to", "foo=bar", "c++", "hello,world", "kana"
+        "a-to", "a=to", "foo=bar", "c++", "kana", "ko-hi-",
+        "https://example.com/path?a=1#top", "example.com#anchor",
+        "example.com?query", "work/report#2.txt", "~/work/report#2.txt"
     ])
     func keepsInputWithoutAUnitBoundaryWhole(input: String) {
         #expect(SequentialConversionSplit.split(input) == nil)
@@ -194,6 +202,14 @@ struct SequentialConversionSplitTests {
             isCarried: true,
             convertsAsWhole: { _ in true }
         ) == SequentialConversionSplit(unit: "456", remainder: "!"))
+    }
+
+    @Test
+    func groupsTheLongestKnownSymbolPrefixBeforeTheNextUnit() {
+        #expect(SequentialConversionSplit.split(
+            "...#tsugi", isCarried: true,
+            convertsAsGroup: { !JapaneseSymbolConverter.candidates(for: $0).isEmpty }
+        ) == .init(unit: "...", remainder: "#tsugi"))
     }
 
     /// Mirrors InputController: each step commits a candidate for the unit

@@ -21,8 +21,8 @@ public struct SystemCompositionCommitPlan: Equatable, Sendable {
     ) -> Self {
         if let selectedCandidate {
             return Self(
-                committedText: selectedCandidate.commitText
-                    + conversionSuffix + compositionSuffix,
+                committedText: selectedCandidate.commitText(appendingConversionSuffix: conversionSuffix)
+                    + compositionSuffix,
                 selectedCandidate: selectedCandidate,
                 unselectedInputLearningEntry: nil
             )

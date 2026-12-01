@@ -789,8 +789,9 @@ final class InputController: IMKInputController {
         }
 
         if let selectedValue = selectedCandidateValue {
+            let remainder = compositionSuffix
             recordSelectedCandidate()
-            commit(selectedValue + compositionSuffix, to: sender)
+            commit(selectedValue, to: sender, remainder: remainder)
         }
 
         // A capital typed with Shift in SKK mode starts an SKK conversion
@@ -1713,13 +1714,11 @@ final class InputController: IMKInputController {
         )
         let punctuation = compositionSuffix
         commit(
-            storedCandidate.commitText + conversionSuffix,
+            storedCandidate.commitText(appendingConversionSuffix: conversionSuffix),
             to: client() as Any,
+            remainder: punctuation,
             historyValue: historyValue
         )
-        if let sender = client() {
-            continueWithRemainder(punctuation, client: sender)
-        }
     }
 
     override func commitComposition(_ sender: Any!) {
@@ -2405,20 +2404,21 @@ final class InputController: IMKInputController {
                 remainder: compositionSuffix
             )
             : nil
-        let value = selectedCandidateValue ?? compositionAsTyped
-        let punctuation = selectedCandidateValue == nil
-            ? ""
-            : compositionSuffix
-        let committedValue = value + (punctuation.isEmpty ? space : "")
+        let step = SequentialConversionSplit.returnCommit(
+            input: compositionAsTyped,
+            split: sequentialConversionSplit,
+            selectedValue: selectedCandidateValue
+        )
+        let committedValue = step.text + (step.remainder.isEmpty ? space : "")
         recordSelectedCandidate()
         // Punctuation after the text takes the place of the space
         commit(
             committedValue,
             to: sender,
+            remainder: step.remainder,
             historyValue: committedValue
         )
         learnUnselectedInput(unselectedInputLearningEntry)
-        continueWithRemainder(punctuation, client: sender)
         return true
     }
 
@@ -2436,29 +2436,17 @@ final class InputController: IMKInputController {
     ) -> Bool {
         guard !inputBuffer.isEmpty else { return false }
         let form: InputForm
-        let source: String
-        let suffix: String
         switch event.keyCode {
         case 97:
             form = .hiragana
-            source = conversionReading
-            suffix = conversionSuffix
         case 98:
             form = .fullWidthKatakana
-            source = conversionReading
-            suffix = conversionSuffix
         case 100:
             form = .halfWidthKatakana
-            source = conversionReading
-            suffix = conversionSuffix
         case 101:
             form = .fullWidthAlphanumeric
-            source = conversionInput
-            suffix = ""
         case 109:
             form = .halfWidthUppercaseAlphanumeric
-            source = conversionInput
-            suffix = ""
         default:
             return false
         }
@@ -2468,29 +2456,33 @@ final class InputController: IMKInputController {
         // Only the part converted changes; the input typed stays as it is
         let reading = moraicNInputFormToggle.reading(
             for: form,
-            of: source,
+            of: conversionInput,
             selectedText: selectedText
         )
-        guard let converted = InputFormConverter.convert(reading, to: form) else {
+        guard let candidate = InputFormConverter.convert(reading, to: form) else {
             moraicNInputFormToggle.reset()
             return true
         }
-        let candidate = converted + suffix
         moraicNInputFormToggle.didShow(candidate)
+        let model = Candidate(
+            storageText: candidate,
+            source: .specialConversion,
+            reading: conversionReading,
+            attributes: [.replacesWholeConversionUnit]
+        )
         let index: Int
         if let existingIndex = currentCandidates.firstIndex(of: candidate) {
+            currentCandidateModels[existingIndex] = currentCandidateModels[existingIndex]
+                .mergingOrigins(from: model)
             index = existingIndex
         } else {
-            candidateSession.insert(
-                Candidate(
-                    storageText: candidate,
-                    source: .specialConversion,
-                    reading: conversionReading
-                ),
-                at: 0
-            )
+            candidateSession.insert(model, at: 0)
             index = 0
         }
+        isLiveAutoPreviewDeclined = true
+        endLiveConversion()
+        isLiveAutoPreviewActive = false
+        selectedFuzzyCandidateIndex = nil
         selectedCandidateIndex = index
         cancelAuxiliaryCandidateSearches()
         primaryCandidatePanel.hide()
@@ -2500,8 +2492,9 @@ final class InputController: IMKInputController {
         }
         previewWindow.hide()
         setMarkedText(
-            compositionPrefix + candidate,
-            in: sender
+            compositionPrefix + candidate + compositionSuffix,
+            in: sender,
+            selectionOffset: (compositionPrefix + candidate).utf16.count
         )
         return true
     }
@@ -4815,6 +4808,8 @@ final class InputController: IMKInputController {
             && !emojiWindow.isVisible
             && dictionaryRegistrationSession == nil
             && !inputBuffer.isEmpty
+            && !inputSession.carriesRemainder
+            && sequentialConversionSplit == nil
     }
 
     /// The letters the last live conversion was asked for; conversions of
@@ -5080,7 +5075,8 @@ final class InputController: IMKInputController {
             CandidateSelectionProjection.markedText(
                 for: candidate,
                 prefix: dictionaryRegistrationSession?.confirmedCandidate ?? compositionPrefix,
-                suffix: conversionSuffix + compositionSuffix
+                conversionSuffix: conversionSuffix,
+                suffix: compositionSuffix
             ),
             in: sender
         )
@@ -5758,6 +5754,7 @@ final class InputController: IMKInputController {
         commit(
             value + suffix,
             to: sender,
+            remainder: punctuation,
             historyValue: fuzzyCandidate.storageText,
             historyTokens: historyTokens,
             historyReadings: sourceTokens == nil
@@ -5768,7 +5765,6 @@ final class InputController: IMKInputController {
                 ? .directInput
                 : .acceptedCandidate
         )
-        continueWithRemainder(punctuation, client: sender)
         return true
     }
 
@@ -6348,7 +6344,7 @@ final class InputController: IMKInputController {
         if let selection = translationCandidateSession.selection {
             panelCoordinator.selectTranslationCandidate(selection)
         }
-        setMarkedText(candidate.storageText, in: sender)
+        setMarkedText(candidate.storageText + compositionSuffix, in: sender)
         return true
     }
 
@@ -6362,7 +6358,8 @@ final class InputController: IMKInputController {
         }
         switch InputKey(keyCode: event.keyCode) {
         case .returnKey:
-            commit(selectedCandidate.storageText, to: sender)
+            let remainder = compositionSuffix
+            commit(selectedCandidate.storageText, to: sender, remainder: remainder)
             return true
         case .tab, .downArrow:
             return translationCandidateSession.moveVertically(by: 1).map {
@@ -6390,7 +6387,12 @@ final class InputController: IMKInputController {
         case .escape:
             return returnFromTranslationCandidates(client: sender)
         case .space:
-            commit(selectedCandidate.storageText + " ", to: sender)
+            let remainder = compositionSuffix
+            commit(
+                selectedCandidate.storageText + (remainder.isEmpty ? " " : ""),
+                to: sender,
+                remainder: remainder
+            )
             return true
         default:
             return false
@@ -6907,11 +6909,11 @@ final class InputController: IMKInputController {
         commit(
             step.text,
             to: sender,
+            remainder: punctuation,
             historyValue: historyValue,
             preferredNextInputCandidates: calculatorNextInputCandidates
         )
         learnUnselectedInput(unselectedInputLearningEntry)
-        continueWithRemainder(punctuation, client: sender)
         return true
     }
 
@@ -7264,6 +7266,7 @@ final class InputController: IMKInputController {
         _ value: String,
         to sender: Any,
         replacingMarkedText: Bool = false,
+        remainder: String = "",
         historyValue: String? = nil,
         historyTokens: [String]? = nil,
         historyReadings: [String?]? = nil,
@@ -7374,9 +7377,11 @@ final class InputController: IMKInputController {
                 preferredCandidates: structuralCandidates
                     + preferredNextInputCandidates,
                 breakPreviousSequence: beginsAfterLineBreak,
+                offersCandidates: remainder.isEmpty,
                 client: sender
             )
         }
+        continueWithRemainder(remainder, client: sender)
     }
 
     private func inputBeginsAfterLineBreak(
@@ -7553,6 +7558,7 @@ final class InputController: IMKInputController {
         learnsInput: Bool,
         preferredCandidates: [String] = [],
         breakPreviousSequence: Bool = false,
+        offersCandidates: Bool = true,
         client sender: Any
     ) {
         guard Self.diagnosticConfiguration.enables(.nextInput) else {
@@ -7582,6 +7588,7 @@ final class InputController: IMKInputController {
                 limit: NextInputPredictionModel.maximumFollowersPerContext
             )
 
+        guard offersCandidates else { return }
         let dictionaryCandidates = dictionaryRuntime.continuationCandidates(
             after: predictionContext,
             limit: 16
@@ -7853,18 +7860,29 @@ final class InputController: IMKInputController {
         sequentialConversionSplit?.unit ?? inputBuffer
     }
 
+    private var sequentialSplitCache: (
+        revision: UInt, carried: Bool, split: SequentialConversionSplit?
+    )?
+
     private var sequentialConversionSplit: SequentialConversionSplit? {
-        // A live conversion takes the whole composition, punctuation and
-        // all, so nothing is left for a next step
-        guard dictionaryRegistrationSession == nil, !usesLiveConversion else {
+        guard dictionaryRegistrationSession == nil, skkComposition == nil,
+              reconversionOriginal == nil, !emojiWindow.isVisible,
+              !bookmarkSearchSession.isSearching else {
             return nil
         }
-        return SequentialConversionSplit.split(
+        let carried = inputSession.carriesRemainder
+        if let cached = sequentialSplitCache,
+           cached.revision == inputRevision, cached.carried == carried {
+            return cached.split
+        }
+        let split = SequentialConversionSplit.split(
             inputBuffer,
-            isCarried: inputSession.carriesRemainder,
+            isCarried: carried,
             convertsAsWhole: { [unowned self] in convertsAsWhole($0) },
             convertsAsGroup: { [unowned self] in hasSymbolCandidates($0) }
         )
+        sequentialSplitCache = (inputRevision, carried, split)
+        return split
     }
 
     /// Typed input an existing conversion takes as a whole, such as a
@@ -7873,6 +7891,8 @@ final class InputController: IMKInputController {
     private func convertsAsWhole(_ input: String) -> Bool {
         !dictionaryRuntime.userDictionaryEngine.candidates(for: input).isEmpty
             || !dictionaryRuntime.importedEngine.candidates(for: input).isEmpty
+            || !dictionaryRuntime.basicEngine.candidates(for: input).isEmpty
+            || !dictionaryRuntime.systemEngine.candidates(for: input).isEmpty
             || hasSymbolCandidates(input)
             || TimeShapedInput.matches(input)
             || specialConversionCandidateSource.result(for: .init(
@@ -7890,12 +7910,12 @@ final class InputController: IMKInputController {
     /// After a unit is committed, the rest of the input becomes the next
     /// input with its own candidates
     private func continueWithRemainder(
-        _ punctuation: String,
+        _ remainder: String,
         client sender: Any
     ) {
-        guard !punctuation.isEmpty else { return }
+        guard !remainder.isEmpty else { return }
         dismissNextInputCandidates(clearMarkedTextIn: nil)
-        inputSession.carryRemainder(punctuation)
+        inputSession.carryRemainder(remainder)
         selectedCandidateIndex = nil
         updateMarkedText(in: sender)
         refreshCandidates(client: sender)
@@ -8347,6 +8367,7 @@ final class InputController: IMKInputController {
     }
 
     private func rebuildConversionEngine() {
+        sequentialSplitCache = nil
         dictionaryRuntime.rebuildUserLayers(
             userEntries: userDictionaryStore.entries,
             disabledImportedFilenames: Self.featureSettings
@@ -8485,13 +8506,7 @@ final class InputController: IMKInputController {
 
     private var selectedCandidateValue: String? {
         candidateSession.selectedCandidate
-            .map {
-                // A live conversion already converts the symbols the
-                // reading leaves after it, so they are not added again
-                $0.hasSource(.liveConversion)
-                    ? $0.commitText
-                    : $0.commitText + conversionSuffix
-            }
+            .map { $0.commitText(appendingConversionSuffix: conversionSuffix) }
     }
 
     private var currentCandidates: [String] {
