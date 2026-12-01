@@ -163,6 +163,9 @@ public struct CandidatePipeline: Sendable {
     }
 
     public func candidates(from input: Input) -> [String] {
+        let trailing = input.trailing.removingDuplicates()
+        let learnedTrailing = trailing.filter { input.recencyRanks[$0] != nil }
+        let unlearnedTrailing = trailing.filter { input.recencyRanks[$0] == nil }
         let kana = input.includeAutomaticKanaCandidates
             ? orderedKanaCandidates(
                 input.kana,
@@ -174,7 +177,7 @@ public struct CandidatePipeline: Sendable {
             kana: kana,
             direct: input.direct,
             secondary: input.secondary,
-            others: input.other + input.english,
+            others: input.other + input.english + learnedTrailing,
             recencyRanks: input.recencyRanks,
             secondaryRanks: input.secondaryRanks,
             contextualCandidates: input.contextualCandidates,
@@ -182,12 +185,11 @@ public struct CandidatePipeline: Sendable {
                 && input.prioritizeKana
         )
         let prioritized = candidates.movingEnglishCandidatesAfterCloseJapaneseCandidates(
-            english: input.english,
+            english: input.english.filter { input.recencyRanks[$0] == nil },
             closeJapanese: kana + input.direct
         )
-        let trailing = input.trailing.removingDuplicates()
-        let trailingSet = Set(trailing)
-        return prioritized.filter { !trailingSet.contains($0) } + trailing
+        let trailingSet = Set(unlearnedTrailing)
+        return prioritized.filter { !trailingSet.contains($0) } + unlearnedTrailing
     }
 
     private func orderedKanaCandidates(

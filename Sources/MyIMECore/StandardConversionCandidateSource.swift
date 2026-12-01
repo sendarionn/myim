@@ -500,7 +500,7 @@ public struct StandardConversionCandidateSource: Sendable {
     ) -> [String: Int] {
         guard learningEnabled else { return [:] }
         return history.lastUsedRanks(
-            for: RomajiCanonicalizer.dictionaryLookupInputs(from: reading)
+            for: CandidateSelectionReading.historyReadings(for: reading)
         )
     }
 

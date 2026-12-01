@@ -40,6 +40,37 @@ struct CandidateSelectionHistoryTests {
     }
 
     @Test
+    func compactionAndReloadKeepTheSelectionSequenceIncreasing() throws {
+        var history = CandidateSelectionHistory(maximumEntryCount: 2)
+        for text in ["交渉", "高尚", "校章", "鉱床"] {
+            history.record(text, reading: "koushou")
+        }
+        history = try JSONDecoder().decode(
+            CandidateSelectionHistory.self, from: JSONEncoder().encode(history)
+        )
+        history.record("交渉", reading: "koushou")
+        #expect(history.candidates(for: ["koushou"]) == ["交渉", "鉱床", "校章", "高尚"])
+        #expect(history.ranks["交渉"] == 5)
+    }
+
+    @Test
+    func resumesFromTheHighestReadingRankInAnOlderSnapshot() throws {
+        var history = try JSONDecoder().decode(
+            CandidateSelectionHistory.self,
+            from: Data("""
+                {"ranks": {"交渉": 2, "高尚": 1}, "statsByReading": {
+                  "koushou": {"交渉": {"count": 1, "lastUsed": 300}}
+                }, "nextRank": 3}
+                """.utf8)
+        )
+        #expect(history.ranks["高尚"] == 1)
+        #expect(history.candidates(for: ["koushou"]) == ["交渉"])
+        history.record("高尚", reading: "koushou")
+        #expect(history.candidates(for: ["koushou"]) == ["高尚", "交渉"])
+        #expect(history.candidates(for: ["other"]).isEmpty)
+    }
+
+    @Test
     func ordersEachReadingOnlyByMostRecentUse() {
         var history = CandidateSelectionHistory()
         history.record("際", reading: "sai")

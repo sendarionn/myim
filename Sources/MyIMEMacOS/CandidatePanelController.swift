@@ -9,6 +9,19 @@ enum CandidateNavigationDirection: Equatable {
     case down
 }
 
+private final class CandidateCollectionView: NSCollectionView {
+    var onRowClick: ((Int) -> Bool)?
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let onRowClick, let indexPath = indexPathForItem(at: point),
+           onRowClick(indexPath.item) {
+            return
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 enum PanelShortcutGuideStyle {
     static let font = NSFont.systemFont(ofSize: 11)
     static let color = NSColor.secondaryLabelColor
@@ -336,7 +349,7 @@ final class CandidatePanelController: NSObject {
 
     private let panel: NSPanel
     private let guidePanel: NSPanel
-    private let collectionView: NSCollectionView
+    private let collectionView: CandidateCollectionView
     private let layout: NSCollectionViewFlowLayout
     private let scrollView: NSScrollView
     private let guideLabel: NSTextView
@@ -368,7 +381,7 @@ final class CandidatePanelController: NSObject {
     }
 
     override init() {
-        collectionView = NSCollectionView()
+        collectionView = CandidateCollectionView()
         layout = NSCollectionViewFlowLayout()
         scrollView = NSScrollView()
         guideLabel = NSTextView(frame: .zero)
@@ -625,6 +638,7 @@ final class CandidatePanelController: NSObject {
         reservedRightWidth: CGFloat = 0,
         reservesEmptyRow: Bool = false,
         minimumPanelText: String? = nil,
+        onRowClick: ((Int) -> Bool)? = nil,
         file: StaticString = #fileID,
         line: UInt = #line
     ) {
@@ -634,6 +648,7 @@ final class CandidatePanelController: NSObject {
         let cancelledHide = isHidePending
         // Shown again for the same key, the panel is not taken off screen
         isHidePending = false
+        collectionView.onRowClick = onRowClick
         panel.contentView?.layer?.borderWidth = isAccented ? 2 : 0
         panel.contentView?.layer?.borderColor = isAccented
             ? NSColor.controlAccentColor.cgColor

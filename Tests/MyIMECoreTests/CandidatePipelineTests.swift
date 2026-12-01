@@ -215,7 +215,7 @@ struct CandidatePipelineTests {
     }
 
     @Test
-    func keepsEnglishCandidatesAfterCloseJapaneseCandidates() {
+    func keepsUnlearnedEnglishAfterCloseJapaneseCandidates() {
         let candidates = CandidatePipeline().candidates(
             from: CandidatePipeline.Input(
                 kana: ["こーど", "コード"],
@@ -228,12 +228,12 @@ struct CandidatePipelineTests {
         )
 
         #expect(candidates == [
-            "高度", "コード", "こーど", "code", "coder", "行動"
+            "code", "高度", "コード", "こーど", "coder", "行動"
         ])
     }
 
     @Test
-    func keepsTrailingCandidateAfterLowercaseAndKana() {
+    func movesOnlyLearnedTrailingCandidateToTheFront() {
         let candidates = CandidatePipeline().candidates(
             from: CandidatePipeline.Input(
                 kana: ["まいむ", "マイム"],
@@ -246,7 +246,7 @@ struct CandidatePipelineTests {
         )
 
         #expect(candidates == [
-            "myim", "まいむ", "マイム", "Myim", "MYIM"
+            "MYIM", "myim", "まいむ", "マイム", "Myim"
         ])
     }
 

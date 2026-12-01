@@ -6769,6 +6769,7 @@ final class InputController: IMKInputController {
         }
         let pageStart = pageRange.lowerBound
         let pageCandidates = Array(currentCandidateModels[pageRange])
+        let clickSnapshot = currentInputSessionSnapshot()
         primaryCandidatePanel.show(
             candidates: pageCandidates.map(\.displayText),
             alternateCommitIndicators: pageCandidates.map(
@@ -6780,7 +6781,27 @@ final class InputController: IMKInputController {
             reservedRightWidth: secondaryCandidatePanel.isVisible
                 ? secondaryCandidatePanel.panelWidth
                     + secondaryCandidatePanel.spacingFromCandidatePanel
-                : 0
+                : 0,
+            onRowClick: { [weak self] row in
+                guard let self, let clickSnapshot,
+                      self.primaryCandidatePanel.isVisible,
+                      self.dictionaryRegistrationSession == nil,
+                      !self.emojiWindow.isVisible,
+                      !self.bookmarkSearchSession.isActive,
+                      let client = self.activeInputClient as? IMKTextInput,
+                      self.inputSession.accepts(
+                        clickSnapshot,
+                        controllerID: self.controllerID,
+                        isActive: self.lifecycleCoordinator.isActive
+                      ),
+                      pageCandidates.indices.contains(row),
+                      self.currentCandidateModels.indices.contains(pageStart + row),
+                      self.currentCandidateModels[pageStart + row] == pageCandidates[row]
+                else { return false }
+                self.selectedFuzzyCandidateIndex = nil
+                self.selectedCandidateIndex = pageStart + row
+                return self.handleReturnKey(client: client)
+            }
         )
         // The entry being registered shows what the chosen candidate would
         // add, and the candidates go beside it
@@ -6946,11 +6967,7 @@ final class InputController: IMKInputController {
     ) {
         // A whole sentence from live conversion is not learned as a word
         guard !candidate.hasSource(.liveConversion),
-              !candidate.hasSource(.translation),
-              !translationCandidateSession.contains(
-                candidate.storageText,
-                in: .standard
-              )
+              !candidate.hasSource(.translation)
         else {
             return
         }

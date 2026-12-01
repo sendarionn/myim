@@ -55,7 +55,10 @@ public struct SpecialConversionCandidateResult: Equatable, Sendable {
             ).map { candidates[$0] }
         case .selectionHistoryAfterFirst:
             guard let first = candidates.first else { return [] }
-            let rest = Array(candidates.dropFirst())
+            var seen = Set([first.storageText])
+            let rest = candidates.dropFirst().filter {
+                seen.insert($0.storageText).inserted
+            }
             return [first] + CandidateRecencyOrderer.orderedIndices(
                 rest.map(\.storageText),
                 ranks: recencyRanks

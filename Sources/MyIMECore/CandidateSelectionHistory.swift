@@ -73,7 +73,6 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         nextRank += 1
         if let maximumEntryCount, ranks.count > maximumEntryCount {
             ranks = Self.compacted(ranks, limit: maximumEntryCount)
-            nextRank = (ranks.values.max() ?? 0) + 1
         }
         compactReadingsIfNeeded()
         compactInflectionBasesIfNeeded()
@@ -93,7 +92,6 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         nextRank = max(nextRank, rank + 1)
         if let maximumEntryCount, ranks.count > maximumEntryCount {
             ranks = Self.compacted(ranks, limit: maximumEntryCount)
-            nextRank = (ranks.values.max() ?? 0) + 1
         }
     }
 
@@ -250,8 +248,9 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
                 ? $0.key < $1.key
                 : $0.value > $1.value
         }.prefix(limit)
-        return Dictionary(uniqueKeysWithValues: recent.enumerated().map {
-            ($0.element.key, recent.count - $0.offset)
+        // Readings, inflection bases and dynamic formats share this sequence.
+        return Dictionary(uniqueKeysWithValues: recent.map {
+            ($0.key, $0.value)
         })
     }
 
@@ -340,9 +339,11 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
                 limit: Self.maximumCandidatesPerReading
             )
         }
+        let latestReadingRank = statsByReading.values.lazy
+            .flatMap { $0.values }.map(\.lastUsed).max() ?? 0
         nextRank = max(
             try container.decodeIfPresent(Int.self, forKey: .nextRank) ?? 1,
-            (ranks.values.max() ?? 0) + 1
+            max(ranks.values.max() ?? 0, latestReadingRank, ranksByInflectionBase.values.max() ?? 0) + 1
         )
         compactReadingsIfNeeded()
         compactInflectionBasesIfNeeded()

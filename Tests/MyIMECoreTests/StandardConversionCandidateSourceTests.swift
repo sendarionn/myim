@@ -93,6 +93,55 @@ struct StandardConversionCandidateSourceTests {
         #expect(candidates.suffix(2).map(\.storageText) == ["Code", "CODE"])
     }
 
+    @Test
+    func sharesSelectionsBetweenStandardAndSKKAfterReload() throws {
+        let reading = "koushou"
+        let source = makeSource(basicEntries: [
+            DictionaryEntry(reading: reading, candidates: ["交渉", "高尚"])
+        ])
+        let keys = CandidateSelectionReading.historyReadings(for: reading)
+        var history = CandidateSelectionHistory()
+        func generate(exact: Bool = false) -> [Candidate] {
+            source.candidates(for: .init(
+                input: reading, conversionReading: reading,
+                selectionHistory: history, exactReadingOnly: exact
+            ))
+        }
+        #expect(generate().first?.storageText == "交渉")
+        history.record("高尚", readings: keys)
+        #expect(generate().first?.storageText == "高尚")
+        history = try JSONDecoder().decode(
+            CandidateSelectionHistory.self, from: JSONEncoder().encode(history)
+        )
+        let skk = SKKCandidateComposer.candidates(
+            input: reading, composition: SKKComposition(typed: "Koushou"),
+            standard: generate(exact: true), recencyRanks: history.ranks(for: keys),
+            okuriAri: { _ in [] }
+        )
+        #expect(skk.first?.storageText == "高尚")
+        history.record("交渉", readings: keys)
+        #expect(generate().first?.storageText == "交渉")
+    }
+
+    @Test
+    func requiresTwoSelectionsToPromoteAnEnglishCandidate() {
+        var history = CandidateSelectionHistory()
+        let source = makeSource(basicEntries: [
+            DictionaryEntry(reading: "geemu", candidates: ["遊戯"])
+        ])
+        func generate() -> [String] {
+            source.candidates(for: .init(
+                input: "geemu", conversionReading: "geemu", englishCandidates: ["game"],
+                selectionHistory: history
+            )).map(\.storageText)
+        }
+        let original = generate()
+        history.record("game", reading: "geemu")
+        #expect(generate() == original)
+        history.record("game", reading: "geemu")
+        #expect(generate().first == "game")
+    }
+
     @Test(arguments: [
         ("ringo", "apple", CandidateSourceKind.japaneseEnglishDictionary),
         ("beauti", "beautiful", .englishCompletion),

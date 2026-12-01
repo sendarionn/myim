@@ -136,6 +136,29 @@ struct SpecialConversionCandidateSourceTests {
     }
 
     @Test
+    func recordsSymbolSelectionsWithTheSameKeyUsedForRanking() throws {
+        let original = JapaneseSymbolConverter.candidates(for: "-")
+        func generated(_ input: String, _ history: CandidateSelectionHistory) throws -> [String] {
+            let result = try #require(source.result(for: .init(
+                input: input, javaScriptCandidates: [.init(value: "―")]
+            )))
+            let reading = CandidateSelectionReading.resolve(
+                conversionReading: ConversionReadingResolver.resolve(input),
+                originalInput: input
+            )
+            return texts(result, ranks: history.ranks(
+                for: CandidateSelectionReading.historyReadings(for: reading)
+            ))
+        }
+        var history = CandidateSelectionHistory()
+        let chosen = original[2]
+        history.record(chosen, readings: CandidateSelectionReading.historyReadings(for: "-"))
+        history.record(original[0], readings: CandidateSelectionReading.historyReadings(for: "-"))
+        #expect(try generated("-", history) == [original[0], chosen, original[1]] + original.dropFirst(3))
+        #expect(try generated("--", history) == generated("--", CandidateSelectionHistory()))
+    }
+
+    @Test
     func singleSymbolCandidateIsKept() {
         let result = SpecialConversionCandidateResult(
             candidates: [Candidate(storageText: "。")],
