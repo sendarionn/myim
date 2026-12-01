@@ -4808,8 +4808,24 @@ final class InputController: IMKInputController {
             && !emojiWindow.isVisible
             && dictionaryRegistrationSession == nil
             && !inputBuffer.isEmpty
-            && !inputSession.carriesRemainder
-            && sequentialConversionSplit == nil
+            // Long enough, the whole is converted live, symbols and all;
+            // shorter, input split at a symbol or carried on from one is
+            // converted a unit at a time
+            && (isLongEnoughForLiveConversion
+                || (!inputSession.carriesRemainder && sequentialConversionSplit == nil))
+    }
+
+    /// The whole composition reads as enough kana to be converted live,
+    /// decided from the letters alone, before and apart from any split
+    private var isLongEnoughForLiveConversion: Bool {
+        Self.featureSettings.isLiveConversionEnabled
+            && !isLiveAutoPreviewDeclined
+            && skkComposition == nil
+            && reconversionOriginal == nil
+            && !bookmarkSearchSession.isSearching
+            && !emojiWindow.isVisible
+            && dictionaryRegistrationSession == nil
+            && LiveConversionInput.kanaCount(of: inputBuffer) >= Self.liveAutoPreviewKanaCount
     }
 
     /// The letters the last live conversion was asked for; conversions of
@@ -7861,7 +7877,7 @@ final class InputController: IMKInputController {
     }
 
     private var sequentialSplitCache: (
-        revision: UInt, carried: Bool, split: SequentialConversionSplit?
+        revision: UInt, carried: Bool, live: Bool, split: SequentialConversionSplit?
     )?
 
     private var sequentialConversionSplit: SequentialConversionSplit? {
@@ -7870,9 +7886,12 @@ final class InputController: IMKInputController {
               !bookmarkSearchSession.isSearching else {
             return nil
         }
+        // Converted live as a whole, the composition is not split
+        let live = isLongEnoughForLiveConversion
+        guard !live else { return nil }
         let carried = inputSession.carriesRemainder
         if let cached = sequentialSplitCache,
-           cached.revision == inputRevision, cached.carried == carried {
+           cached.revision == inputRevision, cached.carried == carried, cached.live == live {
             return cached.split
         }
         let split = SequentialConversionSplit.split(
@@ -7881,7 +7900,7 @@ final class InputController: IMKInputController {
             convertsAsWhole: { [unowned self] in convertsAsWhole($0) },
             convertsAsGroup: { [unowned self] in hasSymbolCandidates($0) }
         )
-        sequentialSplitCache = (inputRevision, carried, split)
+        sequentialSplitCache = (inputRevision, carried, live, split)
         return split
     }
 
