@@ -42,44 +42,20 @@ struct BookmarkSearchSessionTests {
         }
     }
 
+    /// What Return inserts is the selected page; the list has no other
+    /// stage to go to
     @Test
-    func selectsBookmarkThenReturnsFromFormatsWithoutLosingSearch() {
+    func theSelectedPageIsWhatReturnInserts() {
         var session = BookmarkSearchSession()
         session.begin()
         session.updateQuery("issue")
         session.replaceBookmarks([swift, issue])
-        #expect(session.selectedBookmark == issue)
-
-        #expect(session.beginFormatLoading() == issue)
-        session.replaceFormats([
-            .init(id: "url", label: "URL", text: issue.url),
-            .init(
-                id: "markdown",
-                label: "Markdownリンク",
-                text: "[Issue Tracker](https://example.com/issues)"
-            )
-        ])
-        session.moveFormatSelection(by: 1)
-        #expect(session.selectedFormat?.id == "markdown")
-
-        session.returnToSearch()
+        #expect(session.selectedBookmark?.url == "https://example.com/issues")
+        session.updateQuery("")
+        session.selectBookmark(at: 0)
+        session.moveBookmarkSelection(by: 1)
+        #expect(session.selectedBookmark == session.filteredBookmarks[1])
         #expect(session.stage == .searching)
-        #expect(session.query == "issue")
-        #expect(session.selectedBookmark == issue)
-    }
-
-    @Test
-    func staleFormatsAreRejectedAfterReturningToSearch() {
-        var session = BookmarkSearchSession()
-        session.begin()
-        session.replaceBookmarks([swift])
-        let requested = session.beginFormatLoading()
-        session.returnToSearch()
-
-        #expect(requested == swift)
-        #expect(!session.acceptsFormats(for: swift))
-        session.replaceFormats([.init(id: "url", label: "URL", text: swift.url)])
-        #expect(session.formats.isEmpty)
     }
 
     // MARK: Searching with the normal conversion

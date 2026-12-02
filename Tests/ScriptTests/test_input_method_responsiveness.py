@@ -170,7 +170,7 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
             "private func resetTransientInteractionState()",
             "private func toggleEmojiWindow(client sender: Any)",
             "private func beginSelectionBracketChoice(",
-            "private func commitSelectedBookmarkFormat(",
+            "private func commitSelectedBookmarkURL(",
             "override func deactivateServer(",
         ]:
             with self.subTest(caller=caller):
@@ -200,15 +200,21 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
         self.assertIn("bookmarkPanel.showList(", show)
         self.assertIn("beside: occupiedConversionFrame", show)
         self.assertNotIn("primaryCandidatePanel.show(", show)
-        # The only caption is what is searched, once history is synced
-        self.assertIn("caption: bookmarkSearchSession.isHistorySynced", show)
+        # No caption or scope; the icon of each page's kind is left of it
+        self.assertNotIn("caption:", show)
+        self.assertIn("CandidateRowIcon.init", show)
 
-    def test_formats_open_beside_the_titles_and_keep_the_preview(self):
-        formats = self.body("private func showBookmarkFormats()")
-        self.assertLess(formats.index("showBookmarkCandidates()"),
-                        formats.index("bookmarkPanel.showFormats("))
+    def test_return_inserts_the_url_without_formats(self):
+        commands = self.body("private func handleBookmarkCommand(")
+        self.assertIn("commitSelectedBookmarkURL(client: sender)", commands)
+        commit = self.body("private func commitSelectedBookmarkURL(")
+        self.assertIn("textClient.insertText(url, replacementRange: replacementRange)",
+                      commit)
+        self.assertNotIn("NSAttributedString", commit)
+        self.assertNotIn("bookmarkFormats", self.controller)
+        self.assertNotIn("showFormats", self.controller)
         preview = self.body("private func updateBookmarkPreview()")
-        self.assertIn("bookmarkSearchSession.formatBookmark", preview)
+        self.assertIn("bookmarkSearchSession.selectedBookmark", preview)
         self.assertIn("previewWindow.moveInformationPanel(beside: panelFrame)",
                       preview)
 

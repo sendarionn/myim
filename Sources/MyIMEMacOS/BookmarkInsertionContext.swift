@@ -40,13 +40,3 @@ final class BookmarkInsertionContext {
         return textClient.selectedRange() == selectedRange
     }
 }
-
-enum BookmarkLinkInsertionSupport {
-    /// Add a client only after its attributed-string insertion and link
-    /// activation have both been verified on the installed input method
-    private static let verifiedBundleIdentifiers: Set<String> = []
-
-    static func supports(bundleIdentifier: String) -> Bool {
-        verifiedBundleIdentifiers.contains(bundleIdentifier)
-    }
-}

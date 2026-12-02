@@ -195,10 +195,10 @@ struct BrowserHistorySearchTests {
         return session
     }
 
-    /// All lists both, with a bookmarked page once; ⌥B moves to bookmarks
-    /// and history alone and keeps the search text
+    /// Bookmarks and history are always in one list, a page in both once
+    /// as a bookmark with its last visit
     @Test
-    func scopesListBookmarksHistoryOrBoth() {
+    func bookmarksAndHistoryAreOneList() {
         var search = session(
             bookmarks: [bookmark("myim", "https://github.com/sendarionn/myim")],
             history: [
@@ -206,28 +206,13 @@ struct BrowserHistorySearchTests {
                 visited("GitHub", "https://github.com/", daysAgo: 2)
             ]
         )
-        // Without search text, bookmarks come first
-        #expect(search.scope == .all)
         #expect(search.filteredBookmarks.map(\.url) == [
             "https://github.com/sendarionn/myim", "https://github.com/"
         ])
-        #expect(search.filteredBookmarks[0].isBookmarked)
-        // The bookmark carries its page's last visit
+        #expect(search.filteredBookmarks.map(CandidateRowIcon.init) == [.bookmark, .history])
         #expect(search.filteredBookmarks[0].lastVisitDate != nil)
-
         search.updateQuery("github")
-        search.cycleScope()
-        #expect(search.scope == .bookmarks)
-        #expect(search.query == "github")
-        #expect(search.filteredBookmarks.map(\.url) == ["https://github.com/sendarionn/myim"])
-
-        search.cycleScope()
-        #expect(search.scope == .history)
-        #expect(search.filteredBookmarks.allSatisfy { !$0.isBookmarked })
-        #expect(search.filteredBookmarks.count == 2)
-
-        search.cycleScope()
-        #expect(search.scope == .all)
+        #expect(Set(search.filteredBookmarks.map(\.url)).count == 2)
     }
 
     @Test
@@ -271,31 +256,15 @@ struct BrowserHistorySearchTests {
     }
 
     @Test
-    func rowsShowTheHostAndTheLastVisit() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-        let today = visited("myim", "https://www.github.com/sendarionn/myim", daysAgo: 0)
-        #expect(BrowserSearchRanking.rowText(today, now: now, calendar: calendar)
-            .hasPrefix("myim — github.com · "))
-        let older = visited("Old", "https://example.com", daysAgo: 400)
-        #expect(BrowserSearchRanking.rowText(older, now: now, calendar: calendar)
-            == "Old — example.com · 2025/12/11")
-        #expect(BrowserSearchRanking.rowText(bookmark("", "https://a.example"), now: now)
-            == "https://a.example")
-    }
-
-    @Test
-    func explainsEmptyListsForEachScope() {
-        var search = session(bookmarks: nil, history: nil)
-        #expect(search.emptyMessage == BookmarkSearchSession.notSyncedMessage)
-        search.cycleScope()
-        search.cycleScope()
-        #expect(search.emptyMessage == BookmarkSearchSession.historyNotSyncedMessage)
+    func explainsEmptyLists() {
+        let unsynced = session(bookmarks: nil, history: nil)
+        #expect(unsynced.emptyMessage == BookmarkSearchSession.notSyncedMessage)
 
         var synced = session(bookmarks: [], history: [visited("a", "https://a.example", daysAgo: 1)])
         synced.updateQuery("zzz")
         #expect(synced.emptyMessage == BookmarkSearchSession.pagesNoMatchMessage)
-        synced.cycleScope()
-        #expect(synced.emptyMessage == BookmarkSearchSession.syncedButEmptyMessage)
+
+        let empty = session(bookmarks: [], history: [])
+        #expect(empty.emptyMessage == BookmarkSearchSession.pagesSyncedButEmptyMessage)
     }
 }

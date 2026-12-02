@@ -42,11 +42,16 @@ enum CandidatePanelItemStyle {
     static let verticalPadding: CGFloat = 9
     static let accessorySpacing: CGFloat = 8
     static let accessoryFont = NSFont.systemFont(ofSize: 8)
-    /// The bookmark symbol, sized like ● beside the candidate
-    static let bookmarkSymbol = NSImage(
-        systemSymbolName: "bookmark",
-        accessibilityDescription: "ブックマーク"
-    )?.withSymbolConfiguration(.init(pointSize: 9, weight: .regular))
+    /// The icon left of a page's title in the ⌥B search, one width for
+    /// both kinds so the titles line up
+    static let rowIconWidth: CGFloat = 14
+    static let rowIconSpacing: CGFloat = 6
+    static func rowIconImage(_ icon: CandidateRowIcon) -> NSImage? {
+        NSImage(
+            systemSymbolName: icon.symbolName,
+            accessibilityDescription: icon.accessibilityDescription
+        )?.withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+    }
     static let inputCaretWidth: CGFloat = 1
     static let inputCaretHeight: CGFloat = 16
     static let height = ceil(
@@ -168,10 +173,11 @@ final class CandidatePanelRowView: NSView {
     private let inlineCaretView = CandidateInlineCaretView()
     private let inputCaretTrailingSpacer = NSView()
     private let accessoryLabel = NSTextField(labelWithString: "●")
-    private let accessoryImageView = NSImageView()
+    private let iconView = NSImageView()
     private let contentStack = NSStackView()
     private var text = ""
     private var accessory = CandidateAccessory.none
+    private var icon: CandidateRowIcon?
     private var showsInputCaret = false
     private var fixedWidthConstraint: NSLayoutConstraint?
     private var fixedHeightConstraint: NSLayoutConstraint?
@@ -212,18 +218,19 @@ final class CandidatePanelRowView: NSView {
         contentStack.distribution = .fill
         contentStack.spacing = CandidatePanelItemStyle.accessorySpacing
         contentStack.detachesHiddenViews = true
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleNone
+        iconView.imageAlignment = .alignCenter
+        iconView.widthAnchor.constraint(
+            equalToConstant: CandidatePanelItemStyle.rowIconWidth
+        ).isActive = true
+        iconView.isHidden = true
+        contentStack.addArrangedSubview(iconView)
+        contentStack.setCustomSpacing(CandidatePanelItemStyle.rowIconSpacing, after: iconView)
         contentStack.addArrangedSubview(label)
         contentStack.addArrangedSubview(inlineCaretView)
         contentStack.addArrangedSubview(inputCaretTrailingSpacer)
-        accessoryImageView.image = CandidatePanelItemStyle.bookmarkSymbol
-        accessoryImageView.imageScaling = .scaleNone
-        accessoryImageView.setContentHuggingPriority(.required, for: .horizontal)
-        accessoryImageView.setContentCompressionResistancePriority(
-            .required,
-            for: .horizontal
-        )
         contentStack.addArrangedSubview(accessoryLabel)
-        contentStack.addArrangedSubview(accessoryImageView)
         addSubview(contentStack)
         NSLayoutConstraint.activate([
             contentStack.leadingAnchor.constraint(
@@ -247,10 +254,16 @@ final class CandidatePanelRowView: NSView {
         text: String,
         isSelected: Bool,
         accessory: CandidateAccessory = .none,
+        icon: CandidateRowIcon? = nil,
         showsInputCaret: Bool = false
     ) {
         self.text = text
         self.accessory = accessory
+        if icon != self.icon || iconView.image == nil, let icon {
+            iconView.image = CandidatePanelItemStyle.rowIconImage(icon)
+        }
+        self.icon = icon
+        iconView.isHidden = icon == nil
         self.showsInputCaret = showsInputCaret
         label.stringValue = text
         label.isHidden = showsInputCaret
@@ -258,7 +271,6 @@ final class CandidatePanelRowView: NSView {
         contentStack.setCustomSpacing(0, after: inlineCaretView)
         inputCaretTrailingSpacer.isHidden = !showsInputCaret
         accessoryLabel.isHidden = accessory != .alternateCommit
-        accessoryImageView.isHidden = accessory != .bookmark
         layer?.backgroundColor = isSelected
             ? NSColor.controlAccentColor.cgColor
             : NSColor.clear.cgColor
@@ -275,7 +287,10 @@ final class CandidatePanelRowView: NSView {
         accessoryLabel.textColor = isSelected
             ? .alternateSelectedControlTextColor
             : .secondaryLabelColor
-        accessoryImageView.contentTintColor = accessoryLabel.textColor
+        // Light on the selected row's accent, as the title is
+        iconView.contentTintColor = isSelected
+            ? .alternateSelectedControlTextColor
+            : .secondaryLabelColor
     }
 
     func updateSelection(_ isSelected: Bool) {
@@ -283,6 +298,7 @@ final class CandidatePanelRowView: NSView {
             text: text,
             isSelected: isSelected,
             accessory: accessory,
+            icon: icon,
             showsInputCaret: showsInputCaret
         )
     }
@@ -317,12 +333,14 @@ private final class CandidateCollectionItem: NSCollectionViewItem {
     func configure(
         text: String,
         accessory: CandidateAccessory,
+        icon: CandidateRowIcon?,
         showsInputCaret: Bool
     ) {
         rowView.configure(
             text: text,
             isSelected: isSelected,
             accessory: accessory,
+            icon: icon,
             showsInputCaret: showsInputCaret
         )
     }
@@ -355,6 +373,7 @@ final class CandidatePanelController: NSObject {
     private let guideLabel: NSTextView
     private var candidates: [String] = []
     private var accessories: [CandidateAccessory] = []
+    private var rowIcons: [CandidateRowIcon?] = []
     private var inputCaretIndicators: [Bool] = []
     private var itemSizes: [NSSize] = []
     var onSelectionChanged: ((Int?) -> Void)?
@@ -628,7 +647,7 @@ final class CandidatePanelController: NSObject {
     func show(
         candidates: [String],
         alternateCommitIndicators: [Bool] = [],
-        bookmarkIndicators: [Bool] = [],
+        rowIcons: [CandidateRowIcon?] = [],
         inputCaretIndicators: [Bool] = [],
         selectedIndex: Int?,
         near anchorFrame: NSRect,
@@ -653,16 +672,19 @@ final class CandidatePanelController: NSObject {
         panel.contentView?.layer?.borderColor = isAccented
             ? NSColor.controlAccentColor.cgColor
             : NSColor.clear.cgColor
-        let previousRows = (self.candidates, self.accessories, self.inputCaretIndicators)
+        let previousRows = (
+            self.candidates, self.accessories, self.inputCaretIndicators, self.rowIcons
+        )
         self.candidates = candidates
         // What each candidate is decides its mark, never its text
         self.accessories = candidates.indices.map {
             CandidateAccessory.resolve(
                 hasDistinctCommitText: alternateCommitIndicators.indices.contains($0)
-                    && alternateCommitIndicators[$0],
-                isBookmark: bookmarkIndicators.indices.contains($0)
-                    && bookmarkIndicators[$0]
+                    && alternateCommitIndicators[$0]
             )
+        }
+        self.rowIcons = candidates.indices.map {
+            rowIcons.indices.contains($0) ? rowIcons[$0] : nil
         }
         self.inputCaretIndicators = candidates.indices.map {
             inputCaretIndicators.indices.contains($0)
@@ -673,6 +695,7 @@ final class CandidatePanelController: NSObject {
             itemSize(
                 for: candidates[$0],
                 accessory: self.accessories[$0],
+                icon: self.rowIcons[$0],
                 showsInputCaret: self.inputCaretIndicators[$0]
             )
         }
@@ -730,6 +753,7 @@ final class CandidatePanelController: NSObject {
                     itemSize(
                         for: $0,
                         accessory: .none,
+                        icon: nil,
                         showsInputCaret: false
                     ).width
                 }
@@ -834,6 +858,7 @@ final class CandidatePanelController: NSObject {
         let rowsChanged = previousRows.0 != self.candidates
             || previousRows.1 != self.accessories
             || previousRows.2 != self.inputCaretIndicators
+            || previousRows.3 != self.rowIcons
         let reloads = rowsChanged || previousItemSizes != itemSizes || !panel.isVisible
         if reloads {
             collectionView.reloadData()
@@ -1009,6 +1034,7 @@ final class CandidatePanelController: NSObject {
     private func itemSize(
         for candidate: String,
         accessory: CandidateAccessory,
+        icon: CandidateRowIcon?,
         showsInputCaret: Bool
     ) -> NSSize {
         let textWidth = showsInputCaret
@@ -1025,14 +1051,14 @@ final class CandidatePanelController: NSObject {
                 text: "●",
                 font: CandidatePanelItemStyle.accessoryFont
             ) + CandidatePanelItemStyle.accessorySpacing
-        case .bookmark:
-            ceil(CandidatePanelItemStyle.bookmarkSymbol?.size.width ?? 0)
-                + CandidatePanelItemStyle.accessorySpacing
         }
+        let iconWidth = icon == nil
+            ? 0
+            : CandidatePanelItemStyle.rowIconWidth + CandidatePanelItemStyle.rowIconSpacing
         return NSSize(
             width: CandidateRowWidth.resolve(
                 textWidth: textWidth,
-                accessoryWidth: accessoryWidth,
+                accessoryWidth: accessoryWidth + iconWidth,
                 horizontalPadding: CandidatePanelItemStyle.horizontalPadding,
                 minimumWidth: CandidatePanelItemStyle.minimumWidth,
                 maximumTextWidth: CandidatePanelItemStyle.maximumWidth,
@@ -1126,6 +1152,7 @@ extension CandidatePanelController: NSCollectionViewDataSource {
         candidateItem.configure(
             text: candidates[indexPath.item],
             accessory: accessories[indexPath.item],
+            icon: rowIcons[indexPath.item],
             showsInputCaret: inputCaretIndicators[indexPath.item]
         )
         return candidateItem

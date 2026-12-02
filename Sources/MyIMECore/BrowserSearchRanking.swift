@@ -1,29 +1,5 @@
 import Foundation
 
-/// What the ⌥B search lists: bookmarks and browsing history together, or
-/// either alone. ⌥B pressed while searching moves to the next one
-public enum BrowserSearchScope: CaseIterable, Equatable, Sendable {
-    case all
-    case bookmarks
-    case history
-
-    public var label: String {
-        switch self {
-        case .all: "すべて"
-        case .bookmarks: "ブックマーク"
-        case .history: "閲覧履歴"
-        }
-    }
-
-    public var next: Self {
-        switch self {
-        case .all: .bookmarks
-        case .bookmarks: .history
-        case .history: .all
-        }
-    }
-}
-
 /// Orders the pages found: how well the search text matches, then whether
 /// the page is bookmarked, then how recently and often it was visited.
 /// Visits count for less as they age, so many old visits do not keep a
@@ -57,8 +33,7 @@ public enum BrowserSearchRanking {
     /// Bookmarks with their pages' visits, then the history's other pages
     public static func merge(
         bookmarks: [BrowserBookmark],
-        history: [BrowserBookmark],
-        includesHistoryOnlyPages: Bool
+        history: [BrowserBookmark]
     ) -> [BrowserBookmark] {
         var visits: [String: BrowserBookmark] = [:]
         for page in history where visits[page.url] == nil {
@@ -72,7 +47,6 @@ public enum BrowserSearchRanking {
                 visitCount: visit.visitCount
             )
         }
-        guard includesHistoryOnlyPages else { return withVisits }
         return withVisits + history.filter { !bookmarkedURLs.contains($0.url) }
     }
 
@@ -121,39 +95,6 @@ public enum BrowserSearchRanking {
             return left.0.order < right.0.order
         }
         .map(\.0.page)
-    }
-
-    /// One row of the list: the title, the host, and the last visit
-    public static func rowText(
-        _ page: BrowserBookmark,
-        now: Date,
-        calendar: Calendar = .current
-    ) -> String {
-        var parts = [page.title.isEmpty ? page.url : page.title]
-        if !page.title.isEmpty, !page.host.isEmpty {
-            parts.append(page.host)
-        }
-        var text = parts.joined(separator: " — ")
-        if let lastVisit = page.lastVisitDate {
-            text += " · " + visitText(lastVisit, now: now, calendar: calendar)
-        }
-        return text
-    }
-
-    /// The time for a visit today, the day for one this year, and the full
-    /// date for an older one
-    static func visitText(_ date: Date, now: Date, calendar: Calendar) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        let year = parts.year ?? 0
-        let month = parts.month ?? 0
-        let day = parts.day ?? 0
-        if calendar.isDate(date, inSameDayAs: now) {
-            return String(format: "%d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-        }
-        if year == calendar.component(.year, from: now) {
-            return "\(month)/\(day)"
-        }
-        return "\(year)/\(month)/\(day)"
     }
 
     static func normalized(_ value: String) -> String {

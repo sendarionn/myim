@@ -77,22 +77,3 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
         )
     }
 }
-
-public struct BookmarkFormatCandidate: Equatable, Hashable, Sendable {
-    public let id: String
-    public let label: String
-    public let text: String
-    public let linkURL: String?
-
-    public init(
-        id: String,
-        label: String,
-        text: String,
-        linkURL: String? = nil
-    ) {
-        self.id = id
-        self.label = label
-        self.text = text
-        self.linkURL = linkURL
-    }
-}

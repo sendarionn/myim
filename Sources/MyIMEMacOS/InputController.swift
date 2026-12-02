@@ -585,11 +585,7 @@ final class InputController: IMKInputController {
                 || (inputBuffer.isEmpty && isBookmarkPanelKey(event)) {
                 return handleBookmarkSearchEvent(event, client: sender)
             }
-            // ⌥B again moves among all, bookmarks and history, keeping
-            // the search text
             if MyIMFeatureShortcut.bookmarks.shortcut.matches(event) {
-                bookmarkSearchSession.cycleScope()
-                updateBookmarkSearchPresentation()
                 return true
             }
         }
@@ -4114,11 +4110,9 @@ final class InputController: IMKInputController {
         case .cancel:
             handleBookmarkEscape(client: sender)
         case .apply:
-            // The first press lists the formats, the second inserts
+            // Return inserts the selected page's URL
             if bookmarkSearchSession.stage == .searching {
-                beginBookmarkFormatSelection(client: sender)
-            } else if bookmarkSearchSession.stage == .selectingFormat {
-                commitSelectedBookmarkFormat(client: sender)
+                commitSelectedBookmarkURL(client: sender)
             }
         case .previous, .backTab:
             moveBookmarkSelection(by: -1)
@@ -4129,9 +4123,9 @@ final class InputController: IMKInputController {
         }
     }
 
-    /// Delete edits the search text; with none left, or while formats are
-    /// listed or loading, it goes back as Esc does. A held key only edits,
-    /// so it never goes back or closes the search on its own
+    /// Delete edits the search text; with none left it closes the search
+    /// as Esc does. A held key only edits, so it never closes the search
+    /// on its own
     private func handleBookmarkDelete(client sender: Any, isRepeat: Bool) {
         if bookmarkSearchSession.isSearching,
            !bookmarkSearchSession.query.isEmpty {
@@ -4183,94 +4177,26 @@ final class InputController: IMKInputController {
     }
 
     private func handleBookmarkEscape(client sender: Any) {
-        if bookmarkSearchSession.isSelectingFormat {
-            // Back to the titles, with the search, selection and preview
-            candidateSearchCoordinator.cancel(.bookmarkFormat)
-            bookmarkSearchSession.returnToSearch()
-            bookmarkPanel.hideFormats()
-            showBookmarkSearchText(in: sender)
-            showBookmarkCandidates()
-            updateBookmarkPreview()
-        } else {
-            clearBookmarkSearch(client: sender)
-        }
+        clearBookmarkSearch(client: sender)
     }
 
     private func moveBookmarkSelection(by offset: Int) {
-        if bookmarkSearchSession.stage == .searching {
-            bookmarkSearchSession.moveBookmarkSelection(by: offset)
-            showBookmarkCandidates()
-        } else if bookmarkSearchSession.stage == .selectingFormat {
-            bookmarkSearchSession.moveFormatSelection(by: offset)
-            showBookmarkFormats()
-        }
+        guard bookmarkSearchSession.stage == .searching else { return }
+        bookmarkSearchSession.moveBookmarkSelection(by: offset)
+        showBookmarkCandidates()
     }
 
-    private func beginBookmarkFormatSelection(client sender: Any) {
-        guard let bookmark = bookmarkSearchSession.beginFormatLoading() else {
-            NSSound.beep()
-            return
-        }
-        showBookmarkFormats()
-        candidateSearchCoordinator.cancel(.bookmarkFormat)
-        candidateSearchCoordinator.start(
-            .bookmarkFormat,
-            query: bookmark.url,
-            operation: {
-                await Self.javaScriptExtensionClient.bookmarkFormats(for: bookmark)
-            },
-            validate: { [weak self] in
-                guard let self else { return false }
-                return self.bookmarkSearchSession.acceptsFormats(for: bookmark)
-                    && self.bookmarkInsertionContext?.matches(sender) == true
-            },
-            apply: { [weak self] formats in
-                guard let self,
-                      let context = self.bookmarkInsertionContext else { return }
-                let supportedFormats = formats.filter {
-                    $0.linkURL == nil || BookmarkLinkInsertionSupport.supports(
-                        bundleIdentifier: context.bundleIdentifier
-                    )
-                }
-                self.bookmarkSearchSession.replaceFormats(supportedFormats)
-                if supportedFormats.isEmpty {
-                    self.bookmarkSearchSession.returnToSearch()
-                    self.bookmarkPanel.hideFormats()
-                    NSSound.beep()
-                    self.showBookmarkCandidates()
-                } else {
-                    self.showBookmarkFormats()
-                }
-            },
-            retainQueryAfterCompletion: false
-        )
-    }
-
-    private func commitSelectedBookmarkFormat(client sender: Any) {
+    /// The selected page's URL, as plain text, replaces the search text in
+    /// the input position; bookmarks and history pages alike
+    private func commitSelectedBookmarkURL(client sender: Any) {
         guard let context = bookmarkInsertionContext,
               context.matches(sender),
               let textClient = sender as? IMKTextInput,
-              let format = bookmarkSearchSession.selectedFormat else {
-            clearBookmarkSearch()
+              let url = bookmarkSearchSession.selectedBookmark?.url,
+              !url.isEmpty else {
             NSSound.beep()
             return
         }
-        let insertedValue: Any
-        if let linkURL = format.linkURL,
-           BookmarkLinkInsertionSupport.supports(
-               bundleIdentifier: context.bundleIdentifier
-           ), let url = URL(string: linkURL) {
-            let value = NSMutableAttributedString(string: format.text)
-            value.addAttribute(
-                .link,
-                value: url,
-                range: NSRange(location: 0, length: value.length)
-            )
-            insertedValue = value
-        } else {
-            insertedValue = format.text
-        }
-        // The format replaces the search text in the input position
         let markedRange = textClient.markedRange()
         let replacementRange = markedRange.location != NSNotFound
             && markedRange.length > 0
@@ -4278,7 +4204,7 @@ final class InputController: IMKInputController {
             : NSRange(location: NSNotFound, length: 0)
         clearBookmarkSearch()
         isInsertingCommittedText = true
-        textClient.insertText(insertedValue, replacementRange: replacementRange)
+        textClient.insertText(url, replacementRange: replacementRange)
         isInsertingCommittedText = false
     }
 
@@ -4317,30 +4243,19 @@ final class InputController: IMKInputController {
            let emptyMessage = bookmarkSearchSession.emptyMessage {
             displayedCandidates = [emptyMessage]
         } else {
-            // Only what the choice needs; the search text is in the input
-            // position already
+            // The title only, after the icon of its kind; the search text
+            // is in the input position already
             displayedCandidates = candidates[pageRange].map {
-                BrowserSearchRanking.rowText(
-                    $0,
-                    now: bookmarkSearchSession.referenceDate
-                )
+                $0.title.isEmpty ? $0.url : $0.title
             }
         }
-        // The mark tells bookmarks from history only where both are
-        let showsPages = bookmarkSearchSession.isHistorySynced
-            && (bookmarkSearchSession.emptyMessage == nil
-                && bookmarkSearchSession.isSearching
-                || bookmarkSearchSession.isSelectingFormat)
-        // What is searched is named once history can be searched too
-        let scope = bookmarkSearchSession.scope
+        // A message row has no icon
+        let icons: [CandidateRowIcon?] = bookmarkSearchSession.emptyMessage == nil
+            ? candidates[pageRange].map(CandidateRowIcon.init)
+            : []
         bookmarkPanel.showList(
             candidates: displayedCandidates,
-            bookmarkIndicators: showsPages
-                ? candidates[pageRange].map(\.isBookmarked)
-                : [],
-            caption: bookmarkSearchSession.isHistorySynced || scope != .all
-                ? scope.label
-                : nil,
+            icons: icons,
             selectedIndex: selectedIndex,
             reservesEmptyRow: bookmarkSearchSession.stage == .loadingBookmarks,
             near: context.anchorFrame,
@@ -4348,66 +4263,15 @@ final class InputController: IMKInputController {
         )
     }
 
-    /// A title clicked: while formats are listed, they follow the new title
+    /// A page clicked is selected; Return inserts it
     private func selectBookmarkTitle(at index: Int?) {
-        if bookmarkSearchSession.isSelectingFormat {
-            guard let index,
-                  index != bookmarkSearchSession.selectedBookmarkIndex,
-                  let client = activeInputClient ?? (client() as Any?) else {
-                return
-            }
-            candidateSearchCoordinator.cancel(.bookmarkFormat)
-            bookmarkSearchSession.returnToSearch()
-            bookmarkSearchSession.selectBookmark(at: index)
-            beginBookmarkFormatSelection(client: client)
-        } else {
-            bookmarkSearchSession.selectBookmark(at: index)
-        }
+        bookmarkSearchSession.selectBookmark(at: index)
         updateBookmarkPreview()
-    }
-
-    /// The formats in their own panel beside the titles
-    private func showBookmarkFormats() {
-        showBookmarkCandidates()
-        let formats = bookmarkSearchSession.formats
-        let pageRange = bookmarkSearchSession.formatPageRange(
-            pageSize: Self.maximumCandidateCount
-        )
-        let selectedIndex = bookmarkSearchSession.selectedFormatIndex.map {
-            $0 - pageRange.lowerBound
-        }
-        bookmarkPanel.onFormatSelectionChanged = { [weak self] localIndex in
-            guard let self else { return }
-            self.bookmarkSearchSession.selectFormat(
-                at: localIndex.map { pageRange.lowerBound + $0 }
-            )
-            self.showBookmarkFormatInInputPosition()
-        }
-        bookmarkPanel.showFormats(
-            // Only the text each format inserts
-            candidates: formats[pageRange].map(\.text),
-            selectedIndex: selectedIndex,
-            reservesEmptyRow: bookmarkSearchSession.stage == .loadingFormats
-        )
-        showBookmarkFormatInInputPosition()
-        updateBookmarkPreview()
-    }
-
-    /// The text the selected format inserts, shown where it will go while
-    /// formats are chosen; the search text comes back with the titles
-    private func showBookmarkFormatInInputPosition() {
-        guard let sender = activeInputClient ?? (client() as Any?) else { return }
-        if bookmarkSearchSession.isSelectingFormat,
-           let format = bookmarkSearchSession.selectedFormat {
-            setMarkedText(format.text, in: sender)
-        } else {
-            showBookmarkSearchText(in: sender)
-        }
     }
 
     /// Shows the search text, the committed query and what is being typed,
-    /// in the input position; nothing of it is in the document until a
-    /// format replaces it
+    /// in the input position; nothing of it is in the document, and the
+    /// URL inserted replaces it
     private func showBookmarkSearchText(in sender: Any) {
         if inputBuffer.isEmpty {
             setMarkedText(bookmarkSearchSession.query, in: sender)
@@ -4434,11 +4298,7 @@ final class InputController: IMKInputController {
         } else if !capturesKeys, PanelKeyCapture.bookmark.isCapturing {
             PanelKeyCapture.bookmark.end()
         }
-        if bookmarkSearchSession.isSelectingFormat {
-            showBookmarkFormats()
-        } else {
-            showBookmarkCandidates()
-        }
+        showBookmarkCandidates()
         updateBookmarkPreview()
     }
 
@@ -4446,11 +4306,7 @@ final class InputController: IMKInputController {
     /// the second panel of corrected candidates
     private func realignBookmarkPanel() {
         guard bookmarkSearchSession.isActive else { return }
-        if bookmarkSearchSession.isSelectingFormat {
-            showBookmarkFormats()
-        } else {
-            showBookmarkCandidates()
-        }
+        showBookmarkCandidates()
     }
 
     /// The URL the bookmark preview shows now, nil while it is closed
@@ -4459,11 +4315,10 @@ final class InputController: IMKInputController {
     /// The selected bookmark's page beside the panel, opened directly
     /// without a search engine and without the default browser. While the
     /// search text is converted, the preview belongs to the conversion
-    /// candidates, so it closes; formats and no selection close it too
+    /// candidates, so it closes; no selection closes it too. Bookmarks and
+    /// history pages are previewed alike
     private func updateBookmarkPreview() {
-        // The bookmark whose title is chosen, also while its formats are
-        let bookmark = bookmarkSearchSession.formatBookmark
-            ?? bookmarkSearchSession.selectedBookmark
+        let bookmark = bookmarkSearchSession.selectedBookmark
         guard bookmarkSearchSession.isActive,
               inputBuffer.isEmpty,
               let bookmark,
@@ -4502,11 +4357,8 @@ final class InputController: IMKInputController {
     private func clearBookmarkSearch(client sender: Any? = nil) {
         let wasActive = bookmarkSearchSession.isActive
             || bookmarkInsertionContext != nil
-        // A format shown in the input position counts as search text
         let hadSearchText = !bookmarkSearchSession.searchText.isEmpty
-            || bookmarkSearchSession.isSelectingFormat
         candidateSearchCoordinator.cancel(.bookmarkLoad)
-        candidateSearchCoordinator.cancel(.bookmarkFormat)
         bookmarkSearchSession.reset()
         bookmarkInsertionContext = nil
         // Another controller's open panel keeps its keys
