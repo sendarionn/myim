@@ -1444,6 +1444,7 @@ final class InputController: IMKInputController {
             configureSystemDictionaries: #selector(configureSystemDictionaries(_:)),
             toggleWebSearch: #selector(toggleWebSearch(_:)),
             configureShortcuts: #selector(configureShortcuts(_:)),
+            setUpChromeBookmarks: #selector(setUpChromeBookmarks(_:)),
             importSKKDictionary: #selector(importSKKDictionary(_:)),
             toggleImportedDictionary: #selector(toggleImportedDictionary(_:)),
             updateBasicDictionary: #selector(updateBasicDictionaryIfNeeded(_:)),
@@ -2285,6 +2286,38 @@ final class InputController: IMKInputController {
         defer { escape.map(NSEvent.removeMonitor) }
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// Sets up Chrome bookmark sync again with the setup that comes with
+    /// myim: the extension is put in its folder, the host registered, and
+    /// Chrome's extensions page and the folder opened
+    @objc
+    private func setUpChromeBookmarks(_ sender: Any?) {
+        guard let script = Bundle.main.url(
+            forResource: "setup-chrome-bookmarks",
+            withExtension: "sh"
+        ) else {
+            NSSound.beep()
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = [script.path, "--app", Bundle.main.bundlePath, "--open"]
+        process.standardOutput = FileHandle.nullDevice
+        process.terminationHandler = { finished in
+            guard finished.terminationStatus != 0 else { return }
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                alert.messageText = "Chromeブックマーク同期をセットアップできません"
+                alert.informativeText = "myimを再インストールしてから、もう一度試してください"
+                alert.runModal()
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            NSSound.beep()
+        }
     }
 
     @objc

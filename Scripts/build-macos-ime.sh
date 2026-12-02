@@ -156,6 +156,15 @@ cp \
 cp \
     "Sources/MyIMEMacOS/Resources/japanese-english-dictionary.tsv" \
     "$resources_directory/japanese-english-dictionary.tsv"
+# The Chrome extension and its setup go with the app, so installing myim
+# readies bookmark sync without downloading anything
+mkdir -p "$resources_directory/chrome-extension"
+rm -rf "$resources_directory/chrome-extension/myim-bookmarks"
+cp -R "ChromeExtension/myim-bookmarks" "$resources_directory/chrome-extension/myim-bookmarks"
+cp "Scripts/setup-chrome-bookmarks.sh" "$resources_directory/setup-chrome-bookmarks.sh"
+cp "Scripts/install-chrome-bookmark-host.sh" "$resources_directory/install-chrome-bookmark-host.sh"
+chmod +x "$resources_directory/setup-chrome-bookmarks.sh" \
+    "$resources_directory/install-chrome-bookmark-host.sh"
 cp \
     "Sources/MyIMEMacOS/Resources/basic-dictionary-LICENSE.txt" \
     "$resources_directory/basic-dictionary-LICENSE.txt"

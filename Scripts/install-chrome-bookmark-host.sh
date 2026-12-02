@@ -3,6 +3,9 @@
 # myim Bookmarks extension can hand this profile's bookmarks to myim.
 #   ./Scripts/install-chrome-bookmark-host.sh           user location
 #   ./Scripts/install-chrome-bookmark-host.sh --system  /Library location
+#   --host <path>  the host of a myim installed elsewhere, as the PKG's
+#                  /Library/Input Methods/myim.app
+# Registering again replaces the earlier registration
 
 set -euo pipefail
 
@@ -10,6 +13,15 @@ host_name="io.github.sendarionn.myim.bookmarks"
 # Fixed by the public key in ChromeExtension/myim-bookmarks/manifest.json
 extension_id="iclmdioflinlagoodmfejdbafcgdgfdm"
 host_path="$HOME/Library/Input Methods/myim.app/Contents/Helpers/myim-bookmark-host"
+system=0
+while (( $# > 0 )); do
+    case "$1" in
+        --system) system=1 ;;
+        --host) shift; host_path="${1:-}" ;;
+        *) echo "不明な引数: $1" >&2; exit 64 ;;
+    esac
+    shift
+done
 user_directory="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
 system_directory="/Library/Google/Chrome/NativeMessagingHosts"
 
@@ -32,9 +44,12 @@ cat > "$manifest" <<JSON
 JSON
 chmod 644 "$manifest"
 
-if [[ "${1:-}" == "--system" ]]; then
-    sudo mkdir -p "$system_directory"
-    sudo cp "$manifest" "$system_directory/$host_name.json"
+if (( system )); then
+    # The PKG's postinstall runs as root and needs no sudo
+    run_as_root=()
+    (( EUID == 0 )) || run_as_root=(sudo)
+    "${run_as_root[@]}" mkdir -p "$system_directory"
+    "${run_as_root[@]}" cp "$manifest" "$system_directory/$host_name.json"
     echo "登録しました: $system_directory/$host_name.json"
     exit 0
 fi

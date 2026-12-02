@@ -790,6 +790,12 @@ echo "SHA256=$(shasum -a 256 "$installed_executable" | awk '{ print $1 }')"
 echo "INSTALL_STAGE=verified"
 echo "PROCESS_STAGE=$process_stage"
 echo "SESSION_STAGE=$session_stage"
+# Chrome bookmark sync is set up apart from myim itself: its result is
+# reported on its own lines and never makes the installation fail
+if ! "$app_destination/Contents/Resources/setup-chrome-bookmarks.sh" --app "$app_destination"; then
+    echo "CHROME_BOOKMARKS_SETUP=failed"
+    echo "Chromeブックマーク同期のセットアップに失敗しました。myimの設定から再度セットアップできます" >&2
+fi
 if [[ "$(status_value "$installed_executable" selected)" == "1" ]]; then
     if [[ "$session_stage" == "verified" ]]; then
         for file in "$input_session_status_directory"/*.json(N); do

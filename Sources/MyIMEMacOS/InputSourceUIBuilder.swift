@@ -114,6 +114,7 @@ enum SettingsWindowBuilder {
         let configureSystemDictionaries: Selector
         let toggleWebSearch: Selector
         let configureShortcuts: Selector
+        let setUpChromeBookmarks: Selector
         let importSKKDictionary: Selector
         let toggleImportedDictionary: Selector
         let updateBasicDictionary: Selector
@@ -213,6 +214,9 @@ enum SettingsWindowBuilder {
             ("外部情報パネルを表示", actions.toggleExternalInformationPanel, states.externalInformationPanel),
             ("macOS辞書パネルを表示", actions.toggleSystemDictionaryPreview, states.systemDictionaryPreview),
             ("Web検索を使用", actions.toggleWebSearch, states.webSearch)
+        ], target: target, to: stack)
+        addButtons([
+            ("Chromeブックマーク同期をセットアップ", actions.setUpChromeBookmarks)
         ], target: target, to: stack)
         addSection("辞書管理", to: stack)
         addButtons([

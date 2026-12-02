@@ -1510,7 +1510,17 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
 - `myim-bookmark-host`は受け取った一覧で該当プロファイルの`~/Library/Application Support/myim/bookmarks/<プロファイルID>.json`だけを置き換え、他のプロファイルは残す
   - ブックマークの内容はログへ出さない
   - プロファイルIDは英数字とハイフンの64文字以内だけを受け付ける
-  - 登録マニフェストは`Scripts/install-chrome-bookmark-host.sh`で作成し、許可する拡張機能IDは`iclmdioflinlagoodmfejdbafcgdgfdm`だけにする
+  - 登録マニフェストは`Scripts/install-chrome-bookmark-host.sh`で作成し、許可する拡張機能IDは`iclmdioflinlagoodmfejdbafcgdgfdm`だけにする。再登録は既存の登録を置き換える。`--host`でインストール先の異なるmyimのHostを指定できる
+- セットアップ
+  - ビルド時に拡張機能と`setup-chrome-bookmarks.sh`、`install-chrome-bookmark-host.sh`を`myim.app/Contents/Resources`へ同梱する。追加のダウンロードはしない
+  - `Scripts/install-macos-im.sh`はmyim本体のインストール後に、同梱した`setup-chrome-bookmarks.sh`を実行する。結果は`CHROME_BOOKMARKS*`の行で本体とは別に表示し、失敗しても本体のインストール結果は変えない
+  - セットアップは、拡張機能を`~/Library/Application Support/myim/chrome-extension/myim-bookmarks`へ置き換えてコピーし（Chrome側の拡張機能のデータは消えない）、ユーザー用の登録先へHostを登録し、登録内容（Hostのパス、実行可否、拡張機能ID）を確かめる
+  - 同期済みかどうかは`~/Library/Application Support/myim/bookmarks`の保存結果で判定し、Chromeのプロファイルは読まない
+  - 同期済みでなく、まだ一度も開いていない場合だけ、Chromeの`chrome://extensions/`とFinderの拡張機能フォルダを開き、デベロッパーモードの有効化と「パッケージ化されていない拡張機能を読み込む」でのフォルダ選択を案内する。開いた後の更新や同期済みでは開かない
+  - Chromeが見つからない場合はセットアップを省略し、未設定であることだけを表示する
+  - 設定の「Chromeブックマーク同期をセットアップ」は同じセットアップを実行し、常に拡張機能の画面とフォルダを開く
+  - PKGのpostinstallは、`/Library/Input Methods/myim.app`のHostをシステム共通の登録先へ登録する。拡張機能の追加は設定から行う
+  - 拡張機能は追加時（`chrome.runtime.onInstalled`）にプロファイルIDを作り、最初の同期を自動で行う。Chromeのプロファイルごとに追加が必要
 - 検索開始時に`SyncedBookmarkStore`で全プロファイルの保存結果を読み直すため、Chromeを終了していても最後の同期結果を検索できる
 - 一覧が空の場合は次を区別して表示する
   - 保存結果がない: Chrome拡張機能からまだ同期されていません

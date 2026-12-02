@@ -32,6 +32,15 @@ fi
 
 "$launch_services_register" -f "$application"
 
+# Chrome bookmark sync: the host of this system-wide myim is registered for
+# every user; the extension is added from myim's settings
+if "$application/Contents/Resources/install-chrome-bookmark-host.sh" --system \
+    --host "$application/Contents/Helpers/myim-bookmark-host" >/dev/null 2>&1; then
+    echo "CHROME_BOOKMARKS_HOST=registered"
+else
+    echo "CHROME_BOOKMARKS_HOST=failed"
+fi
+
 echo "myimをインストールしました"
 echo "BUILD=$build"
 echo "GIT_COMMIT=$git_commit"
