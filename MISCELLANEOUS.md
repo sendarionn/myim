@@ -54,7 +54,7 @@ UIの配置、見た目、フォーカス、パネルのライフサイクルは
 | 翻訳候補 | 選択中の標準候補または曖昧候補を翻訳先言語ごとに翻訳する | `TranslationCandidateSource.groups(for:translate:)`、`AppleTranslationCandidateSource`、`InputController.updateTranslationCandidates(...)` | `TranslationCandidateSession` | 翻訳パネル |
 | カレンダー書式候補 | カレンダーで選んだ日付や期間を書式へ展開する | `InputController.loadCalendarFormats(for:client:)`、`JavaScriptExtensionClient.calendarCandidates(for:)`、`calendarRangeCandidates(for:)` | `CalendarFormatSelectionSession` | 第一パネル |
 | 時刻書式候補 | 時刻入力UIで選んだ時刻を書式へ展開する | `InputController.loadTimeFormats(for:client:)`、`JavaScriptExtensionClient.timeCandidates(hour:minute:)` | `TimeFormatSelectionSession` | 第一パネル |
-| ブックマーク書式候補 | Chromeブックマークを検索し、選んだ項目を書式へ展開する | `SyncedBookmarkStore`、`JavaScriptExtensionClient.bookmarkFormats(for:)` | `BookmarkSearchSession` | 第一パネル |
+| ブックマーク書式候補 | Chromeブックマークと閲覧履歴を検索し、選んだ項目を書式へ展開する | `SyncedBookmarkStore`、`SyncedBrowserHistoryStore`、`JavaScriptExtensionClient.bookmarkFormats(for:)` | `BookmarkSearchSession` | 第一パネル |
 
 非同期に取得する候補は`CandidateSearchCoordinator`と`CandidateSearchKind`で検索の種類ごとに管理し、古い結果を破棄する
 
@@ -1485,7 +1485,8 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - 検索中の確定は変換履歴、未選択入力の学習、ユーザー辞書へ記録しない
   - 区切りのない`kouzoukeikaku`は通常入力と同じく一語として変換できないため、`kouzou`と`keikaku`のように語ごとに変換する
 - タイトル一覧と書式候補は`BookmarkPanelController`の別々のパネルへ表示し、タイトル一覧を変換候補パネルの右、書式パネルをタイトル一覧の右へ並べる
-  - タイトル一覧にはタイトルだけを表示し、見出し、検索文字列、補助アイコンを表示しない
+  - タイトル一覧には検索文字列を表示しない。各行はタイトル、ホスト名（`www.`を除く）、閲覧履歴の最終訪問（当日は時刻、今年は月/日、それ以前は年/月/日）を「タイトル — ホスト · 最終訪問」で表示する
+  - 閲覧履歴が同期済みの場合だけ、ブックマーク登録済みの行にブックマークの印、一覧の下に検索対象（すべて、ブックマーク、閲覧履歴）を表示する。閲覧履歴がない場合の表示は従来と同じ
   - 一致がない場合は検索文字列を含めず「一致するブックマークがありません」と表示する
   - タイトル選択中の↑↓でタイトル、Returnで書式選択へ進み、Escで検索全体を終える
   - 書式候補には形式名を付けず、挿入する文字列だけを表示する
@@ -1494,6 +1495,12 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - 書式選択中にタイトルをクリックすると、そのブックマークの書式へ切り替える
   - 第二パネルなど後から開いたパネルの右へも並べ直す
 - 確定前でも、入力中の文字列に加えて変換候補の上位4件で一覧を絞り込み、`riyousha`の段階で「利用者」を含むブックマークを表示する
+- 検索対象は初期値「すべて」（ブックマークと閲覧履歴）とし、検索中にもう一度ブックマーク検索ショートカットを押すと「ブックマーク」「閲覧履歴」「すべて」の順に切り替える。検索文字列と、切り替え後も一覧にある場合は選択中のページを保つ
+  - 「すべて」では同じURLのブックマークと閲覧履歴を1行にまとめ、ブックマークとして表示して最終訪問日時を付ける。「ブックマーク」でも最終訪問日時を付ける
+  - タイトル、URL、ホスト名、フォルダ、プロファイル名を検索する
+  - 並び順は一致度（タイトル・ホスト・URLの完全一致、タイトルの前方一致、ホストの前方一致、タイトルの部分一致、ホストの部分一致、その他の部分一致の順）、ブックマーク登録の有無、訪問の新しさと回数、元の順の順に決める
+  - 訪問の新しさと回数は`(1 + ln(1 + 訪問回数)) / (1 + 経過日数 / 14)`で比べ、古い訪問ほど回数の影響を小さくして、昔よく訪れたページが最近のページより上位を占めないようにする
+  - 検索と並べ替えは検索開始時に読んだ一覧に対してローカルで行い、比較用に正規化した文字列は読み込み時に1回だけ作る
 - `javascript:`のURLのブックマークレットは一覧に含めない
 - 同期済みの一覧は検索開始時に1回だけ読み、キー入力のたびには読み直さない
 - 入力中の文字列がない間は、選択中のブックマークのURLを外部情報パネルで直接プレビューし、キーとクリックの選択変更で切り替える
@@ -1523,6 +1530,18 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - PKGのpostinstallは、`/Library/Input Methods/myim.app`のHostをシステム共通の登録先へ登録する。拡張機能の追加は設定から行う
   - 拡張機能は追加時（`chrome.runtime.onInstalled`）にプロファイルIDを作り、最初の同期を自動で行う。Chromeのプロファイルごとに追加が必要
 - 検索開始時に`SyncedBookmarkStore`で全プロファイルの保存結果を読み直すため、Chromeを終了していても最後の同期結果を検索できる
+- 閲覧履歴の同期
+  - 拡張機能の`history`権限は`optional_permissions`とし、オプションページの「閲覧履歴を同期」をオンにした時だけ要求する。初期値はオフで、拒否された場合はオフに戻し、ブックマークの同期は続ける
+  - オフの間、または権限がない間は閲覧履歴を読まず送らない。オフにすると権限を外し、同期済みの履歴を削除するか確認する。「同期済み履歴を削除」でも削除できる
+  - オンにした時、「今すぐ同期」、Chrome起動時、拡張機能の更新時に、期間内（初期値90日、1〜365日）の履歴を`chrome.history.search`で最大10,000件取り、500件ずつの`replaceHistory`で送って置き換える。起動時の置き換えでChrome終了中の変化も反映する
+  - `chrome.history.onVisited`は2秒まとめて同じURLを1件にした`upsertHistory`、`onVisitRemoved`はURLごとの`removeHistory`、全履歴の削除は空の一覧での置き換えとして送る。全件の置き換え中に届いた訪問は置き換えの後に送る
+  - `http`と`https`のページだけを送る。送信は1件ずつ順に行い、Hostが処理する順序を保つ
+  - オプションページに最終同期日時と同期済み件数を表示する
+- `myim-bookmark-host`は閲覧履歴を`~/Library/Application Support/myim/history/<プロファイルID>.json`へブックマークと分けて保存する（`SyncedBrowserHistoryStore`）
+  - 置き換えは同じ`syncID`の分割を`<プロファイルID>.partial-<syncID>.json`へ集め、最後の分割を受け取った時点でプロファイルのファイルを原子的に置き換える。前の分割がない分割は拒否し、新しい置き換えの開始時に未完了の分割を消す
+  - 同じURLは1件にまとめ、新しい訪問の最終訪問日時、訪問回数、タイトルを使う。新しい順に10,000件まで保持する
+  - URLは`http`・`https`でホストがある4,096文字以内、タイトルは1,000文字までとする。プロファイルIDはブックマークと同じ条件で検証する
+  - 複数プロファイルの同じURLは、検索一覧で最終訪問の新しい方だけを表示する
 - 一覧が空の場合は次を区別して表示する
   - 保存結果がない: Chrome拡張機能からまだ同期されていません
   - 同期済みで0件: 同期済みのブックマークが0件です

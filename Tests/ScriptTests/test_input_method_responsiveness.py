@@ -200,7 +200,8 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
         self.assertIn("bookmarkPanel.showList(", show)
         self.assertIn("beside: occupiedConversionFrame", show)
         self.assertNotIn("primaryCandidatePanel.show(", show)
-        self.assertNotIn("caption:", show)
+        # The only caption is what is searched, once history is synced
+        self.assertIn("caption: bookmarkSearchSession.isHistorySynced", show)
 
     def test_formats_open_beside_the_titles_and_keep_the_preview(self):
         formats = self.body("private func showBookmarkFormats()")

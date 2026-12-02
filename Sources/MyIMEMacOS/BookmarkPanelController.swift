@@ -34,6 +34,8 @@ final class BookmarkPanelController {
     /// the titles open below the input position as the candidates do
     func showList(
         candidates: [String],
+        bookmarkIndicators: [Bool] = [],
+        caption: String? = nil,
         selectedIndex: Int?,
         reservesEmptyRow: Bool = false,
         near anchorFrame: NSRect,
@@ -41,8 +43,10 @@ final class BookmarkPanelController {
     ) {
         listPanel.show(
             candidates: candidates,
+            bookmarkIndicators: bookmarkIndicators,
             selectedIndex: selectedIndex,
             near: anchorFrame,
+            caption: caption,
             reservesEmptyRow: reservesEmptyRow
         )
         if let occupiedFrame {

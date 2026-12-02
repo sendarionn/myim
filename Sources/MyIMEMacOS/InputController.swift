@@ -585,7 +585,11 @@ final class InputController: IMKInputController {
                 || (inputBuffer.isEmpty && isBookmarkPanelKey(event)) {
                 return handleBookmarkSearchEvent(event, client: sender)
             }
+            // ⌥B again moves among all, bookmarks and history, keeping
+            // the search text
             if MyIMFeatureShortcut.bookmarks.shortcut.matches(event) {
+                bookmarkSearchSession.cycleScope()
+                updateBookmarkSearchPresentation()
                 return true
             }
         }
@@ -4032,16 +4036,22 @@ final class InputController: IMKInputController {
         bookmarkSearchSession.begin()
         showBookmarkCandidates()
 
-        // The list the Chrome extension last synced, readable while Chrome
+        // The lists the Chrome extension last synced, readable while Chrome
         // is closed; Chrome's own profile files are not read
         let syncedDirectory = SyncedBookmarkStore.defaultDirectory
+        let historyDirectory = SyncedBrowserHistoryStore.defaultDirectory
         candidateSearchCoordinator.start(
             .bookmarkLoad,
             query: UUID().uuidString,
-            operation: { () async throws -> SyncedBookmarkStore.Contents in
-                guard let syncedDirectory else { return .notSynced }
-                return await Task.detached(priority: .userInitiated) {
-                    SyncedBookmarkStore(directory: syncedDirectory).load()
+            operation: { () async throws
+                -> (SyncedBookmarkStore.Contents, SyncedBrowserHistoryStore.Contents) in
+                await Task.detached(priority: .userInitiated) {
+                    (
+                        syncedDirectory.map { SyncedBookmarkStore(directory: $0).load() }
+                            ?? .notSynced,
+                        historyDirectory.map { SyncedBrowserHistoryStore(directory: $0).load() }
+                            ?? .notSynced
+                    )
                 }.value
             },
             validate: { [weak self] in
@@ -4051,14 +4061,18 @@ final class InputController: IMKInputController {
             },
             apply: { [weak self] contents in
                 guard let self else { return }
-                switch contents {
-                case .notSynced:
-                    self.bookmarkSearchSession.failLoading(
-                        BookmarkSearchSession.notSyncedMessage
-                    )
-                case let .synced(bookmarks):
-                    self.bookmarkSearchSession.replaceBookmarks(bookmarks)
+                let bookmarks: [BrowserBookmark]? = switch contents.0 {
+                case .notSynced: nil
+                case let .synced(bookmarks): bookmarks
                 }
+                let history: [BrowserBookmark]? = switch contents.1 {
+                case .notSynced: nil
+                case let .synced(pages): pages
+                }
+                self.bookmarkSearchSession.replaceContents(
+                    bookmarks: bookmarks,
+                    history: history
+                )
                 self.showBookmarkCandidates()
                 // The first bookmark is previewed once the list is there
                 self.updateBookmarkPreview()
@@ -4306,11 +4320,27 @@ final class InputController: IMKInputController {
             // Only what the choice needs; the search text is in the input
             // position already
             displayedCandidates = candidates[pageRange].map {
-                $0.title.isEmpty ? $0.url : $0.title
+                BrowserSearchRanking.rowText(
+                    $0,
+                    now: bookmarkSearchSession.referenceDate
+                )
             }
         }
+        // The mark tells bookmarks from history only where both are
+        let showsPages = bookmarkSearchSession.isHistorySynced
+            && (bookmarkSearchSession.emptyMessage == nil
+                && bookmarkSearchSession.isSearching
+                || bookmarkSearchSession.isSelectingFormat)
+        // What is searched is named once history can be searched too
+        let scope = bookmarkSearchSession.scope
         bookmarkPanel.showList(
             candidates: displayedCandidates,
+            bookmarkIndicators: showsPages
+                ? candidates[pageRange].map(\.isBookmarked)
+                : [],
+            caption: bookmarkSearchSession.isHistorySynced || scope != .all
+                ? scope.label
+                : nil,
             selectedIndex: selectedIndex,
             reservesEmptyRow: bookmarkSearchSession.stage == .loadingBookmarks,
             near: context.anchorFrame,

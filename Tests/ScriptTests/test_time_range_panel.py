@@ -216,13 +216,16 @@ class TimeRangePanelTests(unittest.TestCase):
             "private static let step = TimeRangeSelection.dragStep",
             self.view,
         )
-        self.assertIn("moveFocusedEdge(by: -Self.step)", self.view)
-        self.assertIn("moveFocusedEdge(by: Self.step)", self.view)
-
-    def test_tab_only_switches_the_focused_handle(self):
+        # Arrows move 5 minutes, or 30 with Option (TimeRailArrowMove)
         keys = self.body(self.view, "func handleKey(")
-        self.assertIn("case 48:", keys)
-        self.assertIn("focusedHandle == .upper ? .lower : .upper", keys)
+        self.assertIn("TimeRailArrowMove(", keys)
+        self.assertIn("adjust(move.handle, by: move.delta)", keys)
+
+    def test_shift_chooses_the_knob_and_tab_no_longer_switches_it(self):
+        keys = self.body(self.view, "func handleKey(")
+        self.assertIn("shift: modifiers.contains(.shift)", keys)
+        self.assertIn("option: modifiers.contains(.option)", keys)
+        self.assertNotIn("case 48:", keys)
         self.assertNotIn("event.characters", keys)
 
     def test_physical_handles_are_separate_from_chronological_roles(self):

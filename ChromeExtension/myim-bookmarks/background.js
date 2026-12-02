@@ -1,9 +1,31 @@
-// Sends this Chrome profile's bookmarks to myim through native messaging.
-// The bookmarks go only to the myim host on this Mac.
+// Sends this Chrome profile's bookmarks, and its browsing history once the
+// user turns that on in the options, to myim through native messaging.
+// Both go only to the myim host on this Mac.
 
 const HOST_NAME = "io.github.sendarionn.myim.bookmarks"
 const SYNC_DELAY_MS = 1000
+const HISTORY_DELAY_MS = 2000
+const HISTORY_DEFAULT_DAYS = 90
+const HISTORY_MAX_DAYS = 365
+const HISTORY_MAX_ENTRIES = 10000
+// Each message stays far below native messaging's size limits
+const HISTORY_CHUNK_SIZE = 500
 let syncTimer = null
+let historyTimer = null
+const pendingVisits = new Map()
+let historyListenersAdded = false
+// Visits during a full sync wait for it, so its last chunk does not
+// replace them
+let isSyncingHistory = false
+
+// One message at a time, so the host never applies them out of order
+let nativeQueue = Promise.resolve()
+function sendNative(message) {
+  const result = nativeQueue.then(() =>
+    chrome.runtime.sendNativeMessage(HOST_NAME, message))
+  nativeQueue = result.catch(() => {})
+  return result
+}
 
 async function profileSettings() {
   const stored = await chrome.storage.local.get(["profileID", "profileName"])
@@ -31,6 +53,10 @@ function flatten(nodes, folders, result) {
   return result
 }
 
+function errorText(error) {
+  return String(error && error.message ? error.message : error)
+}
+
 async function recordStatus(status) {
   await chrome.storage.local.set({ lastSync: status })
   await chrome.action.setBadgeText({ text: status.ok ? "" : "!" })
@@ -45,7 +71,7 @@ async function syncNow() {
   const bookmarks = flatten(tree, [], [])
   const message = { type: "replaceBookmarks", profileID, profileName, bookmarks }
   try {
-    const reply = await chrome.runtime.sendNativeMessage(HOST_NAME, message)
+    const reply = await sendNative(message)
     const ok = Boolean(reply && reply.ok)
     await recordStatus({
       ok,
@@ -59,7 +85,7 @@ async function syncNow() {
       ok: false,
       at: new Date().toISOString(),
       count: 0,
-      error: String(error && error.message ? error.message : error)
+      error: errorText(error)
     })
   }
 }
@@ -72,8 +98,205 @@ function scheduleSync() {
   }, SYNC_DELAY_MS)
 }
 
-chrome.runtime.onInstalled.addListener(scheduleSync)
-chrome.runtime.onStartup.addListener(scheduleSync)
+// Browsing history
+
+function historyDays(value) {
+  const days = Number(value)
+  return Number.isInteger(days) && days >= 1 && days <= HISTORY_MAX_DAYS
+    ? days
+    : HISTORY_DEFAULT_DAYS
+}
+
+// Collected only while the user has turned it on and Chrome allows it
+async function isHistoryActive() {
+  const { historyEnabled } = await chrome.storage.local.get("historyEnabled")
+  if (historyEnabled !== true || !chrome.history) return false
+  return chrome.permissions.contains({ permissions: ["history"] })
+}
+
+function isWebPage(url) {
+  return /^https?:\/\//i.test(url || "")
+}
+
+function historyEntry(item) {
+  return {
+    url: item.url,
+    title: item.title || "",
+    lastVisitTime: item.lastVisitTime || 0,
+    visitCount: item.visitCount || 0
+  }
+}
+
+async function recordHistoryStatus(status) {
+  await chrome.storage.local.set({ historyStatus: status })
+}
+
+async function sendHistory(message) {
+  const reply = await sendNative(message)
+  if (!reply || !reply.ok) {
+    throw new Error((reply && reply.error) || "no-reply")
+  }
+  return reply
+}
+
+// Replaces what myim has with the pages of the chosen days, in chunks
+async function syncHistoryNow() {
+  if (isSyncingHistory || !(await isHistoryActive())) return
+  isSyncingHistory = true
+  pendingVisits.clear()
+  const { profileID, profileName } = await profileSettings()
+  const { historyDays: storedDays } = await chrome.storage.local.get("historyDays")
+  const days = historyDays(storedDays)
+  try {
+    const items = await chrome.history.search({
+      text: "",
+      startTime: Date.now() - days * 24 * 60 * 60 * 1000,
+      maxResults: HISTORY_MAX_ENTRIES
+    })
+    const entries = items.filter((item) => isWebPage(item.url)).map(historyEntry)
+    const syncID = crypto.randomUUID()
+    const chunkCount = Math.max(1, Math.ceil(entries.length / HISTORY_CHUNK_SIZE))
+    let reply = null
+    for (let index = 0; index < chunkCount; index += 1) {
+      reply = await sendHistory({
+        type: "replaceHistory",
+        profileID,
+        profileName,
+        syncID,
+        chunkIndex: index,
+        isFinal: index === chunkCount - 1,
+        entries: entries.slice(
+          index * HISTORY_CHUNK_SIZE,
+          (index + 1) * HISTORY_CHUNK_SIZE
+        )
+      })
+    }
+    await recordHistoryStatus({
+      ok: true,
+      at: new Date().toISOString(),
+      count: reply.count,
+      error: null
+    })
+  } catch (error) {
+    await recordHistoryStatus({
+      ok: false,
+      at: new Date().toISOString(),
+      count: 0,
+      error: errorText(error)
+    })
+  } finally {
+    isSyncingHistory = false
+  }
+}
+
+// Visits close together are sent as one message
+async function flushVisits() {
+  historyTimer = null
+  if (isSyncingHistory) {
+    historyTimer = setTimeout(flushVisits, HISTORY_DELAY_MS)
+    return
+  }
+  const entries = Array.from(pendingVisits.values())
+  pendingVisits.clear()
+  if (entries.length === 0 || !(await isHistoryActive())) return
+  const { profileID, profileName } = await profileSettings()
+  try {
+    let reply = null
+    for (let index = 0; index < entries.length; index += HISTORY_CHUNK_SIZE) {
+      reply = await sendHistory({
+        type: "upsertHistory",
+        profileID,
+        profileName,
+        entries: entries.slice(index, index + HISTORY_CHUNK_SIZE)
+      })
+    }
+    await recordHistoryStatus({
+      ok: true,
+      at: new Date().toISOString(),
+      count: reply.count,
+      error: null
+    })
+  } catch (error) {
+    await recordHistoryStatus({
+      ok: false,
+      at: new Date().toISOString(),
+      count: 0,
+      error: errorText(error)
+    })
+  }
+}
+
+function handleVisited(item) {
+  if (!isWebPage(item.url)) return
+  pendingVisits.set(item.url, historyEntry(item))
+  if (historyTimer) clearTimeout(historyTimer)
+  historyTimer = setTimeout(flushVisits, HISTORY_DELAY_MS)
+}
+
+// Pages removed in Chrome are removed in myim; clearing all of the
+// history leaves an empty list
+async function handleVisitRemoved(removed) {
+  if (!(await isHistoryActive())) return
+  const { profileID, profileName } = await profileSettings()
+  try {
+    if (removed.allHistory) {
+      pendingVisits.clear()
+      await sendHistory({
+        type: "replaceHistory",
+        profileID,
+        profileName,
+        syncID: crypto.randomUUID(),
+        chunkIndex: 0,
+        isFinal: true,
+        entries: []
+      })
+    } else {
+      const urls = (removed.urls || []).filter(isWebPage)
+      for (const url of urls) pendingVisits.delete(url)
+      if (urls.length > 0) {
+        await sendHistory({ type: "removeHistory", profileID, profileName, urls })
+      }
+    }
+  } catch (error) {
+    await recordHistoryStatus({
+      ok: false,
+      at: new Date().toISOString(),
+      count: 0,
+      error: errorText(error)
+    })
+  }
+}
+
+async function clearSyncedHistory() {
+  pendingVisits.clear()
+  const { profileID } = await profileSettings()
+  try {
+    await sendHistory({ type: "clearHistory", profileID })
+    await chrome.storage.local.remove("historyStatus")
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: errorText(error) }
+  }
+}
+
+// chrome.history exists only once the permission is granted
+function addHistoryListeners() {
+  if (historyListenersAdded || !chrome.history) return
+  historyListenersAdded = true
+  chrome.history.onVisited.addListener(handleVisited)
+  chrome.history.onVisitRemoved.addListener(handleVisitRemoved)
+}
+
+function startUp() {
+  scheduleSync()
+  // Visits and removals while Chrome was closed are caught up by a full sync
+  syncHistoryNow()
+}
+
+addHistoryListeners()
+chrome.permissions.onAdded.addListener(addHistoryListeners)
+chrome.runtime.onInstalled.addListener(startUp)
+chrome.runtime.onStartup.addListener(startUp)
 chrome.bookmarks.onCreated.addListener(scheduleSync)
 chrome.bookmarks.onChanged.addListener(scheduleSync)
 chrome.bookmarks.onMoved.addListener(scheduleSync)
@@ -83,8 +306,18 @@ chrome.bookmarks.onImportEnded.addListener(scheduleSync)
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage())
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
-  if (request && request.type === "syncNow") {
+  const type = request && request.type
+  if (type === "syncNow") {
     syncNow().then(() => sendResponse({ done: true }))
+    return true
+  }
+  if (type === "syncHistoryNow") {
+    addHistoryListeners()
+    syncHistoryNow().then(() => sendResponse({ done: true }))
+    return true
+  }
+  if (type === "clearHistory") {
+    clearSyncedHistory().then(sendResponse)
     return true
   }
   return false

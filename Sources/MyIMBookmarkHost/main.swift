@@ -22,11 +22,42 @@ private func reply(_ reply: BookmarkSyncReply) {
     FileHandle.standardOutput.write(NativeMessagingFrame.encode(payload))
 }
 
+/// The count is how many pages the profile keeps after the message
+private func applyHistory(_ payload: Data) -> BookmarkSyncReply {
+    let override = ProcessInfo.processInfo.environment["MYIM_HISTORY_DIRECTORY"]
+    guard let directory = override.map({ URL(fileURLWithPath: $0) })
+        ?? SyncedBrowserHistoryStore.defaultDirectory else {
+        return BookmarkSyncReply(ok: false, error: "no-data-directory")
+    }
+    do {
+        let message = try JSONDecoder().decode(HistorySyncMessage.self, from: payload)
+        let count = try SyncedBrowserHistoryStore(directory: directory).apply(message)
+        return BookmarkSyncReply(ok: true, count: count)
+    } catch SyncedBrowserHistoryStore.StoreError.invalidProfileID {
+        return BookmarkSyncReply(ok: false, error: "invalid-profile-id")
+    } catch SyncedBrowserHistoryStore.StoreError.missingChunk {
+        return BookmarkSyncReply(ok: false, error: "missing-chunk")
+    } catch is DecodingError {
+        return BookmarkSyncReply(ok: false, error: "invalid-message")
+    } catch SyncedBrowserHistoryStore.StoreError.invalidMessage {
+        return BookmarkSyncReply(ok: false, error: "invalid-message")
+    } catch {
+        return BookmarkSyncReply(ok: false, error: "write-failed")
+    }
+}
+
 while let header = readExactly(4) {
     guard let length = NativeMessagingFrame.length(ofHeader: header),
           let payload = readExactly(length) else {
         reply(BookmarkSyncReply(ok: false, error: "invalid-frame"))
         exit(1)
+    }
+    // History goes to its own store, apart from the bookmarks
+    struct MessageType: Decodable { let type: String }
+    let type = (try? JSONDecoder().decode(MessageType.self, from: payload))?.type
+    if let type, HistorySyncMessage.types.contains(type) {
+        reply(applyHistory(payload))
+        continue
     }
     // Tests point the host at a directory of their own
     let override = ProcessInfo.processInfo.environment["MYIM_BOOKMARK_DIRECTORY"]

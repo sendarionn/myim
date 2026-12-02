@@ -4,11 +4,22 @@
 <style>
   body { font: 13px -apple-system, system-ui, sans-serif; margin: 20px; max-width: 520px; }
   label { display: block; margin-bottom: 12px; }
-  input { width: 240px; }
-  #status { margin-top: 16px; white-space: pre-wrap; }
+  input[type="text"] { width: 240px; }
+  input[type="number"] { width: 64px; }
+  h2 { font-size: 14px; margin: 28px 0 12px; }
+  .note { color: #5f6368; margin: -4px 0 12px; }
+  .status { margin: 12px 0; white-space: pre-wrap; }
   .error { color: #d93025; }
+  button + button { margin-left: 8px; }
 </style>
 <label>プロファイル名 <input id="profileName" type="text"></label>
 <button id="save">保存して同期</button>
-<div id="status"></div>
+<div id="status" class="status"></div>
+
+<h2>閲覧履歴</h2>
+<label><input id="historyEnabled" type="checkbox"> 閲覧履歴を同期</label>
+<p class="note">⌥Bの検索で過去に開いたページを探すため、Chromeの閲覧履歴へのアクセスが必要です。履歴はこのMacのmyimにだけ送られます</p>
+<label>同期する期間 <input id="historyDays" type="number" min="1" max="365"> 日</label>
+<button id="syncHistory">今すぐ同期</button><button id="clearHistory">同期済み履歴を削除</button>
+<div id="historyStatus" class="status"></div>
 <script src="options.js"></script>
