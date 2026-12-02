@@ -19,6 +19,9 @@ private final class CalendarGridView: NSView {
     var passthroughAction: ((NSEvent) -> Void)?
     var emojiAction: (() -> Void)?
     private(set) var selectedDate = Date()
+    /// Days chosen with Shift and the arrow keys; `selectedDate` is its
+    /// moving end. Plain arrows, Option and clicks end it
+    private(set) var range: CalendarDateRangeSelection?
     private var displayedMonth = Date()
     private var calendar: Calendar = {
         var value = Calendar.current
@@ -119,8 +122,9 @@ private final class CalendarGridView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func setDate(_ date: Date) {
-        selectedDate = date
+    func setDate(_ date: Date, range: CalendarDateRangeSelection? = nil) {
+        self.range = range
+        selectedDate = range?.focusDate ?? date
         displayedMonth = CalendarGridNavigator.monthStart(
             containing: date,
             calendar: calendar
@@ -186,6 +190,15 @@ private final class CalendarGridView: NSView {
             emojiAction?()
             return
         }
+        let arrowDays: [UInt16: Int] = [123: -1, 124: 1, 125: 7, 126: -7]
+        if let days = arrowDays[event.keyCode] {
+            let modifiers = event.modifierFlags
+            if modifiers.contains(.shift), !modifiers.contains(.option) {
+                extendRange(byDays: days)
+                return
+            }
+            range = nil
+        }
         switch event.keyCode {
         case 36, 76:
             confirmAction?()
@@ -225,6 +238,22 @@ private final class CalendarGridView: NSView {
         }
     }
 
+    /// Starts from the selected day the first time, then moves the other end
+    private func extendRange(byDays days: Int) {
+        var extended = range
+            ?? CalendarDateRangeSelection(anchorDate: selectedDate, calendar: calendar)
+        extended.moveFocus(byDays: days, calendar: calendar)
+        range = extended
+        selectedDate = extended.focusDate
+        if !calendar.isDate(selectedDate, equalTo: displayedMonth, toGranularity: .month) {
+            displayedMonth = CalendarGridNavigator.monthStart(
+                containing: selectedDate,
+                calendar: calendar
+            ) ?? selectedDate
+        }
+        reload()
+    }
+
     private func reload() {
         dates = CalendarGridNavigator.gridDates(displayedMonth: displayedMonth, calendar: calendar)
         let formatter = DateFormatter()
@@ -237,10 +266,12 @@ private final class CalendarGridView: NSView {
             button.title = String(calendar.component(.day, from: date))
             let inMonth = calendar.isDate(date, equalTo: displayedMonth, toGranularity: .month)
             let isToday = calendar.isDateInToday(date)
-            let isSelected = calendar.isDate(
-                date,
-                inSameDayAs: selectedDate
-            )
+            // Both ends of a range are shown as the selected day is, the
+            // days between them with a lighter band
+            let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
+                || range.map { calendar.isDate(date, inSameDayAs: $0.anchorDate) } == true
+            let isInRange = !isSelected
+                && range?.contains(date, calendar: calendar) == true
             button.contentTintColor = isSelected
                 ? .alternateSelectedControlTextColor
                 : (isToday
@@ -251,7 +282,9 @@ private final class CalendarGridView: NSView {
             button.layer?.cornerRadius = 0
             button.layer?.backgroundColor = isSelected
                 ? NSColor.controlAccentColor.cgColor
-                : NSColor.clear.cgColor
+                : (isInRange
+                    ? NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor
+                    : NSColor.clear.cgColor)
             button.layer?.borderWidth = isToday && !isSelected ? 1.5 : 0
             button.layer?.borderColor = isToday ? NSColor.controlAccentColor.cgColor : nil
             button.isBordered = false
@@ -262,6 +295,7 @@ private final class CalendarGridView: NSView {
 
     @objc private func selectDay(_ sender: NSButton) {
         guard dates.indices.contains(sender.tag) else { return }
+        range = nil
         selectedDate = dates[sender.tag]
         reload()
         confirmAction?()
@@ -305,6 +339,7 @@ private final class CalendarGridView: NSView {
                   calendar: calendar
               )
         else { return }
+        range = nil
         selectedDate = move.date
         displayedMonth = move.displayedMonth
         titleLabel.isHidden = false
@@ -327,6 +362,7 @@ private final class CalendarGridView: NSView {
             value: offset,
             calendar: calendar
         ) else { return }
+        range = nil
         displayedMonth = move.displayedMonth
         selectedDate = move.date
         reload()
@@ -337,7 +373,7 @@ final class CalendarWindowController: NSObject {
     private let panel: CalendarPanel
     private let formatKeyPanel: FormatKeyPanel
     private let calendarView: CalendarGridView
-    private var selectedDate: Date?
+    private var result: CalendarPanelResult?
     private var outsideLocalMonitor: Any?
     private var outsideGlobalMonitor: Any?
     private var outsideClickTimer: Timer?
@@ -454,14 +490,16 @@ final class CalendarWindowController: NSObject {
         return true
     }
 
+    /// `initialRange` reopens the calendar at a range chosen before
     func runSelection(
         near anchorFrame: NSRect,
         returnTo _: NSRunningApplication?,
-        initialDate: Date = Date()
-    ) -> Date? {
-        selectedDate = nil
+        initialDate: Date = Date(),
+        initialRange: CalendarDateRangeSelection? = nil
+    ) -> CalendarPanelResult? {
+        result = nil
         requestsEmoji = false
-        calendarView.setDate(initialDate)
+        calendarView.setDate(initialDate, range: initialRange)
         calendarView.updateShortcutGuide()
         position(near: anchorFrame)
 
@@ -487,7 +525,7 @@ final class CalendarWindowController: NSObject {
         }
 
         guard response == .OK else { return nil }
-        return selectedDate
+        return result
     }
 
     func hide() {
@@ -508,8 +546,8 @@ final class CalendarWindowController: NSObject {
             CandidateNavigationDirection
         ) -> Int?,
         selectionChanged: @escaping (Int?) -> Void
-    ) -> Int? {
-        guard candidateCount > 0 else { return nil }
+    ) -> CalendarFormatSelectionOutcome {
+        guard candidateCount > 0 else { return .closed }
         formatKeyPanel.candidateCount = candidateCount
         formatKeyPanel.selectedIndex = nil
         formatKeyPanel.directionalSelection = directionalSelection
@@ -532,7 +570,14 @@ final class CalendarWindowController: NSObject {
             _ = NSApp.setActivationPolicy(previousPolicy)
         }
 
-        return response == .OK ? selectedIndex : nil
+        switch response {
+        case .OK:
+            return selectedIndex.map(CalendarFormatSelectionOutcome.selected) ?? .closed
+        case .cancel:
+            return .returnToCalendar
+        default:
+            return .closed
+        }
     }
 
     private func place(
@@ -620,13 +665,16 @@ final class CalendarWindowController: NSObject {
     }
 
     private func confirmSelection() {
-        selectedDate = calendarView.selectedDate
+        result = CalendarPanelResult.from(
+            selectedDate: calendarView.selectedDate,
+            range: calendarView.range
+        )
         NSApp.stopModal(withCode: .OK)
     }
 
     private func cancelSelection() {
         stopOutsideClickMonitoring()
-        selectedDate = nil
+        result = nil
         NSApp.stopModal(withCode: .cancel)
     }
 }

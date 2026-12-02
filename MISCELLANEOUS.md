@@ -52,7 +52,7 @@ UIの配置、見た目、フォーカス、パネルのライフサイクルは
 | 曖昧候補 | 誤入力や読みの揺れを許容して補正した候補と、学習した連結語句 | `FuzzyCandidateSource.matchTiers()`、`InputController.updateFuzzyCandidatesIfNeeded()` | `FuzzyCandidateSession` | 第二パネル |
 | 次入力候補 | 未確定文字列がない状態で、確定済みの文脈から続きを提案する | `NextInputCandidateCoordinator`、`NextInputPredictionModel`、`InputController.recordCommittedInput(...)` | `NextInputCandidateSession` | 第一パネル |
 | 翻訳候補 | 選択中の標準候補または曖昧候補を翻訳先言語ごとに翻訳する | `TranslationCandidateSource.groups(for:translate:)`、`AppleTranslationCandidateSource`、`InputController.updateTranslationCandidates(...)` | `TranslationCandidateSession` | 翻訳パネル |
-| カレンダー書式候補 | カレンダーで選んだ日付を書式へ展開する | `InputController.loadCalendarFormats(for:client:)`、`JavaScriptExtensionClient.calendarCandidates(for:)` | `CalendarFormatSelectionSession` | 第一パネル |
+| カレンダー書式候補 | カレンダーで選んだ日付や期間を書式へ展開する | `InputController.loadCalendarFormats(for:client:)`、`JavaScriptExtensionClient.calendarCandidates(for:)`、`calendarRangeCandidates(for:)` | `CalendarFormatSelectionSession` | 第一パネル |
 | 時刻書式候補 | 時刻入力UIで選んだ時刻を書式へ展開する | `InputController.loadTimeFormats(for:client:)`、`JavaScriptExtensionClient.timeCandidates(hour:minute:)` | `TimeFormatSelectionSession` | 第一パネル |
 | ブックマーク書式候補 | Chromeブックマークを検索し、選んだ項目を書式へ展開する | `SyncedBookmarkStore`、`JavaScriptExtensionClient.bookmarkFormats(for:)` | `BookmarkSearchSession` | 第一パネル |
 
@@ -1667,6 +1667,16 @@ Delete（keyCode 51）はIME経由でもパネルへ直接届いても、単一�
 - 確定した書式IDだけを候補選択履歴へ保存し、具体的な日付文字列は保存しない
 - 次の日付でも書式IDの最終使用順を適用し、未使用の書式はJavaScript拡張の定義順を維持する
 - 固定IDのないユーザー編集済み拡張候補は表示と確定を維持するが、具体的な日付文字列を学習しない
+
+カレンダーでは`Shift`＋矢印で期間を選択する
+
+- `Shift`＋`←`/`→`は1日、`Shift`＋`↑`/`↓`は7日、動かす側の端を移動する。最初に選んでいた日付を起点として固定し、起点より前へも、月や年をまたいでも選択でき、開始日と終了日の両方を含む
+- 修飾キーなしの矢印、`Option`＋矢印（月・年の移動）、年月の入力、クリックで期間選択を解除する。動かす側の端を起点へ戻した場合は単一日付として扱う
+- `Return`で期間を確定し、`datetime.js`の`calendarRangeFormats(context)`が`context.parameters.start`と`end`（`YYYY-MM-DD`）から作った書式を第一パネルに表示する
+- 書式は`calendarRangeFormatDefinitions`の両端の書式と`calendarRangeSeparator`で定義する。年をまたぐ期間では年を含む書式（`crossYear`）だけを出し、年のない書式は出さない。初期は`12/1〜12/4`、`2026/12/1〜2026/12/4`、`12月1日〜12月4日`、`12/1(火)〜12/4(金)`
+- 期間の書式には`dynamic_calendar:range:<書式ID>`を付け、単一日付の書式とは別に、確定した書式IDの最終使用順で並べる
+- 期間の書式の表示中や読み込み中の`Esc`はカレンダーへ戻って直前の期間を復元し、続けて`Shift`＋矢印で編集できる。戻った後やほかの期間を選んだ後に届いた書式は表示しない
+- 単一日付の書式の`Esc`とカレンダーの`Esc`は従来どおり何も挿入せずに閉じる
 
 JavaScript拡張の候補は、文字列または`value`、`kind`、`preferenceID`を持つオブジェクトで返す
 

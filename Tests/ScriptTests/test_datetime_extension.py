@@ -218,3 +218,82 @@ process.stdout.write(JSON.stringify(candidates({{
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CalendarRangeFormatTests(unittest.TestCase):
+    def formats(self, start, end, timezone="Asia/Tokyo", edit=lambda text: text):
+        script = edit((EXTENSIONS / "datetime.js").read_text(encoding="utf-8"))
+        runner = f"""
+eval({json.dumps(script)})
+process.stdout.write(JSON.stringify(calendarRangeFormats({{
+  input: "calendar",
+  timestamp: "2026-09-20T00:00:00+09:00",
+  settings: {{}},
+  parameters: {{ start: {json.dumps(start)}, end: {json.dumps(end)} }}
+}})))
+"""
+        environment = os.environ.copy()
+        environment["TZ"] = timezone
+        completed = subprocess.run(
+            ["node", "-e", runner],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        return json.loads(completed.stdout)
+
+    def test_formats_both_ends_with_weekdays_from_the_dates(self):
+        formats = self.formats("2026-12-01", "2026-12-04")
+        self.assertEqual([candidate["value"] for candidate in formats], [
+            "12/1〜12/4",
+            "2026/12/1〜2026/12/4",
+            "12月1日〜12月4日",
+            "12/1(火)〜12/4(金)",
+        ])
+        self.assertEqual([candidate["preferenceID"] for candidate in formats], [
+            "dynamic_calendar:range:short",
+            "dynamic_calendar:range:year",
+            "dynamic_calendar:range:long",
+            "dynamic_calendar:range:weekday",
+        ])
+
+    def test_ranges_crossing_a_year_always_show_the_years(self):
+        formats = self.formats("2026-12-30", "2027-01-03")
+        self.assertEqual([candidate["value"] for candidate in formats], [
+            "2026/12/30〜2027/1/3",
+            "2026年12月30日〜2027年1月3日",
+            "2026/12/30(水)〜2027/1/3(日)",
+        ])
+        self.assertEqual(formats[0]["preferenceID"], "dynamic_calendar:range:year")
+
+    def test_days_are_not_moved_by_the_time_zone(self):
+        for timezone in ("Asia/Tokyo", "America/Los_Angeles", "UTC"):
+            with self.subTest(timezone=timezone):
+                self.assertEqual(
+                    self.formats("2026-12-01", "2026-12-04", timezone)[0]["value"],
+                    "12/1〜12/4",
+                )
+
+    def test_rejects_invalid_or_reversed_days(self):
+        self.assertEqual(self.formats("2026-12-04", "2026-12-01"), [])
+        self.assertEqual(self.formats("2026-02-30", "2026-03-01"), [])
+        self.assertEqual(self.formats("12/1", "12/4"), [])
+
+    def test_the_separator_and_formats_are_defined_in_javascript(self):
+        def edit(text):
+            return text.replace(
+                'const calendarRangeSeparator = "〜"',
+                'const calendarRangeSeparator = " - "',
+            ).replace(
+                "const calendarRangeFormatDefinitions = [",
+                "const calendarRangeFormatDefinitions = [\n"
+                '  { id: "dot", start: "M.D", end: "M.D", separator: "~" },',
+            )
+
+        values = [
+            candidate["value"]
+            for candidate in self.formats("2026-12-01", "2026-12-04", edit=edit)
+        ]
+        self.assertIn("12/1 - 12/4", values)
+        self.assertIn("12.1~12.4", values)

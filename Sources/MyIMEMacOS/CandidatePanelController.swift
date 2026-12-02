@@ -989,6 +989,17 @@ final class CandidatePanelController: NSObject {
         }
     }
 
+    /// Takes the panel off the screen at once, for a modal session opened
+    /// from inside the main queue's work, where the deferred hide cannot
+    /// run until the session ends
+    func hideImmediately(file: StaticString = #fileID, line: UInt = #line) {
+        hide(file: file, line: line)
+        guard isHidePending else { return }
+        isHidePending = false
+        panel.orderOut(nil)
+        guidePanel.orderOut(nil)
+    }
+
     /// A hide waiting for the end of the key being handled
     private var isHidePending = false
 

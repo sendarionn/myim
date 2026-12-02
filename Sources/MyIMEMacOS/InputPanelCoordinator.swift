@@ -138,7 +138,7 @@ final class InputPanelCoordinator {
     func beginCalendarSelection(
         near anchorFrame: NSRect,
         returnTo application: NSRunningApplication?
-    ) -> Date? {
+    ) -> CalendarPanelResult? {
         calendarAnchorFrame = anchorFrame == .zero ? nil : anchorFrame
         calendarReturnApplication = application
         return calendar.runSelection(
@@ -147,12 +147,24 @@ final class InputPanelCoordinator {
         )
     }
 
+    /// Reopens the calendar where it was, at the range chosen before
+    func resumeCalendarRangeSelection(
+        at range: CalendarDateRangeSelection,
+        fallback: NSRect
+    ) -> CalendarPanelResult? {
+        calendar.runSelection(
+            near: calendarAnchorFrame ?? fallback,
+            returnTo: calendarReturnApplication,
+            initialRange: range
+        )
+    }
+
     func runCalendarFormatSelection(
         candidateCount: Int,
         fallbackLocation: NSRect,
         directionalSelection: @escaping (Int?, CandidateNavigationDirection) -> Int?,
         selectionChanged: @escaping (Int?) -> Void
-    ) -> Int? {
+    ) -> CalendarFormatSelectionOutcome {
         calendar.runFormatSelection(
             candidateCount: candidateCount,
             near: calendarInputLocation(fallback: fallbackLocation),

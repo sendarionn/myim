@@ -43,21 +43,78 @@ function candidates(context) {
     doyoubi: "土"
   }
   const now = new Date(context.timestamp)
+  const enteredDate = parseEnteredDate(input, now.getFullYear())
 
   if (input === "calendar") {
-    return format(now, dateFormats)
+    return dynamicDateTimeCandidates(
+      format(now, dateFormats),
+      "dynamic_calendar:",
+      dateFormats
+    )
+  }
+  if (enteredDate) {
+    return format(enteredDate, dateFormats).filter(function(candidate) {
+      return candidate !== context.input
+    })
   }
   if (Object.prototype.hasOwnProperty.call(dayOffsets, input)) {
     now.setDate(now.getDate() + dayOffsets[input])
-    return format(now, dateFormats)
+    return dynamicDateTimeCandidates(
+      format(now, dateFormats),
+      "dynamic_date:" + input + ":",
+      dateFormats
+    )
   }
   if (timeReadings.indexOf(input) >= 0) {
-    return format(now, timeFormats)
+    return dynamicDateTimeCandidates(
+      format(now, timeFormats),
+      "dynamic_time:" + input + ":",
+      timeFormats
+    )
   }
   if (Object.prototype.hasOwnProperty.call(weekdayReadings, input)) {
     return ["(" + weekdayReadings[input] + ")"]
   }
   return []
+}
+
+function dynamicDateTimeCandidates(values, preferencePrefix, formats) {
+  return values.map(function(value, index) {
+    return {
+      value: value,
+      kind: "dynamic_date_time",
+      preferenceID: preferencePrefix + formats[index]
+    }
+  })
+}
+
+function parseEnteredDate(input, currentYear) {
+  let year
+  let month
+  let day
+  let match = input.match(/^(\d{1,2})\/(\d{1,2})$/)
+  if (match) {
+    year = currentYear
+    month = Number(match[1])
+    day = Number(match[2])
+  } else if (/^\d{4}$/.test(input)) {
+    year = currentYear
+    month = Number(input.slice(0, 2))
+    day = Number(input.slice(2, 4))
+  } else if (/^\d{8}$/.test(input)) {
+    year = Number(input.slice(0, 4))
+    month = Number(input.slice(4, 6))
+    day = Number(input.slice(6, 8))
+  } else {
+    return null
+  }
+  const date = new Date(year, month - 1, day)
+  if (date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day) {
+    return null
+  }
+  return date
 }
 
 function format(date, formats) {

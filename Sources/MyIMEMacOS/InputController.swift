@@ -3487,10 +3487,19 @@ final class InputController: IMKInputController {
         symbolTipsWindow.hide()
         candidateSearchCoordinator.cancel(.calendarFormat)
         calendarSelectionSession.beginCalendarSelection()
-        guard let date = panelCoordinator.beginCalendarSelection(
+        let result = panelCoordinator.beginCalendarSelection(
             near: anchorFrame,
             returnTo: returnApplication
-        ) else {
+        )
+        handleCalendarPanelResult(result, client: sender)
+        return true
+    }
+
+    private func handleCalendarPanelResult(
+        _ result: CalendarPanelResult?,
+        client sender: Any
+    ) {
+        guard let result else {
             trace("calendar.dateCancelled", sender: sender)
             clearCalendarSelection()
             primaryCandidatePanel.hide()
@@ -3498,15 +3507,36 @@ final class InputController: IMKInputController {
             if calendarWindow.takeEmojiSwitchRequest() {
                 toggleEmojiWindow(client: sender)
             }
-            return true
+            return
         }
-        loadCalendarFormats(for: date, client: sender)
-        return true
+        loadCalendarFormats(for: result, client: sender)
     }
 
-    private func loadCalendarFormats(for date: Date, client sender: Any) {
+    /// The formats of a day or of a range come from `datetime.js`; formats
+    /// arriving after going back to the calendar or closing are discarded
+    private func loadCalendarFormats(
+        for target: CalendarPanelResult,
+        client sender: Any
+    ) {
         candidateSearchCoordinator.cancel(.calendarFormat)
-        calendarSelectionSession.beginFormatLoading()
+        let query: String
+        let operation: @Sendable () async -> [CalendarFormatCandidate]
+        switch target {
+        case let .date(date):
+            calendarSelectionSession.beginFormatLoading()
+            query = String(date.timeIntervalSinceReferenceDate)
+            operation = {
+                await Self.javaScriptExtensionClient.calendarCandidates(for: date)
+            }
+        case let .range(range):
+            calendarSelectionSession.beginFormatLoading(for: range)
+            let parameters = range.parameters(calendar: .current)
+            query = "range:\(parameters["start"] ?? "")-\(parameters["end"] ?? "")"
+            operation = {
+                await Self.javaScriptExtensionClient
+                    .calendarRangeCandidates(for: range)
+            }
+        }
         primaryCandidatePanel.hide()
         trace(
             "calendar.formats.start",
@@ -3515,14 +3545,17 @@ final class InputController: IMKInputController {
         )
         candidateSearchCoordinator.start(
             .calendarFormat,
-            query: String(date.timeIntervalSinceReferenceDate),
-            operation: {
-                await Self.javaScriptExtensionClient
-                    .calendarCandidates(for: date)
-            },
+            query: query,
+            operation: operation,
             validate: { [weak self] in
                 guard let self else { return false }
-                guard self.calendarSelectionSession.isActive else {
+                let accepts = switch target {
+                case .date:
+                    self.calendarSelectionSession.isActive
+                case let .range(range):
+                    self.calendarSelectionSession.accepts(formatsFor: range)
+                }
+                guard accepts else {
                     self.trace(
                         "calendar.formats.rejected",
                         sender: sender,
@@ -3549,8 +3582,7 @@ final class InputController: IMKInputController {
                       !orderedCandidates.isEmpty else {
                     return
                 }
-                guard let selectedIndex = self.panelCoordinator
-                    .runCalendarFormatSelection(
+                let outcome = self.panelCoordinator.runCalendarFormatSelection(
                     candidateCount: orderedCandidates.count,
                     fallbackLocation: self.inputLocation(for: sender),
                     directionalSelection: { [weak self] index, direction in
@@ -3565,9 +3597,18 @@ final class InputController: IMKInputController {
                         self.calendarSelectionSession.select(index: index)
                         self.showCalendarFormatCandidates(client: sender)
                     }
-                ), orderedCandidates.indices.contains(selectedIndex) else {
-                    self.clearCalendarSelection()
-                    self.primaryCandidatePanel.hide()
+                )
+                guard case let .selected(selectedIndex) = outcome,
+                      orderedCandidates.indices.contains(selectedIndex) else {
+                    // Esc on the formats of a range goes back to the
+                    // calendar with that range; a day's formats close
+                    if outcome == .returnToCalendar,
+                       self.calendarSelectionSession.range != nil {
+                        self.returnToCalendarRangeSelection(client: sender)
+                    } else {
+                        self.clearCalendarSelection()
+                        self.primaryCandidatePanel.hide()
+                    }
                     return
                 }
                 let candidate = orderedCandidates[selectedIndex]
@@ -3577,6 +3618,23 @@ final class InputController: IMKInputController {
             },
             retainQueryAfterCompletion: false
         )
+    }
+
+    /// Goes back from the formats to the calendar at the range chosen
+    /// before; formats still loading are discarded
+    private func returnToCalendarRangeSelection(client sender: Any) {
+        candidateSearchCoordinator.cancel(.calendarFormat)
+        // The calendar's modal session starts before the deferred hide runs
+        primaryCandidatePanel.hideImmediately()
+        guard let range = calendarSelectionSession.returnToRangeSelection() else {
+            clearCalendarSelection()
+            return
+        }
+        let result = panelCoordinator.resumeCalendarRangeSelection(
+            at: range,
+            fallback: inputLocation(for: sender)
+        )
+        handleCalendarPanelResult(result, client: sender)
     }
 
     private func handleCalendarFormatSelection(
@@ -3616,6 +3674,14 @@ final class InputController: IMKInputController {
             clearCalendarSelection()
             commit(candidate.value, to: sender)
         case 53:
+            // Esc while a range's formats load goes back to the calendar
+            if calendarSelectionSession.range != nil {
+                primaryCandidatePanel.hide()
+                DispatchQueue.main.async { [weak self] in
+                    self?.returnToCalendarRangeSelection(client: sender)
+                }
+                return true
+            }
             clearCalendarSelection()
             primaryCandidatePanel.hide()
         default:

@@ -185,6 +185,25 @@ actor JavaScriptExtensionClient {
             }
     }
 
+    /// The formats `datetime.js` offers for days chosen on the calendar,
+    /// given as `start` and `end` in `YYYY-MM-DD`
+    func calendarRangeCandidates(
+        for range: CalendarDateRangeSelection
+    ) async -> [CalendarFormatCandidate] {
+        await candidates(
+            for: "calendar",
+            timestamp: Date(),
+            settings: [:],
+            parameters: range.parameters(calendar: .current),
+            functionName: "calendarRangeFormats"
+        ).map {
+            CalendarFormatCandidate(
+                value: $0.value,
+                preferenceID: $0.preferenceID
+            )
+        }
+    }
+
     func timeCandidates(hour: Int, minute: Int) async -> [TimeFormatCandidate] {
         await candidates(
             for: "time",
