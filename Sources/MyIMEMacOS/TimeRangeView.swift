@@ -117,14 +117,15 @@ final class TimeRangeView: NSView {
             closeAction?()
         case 36, 76:
             confirm()
-        case 48:
-            focusedHandle = focusedHandle == .upper ? .lower : .upper
-            updateAccessibility()
-            needsDisplay = true
-        case 123, 125:
-            moveFocusedEdge(by: -Self.step)
-        case 124, 126:
-            moveFocusedEdge(by: Self.step)
+        case 123, 124, 125, 126:
+            // The moved knob is shown as the focused one
+            let modifiers = event.modifierFlags
+            guard let move = TimeRailArrowMove(
+                keyCode: event.keyCode,
+                shift: modifiers.contains(.shift),
+                option: modifiers.contains(.option)
+            ) else { return }
+            adjust(move.handle, by: move.delta)
         default:
             return
         }
@@ -132,10 +133,6 @@ final class TimeRangeView: NSView {
 
     override func keyDown(with event: NSEvent) { handleKey(event) }
     override func cancelOperation(_ sender: Any?) { cancelAction?() }
-
-    private func moveFocusedEdge(by delta: Int) {
-        _ = adjust(focusedHandle, by: delta)
-    }
 
     @discardableResult
     private func adjust(_ handle: Handle, by delta: Int) -> Bool {

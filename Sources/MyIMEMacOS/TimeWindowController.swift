@@ -86,7 +86,12 @@ final class TimeWindowController: NSObject {
             return true
         }
         let modifiers = event.shortcutModifiers
-        if !modifiers.intersection([.command, .control, .option]).isEmpty {
+        // Option with an arrow moves a knob by 30 minutes
+        let isArrow = (123...126).contains(event.keyCode)
+        let closingModifiers: NSEvent.ModifierFlags = isArrow
+            ? [.command, .control]
+            : [.command, .control, .option]
+        if !modifiers.intersection(closingModifiers).isEmpty {
             hide()
             return false
         }

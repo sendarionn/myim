@@ -13,6 +13,30 @@ private final class CalendarPanel: NSPanel {
 
 }
 
+/// Lies over the day cells and takes their mouse events, so a press, a
+/// drag across cells, and the release are followed as one gesture; the
+/// cells below only draw
+private final class CalendarDayTrackingView: NSView {
+    var began: ((NSPoint) -> Void)?
+    var moved: ((NSPoint) -> Void)?
+    var ended: ((NSPoint) -> Void)?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var isOpaque: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        began?(event.locationInWindow)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        moved?(event.locationInWindow)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        ended?(event.locationInWindow)
+    }
+}
+
 private final class CalendarGridView: NSView {
     var confirmAction: (() -> Void)?
     var cancelAction: (() -> Void)?
@@ -42,6 +66,10 @@ private final class CalendarGridView: NSView {
     private var weekdayLabels: [NSTextField] = []
     private var dayButtons: [NSButton] = []
     private var dates: [Date] = []
+    private let dayTrackingView = CalendarDayTrackingView()
+    /// The day the mouse was pressed on, while the button is held
+    private var dragAnchorDate: Date?
+    var isDragging: Bool { dragAnchorDate != nil }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -118,6 +146,10 @@ private final class CalendarGridView: NSView {
             dayButtons.append(button)
             addSubview(button)
         }
+        dayTrackingView.began = { [weak self] point in self?.beginDayDrag(at: point) }
+        dayTrackingView.moved = { [weak self] point in self?.continueDayDrag(at: point) }
+        dayTrackingView.ended = { [weak self] point in self?.endDayDrag(at: point) }
+        addSubview(dayTrackingView)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -179,6 +211,52 @@ private final class CalendarGridView: NSView {
                 height: cellSize
             )
         }
+        dayTrackingView.frame = NSRect(
+            x: gridLeft,
+            y: gridTop - cellSize * 6,
+            width: cellSize * 7,
+            height: cellSize * 6
+        )
+    }
+
+    /// The day of the cell under a point in window coordinates; outside the
+    /// cells, the nearest cell's day
+    private func date(atWindowPoint windowPoint: NSPoint) -> Date? {
+        let point = convert(windowPoint, from: nil)
+        guard let first = dayButtons.first, dates.count == dayButtons.count else {
+            return nil
+        }
+        let cellSize = first.frame.width
+        guard cellSize > 0 else { return nil }
+        let left = first.frame.minX
+        let top = first.frame.maxY
+        let column = min(max(Int(floor((point.x - left) / cellSize)), 0), 6)
+        let row = min(max(Int(floor((top - point.y) / cellSize)), 0), 5)
+        return dates[row * 7 + column]
+    }
+
+    /// A click chooses a day without confirming it; the displayed month
+    /// stays so the cells do not move under the pointer
+    private func beginDayDrag(at point: NSPoint) {
+        guard let date = date(atWindowPoint: point) else { return }
+        dragAnchorDate = date
+        range = nil
+        selectedDate = date
+        reload()
+    }
+
+    private func continueDayDrag(at point: NSPoint) {
+        guard let anchor = dragAnchorDate,
+              let date = date(atWindowPoint: point) else { return }
+        range = CalendarDateRangeSelection.dragged(from: anchor, to: date, calendar: calendar)
+        selectedDate = range?.focusDate ?? anchor
+        reload()
+    }
+
+    /// The dragged range stays chosen after release, until Return
+    private func endDayDrag(at point: NSPoint) {
+        continueDayDrag(at: point)
+        dragAnchorDate = nil
     }
 
     override func keyDown(with event: NSEvent) {
@@ -317,7 +395,6 @@ private final class CalendarGridView: NSView {
         range = nil
         selectedDate = dates[sender.tag]
         reload()
-        confirmAction?()
     }
 
     @objc private func showPreviousMonth() { changeMonth(by: -1) }
@@ -677,7 +754,10 @@ final class CalendarWindowController: NSObject {
     }
 
     private func cancelIfClickIsOutsideCalendar(at screenPoint: NSPoint) {
+        // A drag begun on the days may leave the panel while the button
+        // is held
         guard panel.isVisible,
+              !calendarView.isDragging,
               !panel.frame.contains(screenPoint)
         else { return }
         cancelSelection()

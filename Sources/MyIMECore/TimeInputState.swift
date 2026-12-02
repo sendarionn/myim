@@ -166,3 +166,29 @@ public struct TimeInputState: Equatable, Sendable {
         role == .start ? .end : .start
     }
 }
+
+/// Which knob an arrow key moves on the rail and by how much: Shift moves
+/// the lower knob instead of the upper, Option moves 30 minutes instead
+/// of 5. ← and ↑ go back, → and ↓ forward
+public struct TimeRailArrowMove: Equatable, Sendable {
+    public static let fineStep = TimeRangeSelection.dragStep
+    public static let coarseStep = 30
+
+    public let handle: TimeInputState.Handle
+    public let delta: Int
+
+    public init(forward: Bool, shift: Bool, option: Bool) {
+        handle = shift ? .lower : .upper
+        let step = option ? Self.coarseStep : Self.fineStep
+        delta = forward ? step : -step
+    }
+
+    /// The move of an arrow key code, or nil for other keys
+    public init?(keyCode: UInt16, shift: Bool, option: Bool) {
+        switch keyCode {
+        case 123, 126: self.init(forward: false, shift: shift, option: option)
+        case 124, 125: self.init(forward: true, shift: shift, option: option)
+        default: return nil
+        }
+    }
+}

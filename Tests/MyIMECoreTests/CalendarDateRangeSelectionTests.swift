@@ -116,3 +116,43 @@ struct CalendarEscapeActionTests {
         #expect(CalendarEscapeAction.action(for: backToOneDay) == .clearRange(restoring: day(12, 2)))
     }
 }
+
+@Suite
+struct CalendarDragRangeTests {
+    private let calendar = Calendar(identifier: .gregorian)
+
+    private func day(_ month: Int, _ day: Int, year: Int = 2026) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day))!
+    }
+
+    @Test
+    func draggingFromOneDayToAnotherSelectsBothAndBetween() {
+        let range = CalendarDateRangeSelection.dragged(from: day(12, 1), to: day(12, 4), calendar: calendar)
+        #expect(range?.anchorDate == day(12, 1))
+        #expect(range?.parameters(calendar: calendar) == ["start": "2026-12-01", "end": "2026-12-04"])
+    }
+
+    @Test
+    func draggingBackwardsAndIntoTheNextMonthAndYear() {
+        let backwards = CalendarDateRangeSelection.dragged(from: day(12, 4), to: day(11, 30), calendar: calendar)
+        #expect(backwards?.anchorDate == day(12, 4))
+        #expect(backwards?.parameters(calendar: calendar) == ["start": "2026-11-30", "end": "2026-12-04"])
+        let nextYear = CalendarDateRangeSelection.dragged(from: day(12, 30), to: day(1, 2, year: 2027), calendar: calendar)
+        #expect(nextYear?.parameters(calendar: calendar) == ["start": "2026-12-30", "end": "2027-01-02"])
+    }
+
+    /// Released on the day it was pressed on, it is one day
+    @Test
+    func releasingOnTheSameDayIsOneDay() {
+        #expect(CalendarDateRangeSelection.dragged(from: day(12, 1), to: day(12, 1), calendar: calendar) == nil)
+    }
+
+    /// Shift and the arrows go on from a dragged range's anchor
+    @Test
+    func aDraggedRangeIsAdjustedFromItsAnchor() {
+        var range = CalendarDateRangeSelection.dragged(from: day(12, 1), to: day(12, 4), calendar: calendar)!
+        range.moveFocus(byDays: 1, calendar: calendar)
+        #expect(range.parameters(calendar: calendar) == ["start": "2026-12-01", "end": "2026-12-05"])
+        #expect(CalendarEscapeAction.action(for: range) == .clearRange(restoring: day(12, 1)))
+    }
+}

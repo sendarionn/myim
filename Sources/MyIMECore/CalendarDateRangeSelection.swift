@@ -24,6 +24,17 @@ public struct CalendarDateRangeSelection: Equatable, Sendable {
         focusDate = calendar.startOfDay(for: moved)
     }
 
+    /// The range dragged from `anchorDate` to `focusDate` with the mouse;
+    /// nil while both are the same day, which is chosen as one day
+    public static func dragged(
+        from anchorDate: Date,
+        to focusDate: Date,
+        calendar: Calendar
+    ) -> Self? {
+        let range = Self(anchorDate: anchorDate, focusDate: focusDate, calendar: calendar)
+        return range.isSingleDay ? nil : range
+    }
+
     /// Whether `date` falls on one of the days from start to end
     public func contains(_ date: Date, calendar: Calendar) -> Bool {
         let day = calendar.startOfDay(for: date)
