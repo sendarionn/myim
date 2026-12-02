@@ -81,3 +81,38 @@ struct CalendarDateRangeSelectionTests {
         #expect(CalendarPanelResult.from(selectedDate: date, range: nil) == .date(date))
     }
 }
+
+@Suite
+struct CalendarEscapeActionTests {
+    private let calendar = Calendar(identifier: .gregorian)
+
+    private func day(_ month: Int, _ day: Int, year: Int = 2026) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day))!
+    }
+
+    @Test
+    func escapeClearsARangeToItsStartDayBeforeClosing() {
+        var range = CalendarDateRangeSelection(anchorDate: day(12, 2), calendar: calendar)
+        range.moveFocus(byDays: 3, calendar: calendar)
+        #expect(CalendarEscapeAction.action(for: range) == .clearRange(restoring: day(12, 2)))
+        #expect(CalendarEscapeAction.action(for: nil) == .close)
+    }
+
+    /// Ranges before the start day, across a year, or back to one day all
+    /// go back to the day they started from
+    @Test
+    func escapeRestoresTheStartDayWhereverTheOtherEndIs() {
+        var before = CalendarDateRangeSelection(anchorDate: day(12, 2), calendar: calendar)
+        before.moveFocus(byDays: -7, calendar: calendar)
+        #expect(CalendarEscapeAction.action(for: before) == .clearRange(restoring: day(12, 2)))
+
+        var acrossYear = CalendarDateRangeSelection(anchorDate: day(12, 30), calendar: calendar)
+        acrossYear.moveFocus(byDays: 7, calendar: calendar)
+        #expect(CalendarEscapeAction.action(for: acrossYear) == .clearRange(restoring: day(12, 30)))
+
+        var backToOneDay = CalendarDateRangeSelection(anchorDate: day(12, 2), calendar: calendar)
+        backToOneDay.moveFocus(byDays: 1, calendar: calendar)
+        backToOneDay.moveFocus(byDays: -1, calendar: calendar)
+        #expect(CalendarEscapeAction.action(for: backToOneDay) == .clearRange(restoring: day(12, 2)))
+    }
+}

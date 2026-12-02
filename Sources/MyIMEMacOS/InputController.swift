@@ -3965,7 +3965,8 @@ final class InputController: IMKInputController {
             return
         }
         candidateSearchCoordinator.cancel(.timeFormat)
-        primaryCandidatePanel.hide()
+        // The rail's modal session starts before the deferred hide runs
+        primaryCandidatePanel.hideImmediately()
         let fallback = inputLocation(for: sender)
         let resumed: TimePanelResult?
         if let range = timeSelectionSession.returnToRangeSelection() {

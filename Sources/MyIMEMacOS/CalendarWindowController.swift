@@ -203,7 +203,7 @@ private final class CalendarGridView: NSView {
         case 36, 76:
             confirmAction?()
         case 53:
-            cancelAction?()
+            handleEscape()
         case 123, 124:
             let direction = event.keyCode == 123 ? -1 : 1
             if event.modifierFlags.contains(.option) {
@@ -235,6 +235,25 @@ private final class CalendarGridView: NSView {
             }
         default:
             passthroughAction?(event)
+        }
+    }
+
+    /// Esc clears a range back to the day it started from and closes the
+    /// calendar only when no range is chosen
+    func handleEscape() {
+        switch CalendarEscapeAction.action(for: range) {
+        case let .clearRange(anchor):
+            range = nil
+            selectedDate = anchor
+            if !calendar.isDate(anchor, equalTo: displayedMonth, toGranularity: .month) {
+                displayedMonth = CalendarGridNavigator.monthStart(
+                    containing: anchor,
+                    calendar: calendar
+                ) ?? anchor
+            }
+            reload()
+        case .close:
+            cancelAction?()
         }
     }
 
@@ -404,7 +423,7 @@ final class CalendarWindowController: NSObject {
         calendarView.autoresizingMask = [.width, .height]
         panel.contentView?.addSubview(calendarView)
         panel.cancelAction = { [weak self] in
-            self?.cancelSelection()
+            self?.calendarView.handleEscape()
         }
         calendarView.confirmAction = { [weak self] in
             self?.confirmSelection()

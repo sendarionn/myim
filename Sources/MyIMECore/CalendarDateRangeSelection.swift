@@ -64,6 +64,18 @@ public enum CalendarPanelResult: Equatable, Sendable {
     }
 }
 
+/// What Esc does on the calendar: a range, even one back to its start
+/// day, is cleared to the day it started from; otherwise the calendar closes
+public enum CalendarEscapeAction: Equatable, Sendable {
+    case clearRange(restoring: Date)
+    case close
+
+    public static func action(for range: CalendarDateRangeSelection?) -> Self {
+        guard let range else { return .close }
+        return .clearRange(restoring: range.anchorDate)
+    }
+}
+
 /// How choosing among the formats of the calendar's selection ended
 public enum CalendarFormatSelectionOutcome: Equatable, Sendable {
     case selected(Int)
