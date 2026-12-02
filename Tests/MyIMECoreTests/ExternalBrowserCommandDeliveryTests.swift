@@ -55,4 +55,30 @@ struct ExternalBrowserCommandDeliveryTests {
             isLaunching: false
         ) == .discard)
     }
+
+    /// A hide asked for while the helper launches is what it gets once
+    /// launched, not the page it was launched for
+    @Test
+    func aHideWhileLaunchingIsDeliveredInsteadOfThePage() {
+        var launch = ExternalBrowserLaunch<String>()
+        #expect(launch.request("show", url: page, isHelperRunning: false) == .launchHelper)
+        #expect(launch.isLaunching)
+        #expect(launch.request("hide", url: nil, isHelperRunning: false) == .waitForLaunch)
+        #expect(launch.finishLaunch(succeeded: true) == "hide")
+        #expect(!launch.isLaunching)
+        #expect(launch.pendingCommand == nil)
+    }
+
+    /// The page of new input asked for after the hide is the one delivered
+    @Test
+    func theLatestCommandWins() {
+        var launch = ExternalBrowserLaunch<String>()
+        _ = launch.request("old page", url: page, isHelperRunning: false)
+        _ = launch.request("hide", url: nil, isHelperRunning: false)
+        _ = launch.request("new page", url: page, isHelperRunning: false)
+        #expect(launch.finishLaunch(succeeded: true) == "new page")
+        // A launch that failed delivers nothing
+        _ = launch.request("page", url: page, isHelperRunning: false)
+        #expect(launch.finishLaunch(succeeded: false) == nil)
+    }
 }

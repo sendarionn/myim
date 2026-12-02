@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ExternalBrowserCommand: Codable, Sendable {
+public struct ExternalBrowserCommand: Codable, Equatable, Sendable {
     public let url: URL?
     public let title: String
     public let frameX: Double

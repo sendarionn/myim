@@ -12,8 +12,7 @@ final class ExternalBrowserBridge {
     private static let notificationName = Notification.Name(
         "io.github.sendarionn.myim.external-browser.command"
     )
-    private var isLaunching = false
-    private var pendingCommand: ExternalBrowserCommand?
+    private var launch = ExternalBrowserLaunch<ExternalBrowserCommand>()
     private var interactionObserver: NSObjectProtocol?
     private var interactionEndedObserver: NSObjectProtocol?
     var onInteractionBegan: (() -> Void)?
@@ -56,20 +55,18 @@ final class ExternalBrowserBridge {
     }
 
     func send(_ command: ExternalBrowserCommand) {
-        switch ExternalBrowserCommandDelivery.resolve(
+        switch launch.request(
+            command,
             url: command.url,
-            isHelperRunning: isHelperRunning,
-            isLaunching: isLaunching
+            isHelperRunning: isHelperRunning
         ) {
         case .discard:
             return
         case .notifyRunningHelper:
             writeAndNotify(command)
         case .waitForLaunch:
-            pendingCommand = command
             write(command)
         case .launchHelper:
-            pendingCommand = command
             write(command)
             launchHelper()
         }
@@ -88,7 +85,6 @@ final class ExternalBrowserBridge {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.createsNewApplicationInstance = false
-        isLaunching = true
         Self.logger.notice("external browser launch requested")
         NSWorkspace.shared.openApplication(
             at: helperURL,
@@ -98,7 +94,7 @@ final class ExternalBrowserBridge {
                 guard let self else {
                     return
                 }
-                self.isLaunching = false
+                let latest = self.launch.finishLaunch(succeeded: error == nil)
                 if let error {
                     NSLog(
                         "外部情報ブラウザの起動に失敗: %@",
@@ -106,9 +102,10 @@ final class ExternalBrowserBridge {
                     )
                     return
                 }
-                if let pendingCommand = self.pendingCommand {
-                    self.writeAndNotify(pendingCommand)
-                    self.pendingCommand = nil
+                // Only the latest command goes, a hide asked for while it
+                // launched included
+                if let latest {
+                    self.writeAndNotify(latest)
                 }
             }
         }
