@@ -119,4 +119,36 @@ struct LiveConversionEngineTests {
         #expect(typedOn.reading == "あしたは2にんでかいぎにいきますね")
         #expect(typedOn.candidates.first?.hasPrefix("明日は2人で会議に行きます") == true)
     }
+
+    /// Words typed together with romaji keep their letters, and the romaji
+    /// around them is converted, a letter at a time as typed
+    @Test
+    func wordsTypedTogetherWithRomajiAreKeptAndTheRestConverted() throws {
+        try #require(FileManager.default.fileExists(atPath: Self.dictionaryURL.path))
+        let engine = LiveConversionEngine(
+            dictionaryURL: Self.dictionaryURL,
+            workingDirectoryURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("myim-live-conversion-tests", isDirectory: true)
+        )
+        let cases = [
+            ("iPhonewokatta", "iPhoneをかった", "iPhoneを買った"),
+            ("ChatGPTwotukau", "ChatGPTをつかう", "ChatGPTを使う"),
+            ("APIwotukau", "APIをつかう", "APIを使う"),
+            ("iPhonewokattekaraMacmokatta", "iPhoneをかってからMacもかった", "iPhoneを買ってからMacも買った"),
+            ("iPhone15wo3daikatta.", "iPhone15を3だいかった。", "iPhone15を3台買った。")
+        ]
+        for (typed, reading, conversion) in cases {
+            let result = try #require(self.typed(typed, in: engine))
+            #expect(result.status == .converted, "\(typed)")
+            #expect(result.reading == reading)
+            #expect(result.candidates.contains(conversion), "\(typed): \(result.candidates)")
+        }
+        // Capitals alone are romaji, as before
+        let capital = try #require(typed("Kyouha", in: engine))
+        #expect(capital.reading == "きょうは")
+        #expect(capital.candidates.contains("今日は"))
+        // Lowercase only reads as romaji throughout
+        let plain = try #require(typed("kyouhaiikanjidesu", in: engine))
+        #expect(plain.reading == "きょうはいいかんじです")
+    }
 }

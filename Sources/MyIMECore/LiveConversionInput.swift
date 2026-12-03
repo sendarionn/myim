@@ -8,7 +8,9 @@ import Foundation
 /// stay as typed. Letters are read as romaji in lower case, as ordinary
 /// conversion reads them, so Kyou reads きょう; a word of letters that is
 /// not romaji, as iPhone or example, is kept as typed, and the converter
-/// converts the rest around it. ん is read as ordinary conversion reads it
+/// converts the rest around it. Such a word typed together with romaji, as
+/// iPhonewokatta, is told apart by the case of its letters
+/// (`LiveConversionLetterSplitter`). ん is read as ordinary conversion reads it
 /// (`romajiElements`). A finished word may be read differently from while
 /// it was typed, and the converter then starts over
 public enum LiveConversionInput {
@@ -84,6 +86,20 @@ public enum LiveConversionInput {
         func countWord(isLast: Bool) {
             defer { word = "" }
             guard !word.isEmpty else { return }
+            if let parts = LiveConversionLetterSplitter.parts(
+                of: word,
+                isLast: isLast,
+                readsAsRomaji: { readsAsRomaji($0, isLast: $1, converter: converter) }
+            ) {
+                for part in parts where part.isRomaji {
+                    let romaji = part.text.lowercased()
+                    count += converter.hiragana(from: romaji)?.count
+                        ?? converter.hiragana(from: romaji + "a").map { $0.count - 1 }
+                        ?? 0
+                }
+                afterRomaji = parts.last?.isRomaji == true
+                return
+            }
             let romaji = word.lowercased()
             if let kana = converter.hiragana(from: romaji) {
                 count += kana.count
@@ -138,6 +154,18 @@ public enum LiveConversionInput {
         return elements
     }
 
+    /// Letters read as romaji in lower case; the last ones may still be
+    /// typed, as ky
+    static func readsAsRomaji(
+        _ letters: String,
+        isLast: Bool,
+        converter: RomajiConverter
+    ) -> Bool {
+        let romaji = letters.lowercased()
+        return converter.hiragana(from: romaji) != nil
+            || (isLast && converter.hiragana(from: romaji + "a") != nil)
+    }
+
     public static func elements(
         for typed: String,
         converter: RomajiConverter = RomajiConverter()
@@ -155,6 +183,24 @@ public enum LiveConversionInput {
                 }
                 let word = String(characters[index..<end])
                 let isLast = end == characters.count
+                // A word kept as typed among romaji, as iPhone in iPhonewokatta
+                if let parts = LiveConversionLetterSplitter.parts(
+                    of: word,
+                    isLast: isLast,
+                    readsAsRomaji: { readsAsRomaji($0, isLast: $1, converter: converter) }
+                ) {
+                    for part in parts {
+                        if part.isRomaji {
+                            elements += romajiElements(part.text.lowercased())
+                        } else {
+                            elements.append(Element(text: part.text, isRomaji: false))
+                        }
+                    }
+                    afterRomaji = parts.last?.isRomaji == true
+                    followsKana = false
+                    index = end
+                    continue
+                }
                 let romaji = word.lowercased()
                 // The last word may still be romaji being typed, as ky
                 afterRomaji = converter.hiragana(from: romaji) != nil

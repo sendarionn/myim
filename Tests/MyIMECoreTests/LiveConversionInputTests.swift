@@ -41,8 +41,10 @@ struct LiveConversionInputTests {
     func capitalsAreReadAsRomaji() {
         #expect(read("Kyou") == "kyou")
         #expect(read("KYOUHA") == "kyouha")
+        // A word typed together with romaji is kept and the romaji read
         #expect(LiveConversionInput.elements(for: "iPhonewo")
-            == [.init(text: "iPhonewo", isRomaji: false)])
+            == [.init(text: "iPhone", isRomaji: false),
+                .init(text: "w", isRomaji: true), .init(text: "o", isRomaji: true)])
     }
 
     /// A word that is not romaji is kept as typed, and the reading around
@@ -105,5 +107,36 @@ struct LiveConversionInputTests {
         #expect(LiveConversionInput.kanaCount(of: "iPhone,wokatta") == 4)
         #expect(LiveConversionInput.kanaCount(of: "ko-hi-") == 4)
         #expect(LiveConversionInput.kanaCount(of: "3.14") == 0)
+    }
+}
+
+@Suite
+struct LiveConversionMixedLetterTests {
+    @Test
+    func wordsTypedTogetherWithRomajiAreKeptAndTheRestIsRomaji() {
+        let elements = LiveConversionInput.elements(for: "iPhonewokatta")
+        #expect(elements.first == .init(text: "iPhone", isRomaji: false))
+        #expect(elements.dropFirst().allSatisfy { $0.isRomaji })
+        #expect(elements.dropFirst().map(\.text).joined() == "wokatta")
+        // Nothing is lost or repeated
+        #expect(elements.map(\.text).joined() == "iPhonewokatta")
+    }
+
+    /// The kana of the romaji around a word count toward starting live
+    /// conversion
+    @Test
+    func theRomajiAroundAWordIsCounted() {
+        #expect(LiveConversionInput.kanaCount(of: "iPhonewokatta") == 4)
+        #expect(LiveConversionInput.kanaCount(of: "APIwotukau") == 4)
+        #expect(LiveConversionInput.kanaCount(of: "Kyouha") == 4)
+    }
+
+    /// Digits and symbols between keep their own handling
+    @Test
+    func digitsAndSymbolsStayAsBefore() {
+        let elements = LiveConversionInput.elements(for: "iPhone15wo3daikatta.")
+        #expect(elements.first == .init(text: "iPhone", isRomaji: false))
+        #expect(elements.last == .init(text: "。", isRomaji: false))
+        #expect(elements.map(\.text).joined().hasPrefix("iPhone15"))
     }
 }
