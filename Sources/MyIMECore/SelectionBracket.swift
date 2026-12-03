@@ -34,6 +34,48 @@ public struct SelectionBracketPair: Equatable, Sendable {
     public static func pair(labeled label: String) -> SelectionBracketPair? {
         all.first { $0.label == label }
     }
+
+    /// The other bracket of the pair a bracket belongs to, full and half
+    /// width kept apart
+    public static func partner(of bracket: String) -> String? {
+        partners[bracket]
+    }
+
+    private static let partners: [String: String] = Dictionary(
+        uniqueKeysWithValues: all.flatMap {
+            [($0.opening, $0.closing), ($0.closing, $0.opening)]
+        }
+    )
+}
+
+/// Brackets of a pair ranked together: choosing either side ranks both by
+/// that choice, so `（` chosen puts `）` first among the brackets where it
+/// is offered, and the pair chosen last comes first. Only the order of the
+/// candidates offered changes; nothing is added or learned
+public enum BracketPairRanking {
+    /// `globalRanks` is the history's last choice of each candidate on the
+    /// one sequence all choices share; `readingRanks` what the reading
+    /// itself learned. A bracket typed as one symbol is always ranked so;
+    /// a longer reading, such as `kakko`, only once a bracket was chosen
+    /// for it, so a bracket chosen elsewhere does not pass its words
+    public static func ranks(
+        globalRanks: [String: Int],
+        readingRanks: [String: Int],
+        reading: String
+    ) -> [String: Int] {
+        guard reading.count == 1
+                || readingRanks.keys.contains(where: {
+                    SelectionBracketPair.partner(of: $0) != nil
+                }) else { return [:] }
+        var result: [String: Int] = [:]
+        for pair in SelectionBracketPair.all {
+            let rank = max(globalRanks[pair.opening] ?? 0, globalRanks[pair.closing] ?? 0)
+            guard rank > 0 else { continue }
+            result[pair.opening] = rank
+            result[pair.closing] = rank
+        }
+        return result
+    }
 }
 
 public enum SelectionBracketWrapper {

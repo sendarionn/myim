@@ -28,6 +28,13 @@ public final class CandidateSelectionHistoryStore {
         history.candidates(for: readings)
     }
 
+    public func ranksPairingBrackets(
+        for readings: [String],
+        reading: String
+    ) -> [String: Int] {
+        history.ranksPairingBrackets(for: readings, reading: reading)
+    }
+
     public func completions(
         for readingPrefix: String,
         limit: Int = 14

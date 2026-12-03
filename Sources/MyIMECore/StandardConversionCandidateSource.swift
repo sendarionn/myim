@@ -499,8 +499,10 @@ public struct StandardConversionCandidateSource: Sendable {
         learningEnabled: Bool
     ) -> [String: Int] {
         guard learningEnabled else { return [:] }
-        return history.lastUsedRanks(
-            for: CandidateSelectionReading.historyReadings(for: reading)
+        // A bracket follows the last choice of either side of its pair
+        return history.ranksPairingBrackets(
+            for: CandidateSelectionReading.historyReadings(for: reading),
+            reading: reading
         )
     }
 

@@ -178,6 +178,23 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         establishedStats(for: readings).mapValues(\.lastUsed)
     }
 
+    /// What the readings learned, on the sequence all choices share, with
+    /// each bracket ranked by the last choice of either side of its pair
+    public func ranksPairingBrackets(
+        for readings: [String],
+        reading: String
+    ) -> [String: Int] {
+        let readingRanks = lastUsedRanks(for: readings)
+        return readingRanks.merging(
+            BracketPairRanking.ranks(
+                globalRanks: ranks,
+                readingRanks: readingRanks,
+                reading: reading
+            ),
+            uniquingKeysWith: max
+        )
+    }
+
     public func candidates(for readings: [String]) -> [String] {
         ranks(for: readings).sorted {
             if $0.value != $1.value { return $0.value > $1.value }

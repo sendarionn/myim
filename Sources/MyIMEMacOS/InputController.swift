@@ -4672,10 +4672,17 @@ final class InputController: IMKInputController {
         if let result = specialConversionCandidateSource.result(
             for: specialContext
         ) {
+            // A bracket typed as a symbol follows the last choice of either
+            // side of its pair
             replaceCurrentCandidates(with: result.orderedCandidates(
-                recencyRanks: candidateSelectionRanks(
-                    for: candidateSelectionReading
-                )
+                recencyRanks: Self.diagnosticConfiguration.enables(.learning)
+                    ? candidateSelectionHistoryStore.ranksPairingBrackets(
+                        for: CandidateSelectionReading.historyReadings(
+                            for: candidateSelectionReading
+                        ),
+                        reading: candidateSelectionReading
+                    )
+                    : [:]
             ))
             showPrimaryCandidatePanel(client: sender)
             if result.showsSymbolTips {
