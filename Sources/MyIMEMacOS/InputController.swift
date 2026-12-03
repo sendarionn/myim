@@ -809,7 +809,13 @@ final class InputController: IMKInputController {
             return false
         }
 
-        insertIntoInputBuffer(skkTypedCharacters(event, characters: characters, starts: startsSKK))
+        // A new composition is no longer one an SKK conversion went on as
+        if inputBuffer.isEmpty { continuesSKKAsLiveConversion = false }
+        let typed = skkTypedCharacters(event, characters: characters, starts: startsSKK)
+        // Capitals after an SKK conversion went on as live conversion are
+        // the habit of marking okurigana, read in lower case as it was
+        insertIntoInputBuffer(continuesSKKAsLiveConversion ? typed.lowercased() : typed)
+        leaveSKKForLiveConversionIfNeeded()
         selectedCandidateIndex = nil
         previewWindow.hide()
         updateMarkedText(in: sender)
@@ -4772,7 +4778,8 @@ final class InputController: IMKInputController {
     }()
 
     /// Live conversion is used for an ordinary composition being typed,
-    /// not a reconversion or one of the panels'
+    /// not a reconversion or one of the panels'. An SKK conversion long
+    /// enough has already gone on as one (`leaveSKKForLiveConversionIfNeeded`)
     private var usesLiveConversion: Bool {
         Self.featureSettings.isLiveConversionEnabled
             && skkComposition == nil
@@ -4789,17 +4796,33 @@ final class InputController: IMKInputController {
     }
 
     /// The whole composition reads as enough kana to be converted live,
-    /// decided from the letters alone, before and apart from any split
+    /// decided from the letters alone, before and apart from any split;
+    /// in SKK mode too, where it is what ends an SKK conversion
     private var isLongEnoughForLiveConversion: Bool {
         Self.featureSettings.isLiveConversionEnabled
             && !isLiveAutoPreviewDeclined
-            && skkComposition == nil
             && reconversionOriginal == nil
             && !bookmarkSearchSession.isSearching
             && !emojiWindow.isVisible
             && dictionaryRegistrationSession == nil
-            && LiveConversionInput.kanaCount(of: inputBuffer) >= Self.liveAutoPreviewKanaCount
+            && LiveConversionInput.reachesAutoStart(inputBuffer)
     }
+
+    /// An SKK conversion typed long enough goes on as live conversion
+    /// without committing: the letters stay as the conversion reads them,
+    /// in lower case, and the okurigana mark, the SKK candidates and the
+    /// candidate chosen end. Shorter ones stay SKK conversions
+    private func leaveSKKForLiveConversionIfNeeded() {
+        guard let composition = skkComposition,
+              composition.romaji == inputBuffer,
+              isLongEnoughForLiveConversion else { return }
+        skkComposition = nil
+        continuesSKKAsLiveConversion = true
+        selectedCandidateIndex = nil
+    }
+
+    /// An SKK conversion went on as live conversion in this composition
+    private var continuesSKKAsLiveConversion = false
 
     /// The letters the last live conversion was asked for; conversions of
     /// letters since changed are skipped on the queue
@@ -4809,8 +4832,7 @@ final class InputController: IMKInputController {
     /// without the converter, and not after Esc gave it up; until then only
     /// ordinary conversion is used
     private var runsLiveConversion: Bool {
-        usesLiveConversion && !isLiveAutoPreviewDeclined
-            && LiveConversionInput.kanaCount(of: inputBuffer) >= Self.liveAutoPreviewKanaCount
+        usesLiveConversion && isLongEnoughForLiveConversion
     }
 
     /// Back to ordinary conversion, as for letters too few to convert live:
@@ -4951,8 +4973,6 @@ final class InputController: IMKInputController {
     /// Esc put the letters back; the composition is not shown converted
     /// again until it ends
     private var isLiveAutoPreviewDeclined = false
-    /// Kana the letters read as before their conversion is shown by itself
-    private static let liveAutoPreviewKanaCount = 15
     /// Conversions of the selection, listed with Space
     private var livePartCandidates: [String]?
     private var livePartCandidateIndex = 0
@@ -5017,7 +5037,7 @@ final class InputController: IMKInputController {
             (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value)
                 || $0.value == 0x30FC
         }.count
-        let isActive = !isLiveAutoPreviewDeclined && kana >= Self.liveAutoPreviewKanaCount
+        let isActive = !isLiveAutoPreviewDeclined && kana >= LiveConversionInput.autoStartKanaCount
         if !isActive, isLiveAutoPreviewActive, selectedCandidateIndex == nil {
             closeLivePartCandidates(restoring: false)
             livePreview = nil
@@ -8058,6 +8078,7 @@ final class InputController: IMKInputController {
     private func clearInputBuffer() {
         cancelCandidateLocationRetry()
         skkComposition = nil
+        continuesSKKAsLiveConversion = false
         endLiveAutoPreview()
         endLiveConversion()
         inputSession.clear()

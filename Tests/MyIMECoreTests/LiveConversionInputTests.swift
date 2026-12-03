@@ -140,3 +140,22 @@ struct LiveConversionMixedLetterTests {
         #expect(elements.map(\.text).joined().hasPrefix("iPhone15"))
     }
 }
+
+@Suite
+struct LiveConversionAutoStartTests {
+    /// Live conversion starts by itself at 12 kana, counted from the kana
+    /// the letters read as, not the letters
+    @Test
+    func startsAtTwelveKana() {
+        #expect(LiveConversionInput.autoStartKanaCount == 12)
+        // きょうはいいてんきです: 11
+        #expect(LiveConversionInput.kanaCount(of: "kyouhaiitenkidesu") == 11)
+        #expect(!LiveConversionInput.reachesAutoStart("kyouhaiitenkidesu"))
+        // きょうはいいてんきですね: 12
+        #expect(LiveConversionInput.reachesAutoStart("kyouhaiitenkidesune"))
+        // The letters an SKK conversion holds, in lower case without its marks
+        #expect(LiveConversionInput.reachesAutoStart("kakunohamuzukashiidesune"))
+        // Words kept as typed count no kana
+        #expect(!LiveConversionInput.reachesAutoStart("iPhonewokattakedo"))
+    }
+}

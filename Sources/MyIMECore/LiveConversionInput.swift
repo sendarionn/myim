@@ -71,6 +71,18 @@ public enum LiveConversionInput {
         }
     }
 
+    /// Kana the letters read as before live conversion starts by itself
+    public static let autoStartKanaCount = 12
+
+    /// Whether the letters read as enough kana for live conversion to start
+    /// by itself, counted as `kanaCount(of:)` counts them
+    public static func reachesAutoStart(
+        _ typed: String,
+        converter: RomajiConverter = RomajiConverter()
+    ) -> Bool {
+        kanaCount(of: typed, converter: converter) >= autoStartKanaCount
+    }
+
     /// About how many kana the typed letters read as, without the converter,
     /// to decide whether live conversion starts: each word of letters as
     /// ordinary conversion reads it, the last one less the romaji still
