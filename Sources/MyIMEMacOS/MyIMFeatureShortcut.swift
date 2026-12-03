@@ -53,10 +53,13 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         "FeatureShortcut.selectionBracketChoice"
     ]
 
+    /// Also the settings of removed features, such as emoji among the
+    /// conversion candidates
     static func removeRetiredSettings() {
         retiredDefaultsKeys.forEach {
             UserDefaults.standard.removeObject(forKey: $0)
         }
+        InputFeatureSettings().removeRetiredSettings()
     }
 
     var shortcut: MyIMShortcut {

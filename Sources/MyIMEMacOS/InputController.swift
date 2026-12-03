@@ -1390,7 +1390,6 @@ final class InputController: IMKInputController {
             nextInputPrediction: Self.featureSettings.isNextInputPredictionEnabled,
             fuzzyCandidates: Self.featureSettings.isFuzzyCandidatesEnabled,
             dateTimeCandidates: Self.featureSettings.isDateTimeCandidatesEnabled,
-            emojiCandidates: Self.featureSettings.isEmojiCandidatesEnabled,
             liveConversion: Self.featureSettings.isLiveConversionEnabled,
             skkMode: Self.featureSettings.isSKKModeEnabled,
             passwordInputSourceRecovery:
@@ -1428,7 +1427,6 @@ final class InputController: IMKInputController {
             toggleNextInputPrediction: #selector(toggleNextInputPrediction(_:)),
             toggleFuzzyCandidates: #selector(toggleFuzzyCandidates(_:)),
             toggleDateTimeCandidates: #selector(toggleDateTimeCandidates(_:)),
-            toggleEmojiCandidates: #selector(toggleEmojiCandidates(_:)),
             toggleLiveConversion: #selector(toggleLiveConversion(_:)),
             toggleSKKMode: #selector(toggleSKKMode(_:)),
             togglePasswordInputSourceRecovery: #selector(
@@ -2062,16 +2060,6 @@ final class InputController: IMKInputController {
         guard !inputBuffer.isEmpty,
               let inputClient = activeInputClient ?? client() else { return }
         commitCurrentCompositionFromSystem(to: inputClient)
-    }
-
-    @objc
-    private func toggleEmojiCandidates(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isEmojiCandidatesEnabled)
-        Self.featureSettings.isEmojiCandidatesEnabled = enabled
-        guard !inputBuffer.isEmpty, let inputClient = client() else {
-            return
-        }
-        refreshCandidates(client: inputClient)
     }
 
     @objc
@@ -4726,11 +4714,7 @@ final class InputController: IMKInputController {
         sourceDuration = performanceClock.now - sourceStart
         let presentationStart = performanceClock.now
         let conversionCandidates = skkCandidates(standard: orderedCandidates)
-        replaceCurrentCandidates(with: CandidateListInsertion.inserting(
-            skkTypedText == nil ? emojiCandidates(after: conversionCandidates) : [],
-            into: conversionCandidates,
-            afterFirst: Self.maximumCandidateCount
-        ))
+        replaceCurrentCandidates(with: conversionCandidates)
 
         guard !currentCandidates.isEmpty else {
             selectedCandidateIndex = nil
@@ -5124,8 +5108,12 @@ final class InputController: IMKInputController {
                           }) else { return nil }
                           return (target, engine.candidates(forReading: target.reading))
                       }) else { return true }
-                // What is shown can be gone back to
-                let candidates = found.contains(target.original) ? found : [target.original] + found
+                // What is shown can be gone back to; emoji are left to the
+                // emoji panel
+                let conversions = EmojiSearchCandidateFilter.withoutEmoji(found)
+                let candidates = conversions.contains(target.original)
+                    ? conversions
+                    : [target.original] + conversions
                 livePartTarget = target
                 livePreviewBeforeList = preview
                 livePartCandidates = candidates
@@ -5327,26 +5315,6 @@ final class InputController: IMKInputController {
         return candidates
     }
 
-    /// Emoji the emoji search finds for the input and its first conversions,
-    /// placed after the first page of dictionary candidates; an emoji
-    /// already listed, such as one chosen before, keeps its place
-    private func emojiCandidates(after candidates: [Candidate]) -> [Candidate] {
-        // While the emoji panel searches by the input, its candidates leave
-        // emoji out, and the panel lists them instead
-        guard Self.featureSettings.isEmojiCandidatesEnabled,
-              !bookmarkSearchSession.isSearching,
-              !emojiWindow.isVisible else { return [] }
-        let emojis = EmojiWindowController.conversionCandidates(
-            input: conversionReading,
-            words: candidates.prefix(3).map(\.storageText),
-            excluding: Set(candidates.map(\.storageText)),
-            limit: Self.maximumCandidateCount
-        )
-        return emojis.map {
-            Candidate(storageText: $0, source: .emoji, reading: conversionReading)
-        }
-    }
-
     /// The first panel's candidate generation; the second panel orders the
     /// candidates of a corrected reading with the same one
     private func makeStandardConversionCandidateSource()
@@ -5374,11 +5342,8 @@ final class InputController: IMKInputController {
 
     private func replaceCurrentCandidates(with candidates: [Candidate]) {
         let hadSelection = selectedCandidateIndex != nil
-        let presentedCandidates = EmojiSearchCandidateFilter.candidates(
-            candidates,
-            isEditingEmojiSearch: isEditingEmojiSearch
-                && !emojiWindow.isSearchConfirmed
-        )
+        // Emoji are left to the emoji panel, before the candidates are paged
+        let presentedCandidates = EmojiSearchCandidateFilter.withoutEmoji(candidates)
         candidateSession.replace(
             with: presentedCandidates,
             input: conversionInput,
@@ -5500,7 +5465,7 @@ final class InputController: IMKInputController {
         _ matchTiers: [[FuzzyConversionMatch]]
     ) {
         let changed = fuzzyCandidateSession.replace(
-            matchTiers: matchTiers,
+            matchTiers: EmojiSearchCandidateFilter.withoutEmoji(matchTiers),
             recencyRanks: candidateSelectionRanks(for: fuzzyQuery),
             preserveSelectionWhenUnchanged: secondaryCandidatePanel.isVisible
         )

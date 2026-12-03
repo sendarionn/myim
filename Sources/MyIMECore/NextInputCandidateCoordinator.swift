@@ -195,9 +195,12 @@ public final class NextInputCandidateCoordinator {
             unsuppressibleCandidates.contains($0.commitText)
                 || !store.isSuppressed($0.commitText, after: context)
         }
+        // Emoji are left to the emoji panel, before the list is limited
         let candidates = NextInputCandidateMerger.merged(
-            preferred: visiblePreferredCandidates,
-            learned: learnedCandidates + visibleDictionaryCandidates,
+            preferred: EmojiSearchCandidateFilter.withoutEmoji(visiblePreferredCandidates),
+            learned: EmojiSearchCandidateFilter.withoutEmoji(
+                learnedCandidates + visibleDictionaryCandidates
+            ),
             limit: Self.maximumVisibleCandidateCount
         )
         session.begin(context: context, candidates: candidates)
@@ -209,7 +212,7 @@ public final class NextInputCandidateCoordinator {
         _ generated: [String],
         after context: String
     ) -> Bool {
-        let visibleGenerated = generated.filter {
+        let visibleGenerated = EmojiSearchCandidateFilter.withoutEmoji(generated).filter {
             !store.isSuppressed($0, after: context)
         }.map { Candidate(storageText: $0, source: .nextInput) }
         let merged = NextInputCandidateMerger.merged(

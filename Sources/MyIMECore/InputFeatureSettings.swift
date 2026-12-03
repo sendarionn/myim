@@ -14,7 +14,9 @@ public struct InputFeatureSettings {
         static let systemDictionaryNames = "SystemDictionaryNames"
         static let fuzzyCandidates = "FuzzySuggestionsEnabled"
         static let dateTimeCandidates = "DateTimeCandidatesEnabled"
-        static let emojiCandidates = "EmojiCandidatesEnabled"
+        /// Emoji among the conversion candidates, which the emoji panel
+        /// took over
+        static let retiredEmojiCandidates = "EmojiCandidatesEnabled"
         static let liveConversion = "LiveConversionEnabled"
         static let skkMode = "SKKModeEnabled"
         static let passwordInputSourceRecovery =
@@ -26,6 +28,11 @@ public struct InputFeatureSettings {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    /// Settings of features that were removed
+    public func removeRetiredSettings() {
+        defaults.removeObject(forKey: Key.retiredEmojiCandidates)
     }
 
     public var isNextInputPredictionEnabled: Bool {
@@ -61,12 +68,6 @@ public struct InputFeatureSettings {
     public var isFuzzyCandidatesEnabled: Bool {
         get { flag(Key.fuzzyCandidates, default: false) }
         nonmutating set { setFlag(Key.fuzzyCandidates, newValue) }
-    }
-
-    /// Emoji among the conversion candidates
-    public var isEmojiCandidatesEnabled: Bool {
-        get { flag(Key.emojiCandidates, default: true) }
-        nonmutating set { setFlag(Key.emojiCandidates, newValue) }
     }
 
     /// The composition converted as it is typed, offered as a candidate;
