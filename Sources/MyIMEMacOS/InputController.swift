@@ -4006,10 +4006,12 @@ final class InputController: IMKInputController {
             return true
         }
         let anchorFrame = inputLocation(for: sender)
+        // Selected text stays as it is during the search and the URL
+        // replaces it
         guard let context = BookmarkInsertionContext(
             client: sender,
             anchorFrame: anchorFrame
-        ), context.selectedRange.length == 0 else {
+        ) else {
             NSSound.beep()
             return true
         }
@@ -4200,6 +4202,20 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return
         }
+        // The selection the search began on, when it is still the same text;
+        // otherwise nothing is put anywhere
+        if context.replacesSelection {
+            guard context.stillSelects(sender) else {
+                clearBookmarkSearch(client: sender)
+                NSSound.beep()
+                return
+            }
+            clearBookmarkSearch(client: sender)
+            isInsertingCommittedText = true
+            textClient.insertText(url, replacementRange: context.selectedRange)
+            isInsertingCommittedText = false
+            return
+        }
         let markedRange = textClient.markedRange()
         let replacementRange = markedRange.location != NSNotFound
             && markedRange.length > 0
@@ -4256,9 +4272,12 @@ final class InputController: IMKInputController {
         let icons: [CandidateRowIcon?] = bookmarkSearchSession.emptyMessage == nil
             ? candidates[pageRange].map(CandidateRowIcon.init)
             : []
+        // On selected text, the search text is not in the input position
+        let typedSearch = bookmarkSearchSession.query + compositionAsTyped
         bookmarkPanel.showList(
             candidates: displayedCandidates,
             icons: icons,
+            caption: context.replacesSelection && !typedSearch.isEmpty ? typedSearch : nil,
             selectedIndex: selectedIndex,
             reservesEmptyRow: bookmarkSearchSession.stage == .loadingBookmarks,
             near: context.anchorFrame,
@@ -4361,6 +4380,7 @@ final class InputController: IMKInputController {
         let wasActive = bookmarkSearchSession.isActive
             || bookmarkInsertionContext != nil
         let hadSearchText = !bookmarkSearchSession.searchText.isEmpty
+        let keptSelection = bookmarkInsertionContext?.replacesSelection == true
         candidateSearchCoordinator.cancel(.bookmarkLoad)
         bookmarkSearchSession.reset()
         bookmarkInsertionContext = nil
@@ -4373,6 +4393,16 @@ final class InputController: IMKInputController {
         guard wasActive else { return }
         closeBookmarkPreview()
         bookmarkPanel.hide()
+        // Nothing of a search on selected text was put in the document, so
+        // nothing is taken out of it, and what was being typed is dropped
+        // without reaching it
+        if keptSelection {
+            clearInputBuffer()
+            clearCandidateState(includingFuzzy: true)
+            cancelInputCandidateSearches()
+            hideConversionPanels()
+            return
+        }
         if let sender, hadSearchText || !inputBuffer.isEmpty {
             // The document is left as it was before the search
             clearCompositionForSystemPaste(in: sender)
@@ -7941,6 +7971,12 @@ final class InputController: IMKInputController {
         selectionOffset: Int? = nil
     ) {
         guard let textClient = sender as? IMKTextInput else {
+            return
+        }
+        // A search begun on selected text would replace the selection with
+        // marked text; its text is shown in the bookmark panel instead
+        if bookmarkSearchSession.isActive,
+           bookmarkInsertionContext?.replacesSelection == true {
             return
         }
         noteNavigation(

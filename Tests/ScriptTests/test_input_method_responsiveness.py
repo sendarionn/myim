@@ -200,9 +200,25 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
         self.assertIn("bookmarkPanel.showList(", show)
         self.assertIn("beside: occupiedConversionFrame", show)
         self.assertNotIn("primaryCandidatePanel.show(", show)
-        # No caption or scope; the icon of each page's kind is left of it
-        self.assertNotIn("caption:", show)
+        # No scope; the icon of each page's kind is left of it, and only a
+        # search on selected text shows its text, which the input position
+        # does not
+        self.assertIn("caption: context.replacesSelection", show)
         self.assertIn("CandidateRowIcon.init", show)
+
+    def test_a_search_on_selected_text_leaves_the_document_alone_until_the_url(self):
+        marked = self.body("    private func setMarkedText(\n")
+        self.assertLess(marked.index("bookmarkInsertionContext?.replacesSelection == true"),
+                        marked.index("textClient.setMarkedText("))
+        clear = self.body("private func clearBookmarkSearch(")
+        self.assertLess(clear.index("if keptSelection {"),
+                        clear.index("clearCompositionForSystemPaste(in: sender)"))
+        commit = self.body("private func commitSelectedBookmarkURL(")
+        self.assertIn("context.stillSelects(sender)", commit)
+        self.assertIn("textClient.insertText(url, replacementRange: context.selectedRange)",
+                      commit)
+        begin = self.body("private func beginBookmarkSearch(")
+        self.assertNotIn("selectedRange.length == 0", begin)
 
     def test_return_inserts_the_url_without_formats(self):
         commands = self.body("private func handleBookmarkCommand(")

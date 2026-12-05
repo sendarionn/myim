@@ -23,6 +23,7 @@ final class BookmarkPanelController {
     func showList(
         candidates: [String],
         icons: [CandidateRowIcon?] = [],
+        caption: String? = nil,
         selectedIndex: Int?,
         reservesEmptyRow: Bool = false,
         near anchorFrame: NSRect,
@@ -33,6 +34,7 @@ final class BookmarkPanelController {
             rowIcons: icons,
             selectedIndex: selectedIndex,
             near: anchorFrame,
+            caption: caption,
             reservesEmptyRow: reservesEmptyRow
         )
         if let occupiedFrame {
