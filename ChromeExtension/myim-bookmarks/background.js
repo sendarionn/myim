@@ -1,6 +1,12 @@
-// Sends this Chrome profile's bookmarks, and its browsing history once the
-// user turns that on in the options, to myim through native messaging.
-// Both go only to the myim host on this Mac.
+// Sends this browser profile's bookmarks, and its browsing history once
+// the user turns that on in the options, to myim through native messaging.
+// Both go only to the myim host on this Mac. Chrome and Firefox run the
+// same code; browser-api.js holds what differs.
+
+// Chrome's service worker loads it here; Firefox lists it before this file
+if (typeof extensionAPI === "undefined" && typeof importScripts === "function") {
+  importScripts("browser-api.js")
+}
 
 const HOST_NAME = "io.github.sendarionn.myim.bookmarks"
 const SYNC_DELAY_MS = 1000
@@ -22,19 +28,19 @@ let isSyncingHistory = false
 let nativeQueue = Promise.resolve()
 function sendNative(message) {
   const result = nativeQueue.then(() =>
-    chrome.runtime.sendNativeMessage(HOST_NAME, message))
+    extensionAPI.runtime.sendNativeMessage(HOST_NAME, message))
   nativeQueue = result.catch(() => {})
   return result
 }
 
 async function profileSettings() {
-  const stored = await chrome.storage.local.get(["profileID", "profileName"])
+  const stored = await extensionAPI.storage.local.get(["profileID", "profileName"])
   let profileID = stored.profileID
   if (!profileID) {
     profileID = crypto.randomUUID()
-    await chrome.storage.local.set({ profileID })
+    await extensionAPI.storage.local.set({ profileID })
   }
-  return { profileID, profileName: stored.profileName || "Chrome" }
+  return { profileID, profileName: stored.profileName || DEFAULT_PROFILE_NAME }
 }
 
 function flatten(nodes, folders, result) {
@@ -58,18 +64,24 @@ function errorText(error) {
 }
 
 async function recordStatus(status) {
-  await chrome.storage.local.set({ lastSync: status })
-  await chrome.action.setBadgeText({ text: status.ok ? "" : "!" })
+  await extensionAPI.storage.local.set({ lastSync: status })
+  await extensionAPI.action.setBadgeText({ text: status.ok ? "" : "!" })
   if (!status.ok) {
-    await chrome.action.setBadgeBackgroundColor({ color: "#d93025" })
+    await extensionAPI.action.setBadgeBackgroundColor({ color: "#d93025" })
   }
 }
 
 async function syncNow() {
   const { profileID, profileName } = await profileSettings()
-  const tree = await chrome.bookmarks.getTree()
+  const tree = await extensionAPI.bookmarks.getTree()
   const bookmarks = flatten(tree, [], [])
-  const message = { type: "replaceBookmarks", profileID, profileName, bookmarks }
+  const message = {
+    type: "replaceBookmarks",
+    browser: BROWSER_KIND,
+    profileID,
+    profileName,
+    bookmarks
+  }
   try {
     const reply = await sendNative(message)
     const ok = Boolean(reply && reply.ok)
@@ -107,11 +119,11 @@ function historyDays(value) {
     : HISTORY_DEFAULT_DAYS
 }
 
-// Collected only while the user has turned it on and Chrome allows it
+// Collected only while the user has turned it on and the browser allows it
 async function isHistoryActive() {
-  const { historyEnabled } = await chrome.storage.local.get("historyEnabled")
-  if (historyEnabled !== true || !chrome.history) return false
-  return chrome.permissions.contains({ permissions: ["history"] })
+  const { historyEnabled } = await extensionAPI.storage.local.get("historyEnabled")
+  if (historyEnabled !== true || !extensionAPI.history) return false
+  return extensionAPI.permissions.contains({ permissions: ["history"] })
 }
 
 function isWebPage(url) {
@@ -128,11 +140,11 @@ function historyEntry(item) {
 }
 
 async function recordHistoryStatus(status) {
-  await chrome.storage.local.set({ historyStatus: status })
+  await extensionAPI.storage.local.set({ historyStatus: status })
 }
 
 async function sendHistory(message) {
-  const reply = await sendNative(message)
+  const reply = await sendNative(Object.assign({ browser: BROWSER_KIND }, message))
   if (!reply || !reply.ok) {
     throw new Error((reply && reply.error) || "no-reply")
   }
@@ -145,10 +157,10 @@ async function syncHistoryNow() {
   isSyncingHistory = true
   pendingVisits.clear()
   const { profileID, profileName } = await profileSettings()
-  const { historyDays: storedDays } = await chrome.storage.local.get("historyDays")
+  const { historyDays: storedDays } = await extensionAPI.storage.local.get("historyDays")
   const days = historyDays(storedDays)
   try {
-    const items = await chrome.history.search({
+    const items = await extensionAPI.history.search({
       text: "",
       startTime: Date.now() - days * 24 * 60 * 60 * 1000,
       maxResults: HISTORY_MAX_ENTRIES
@@ -233,7 +245,7 @@ function handleVisited(item) {
   historyTimer = setTimeout(flushVisits, HISTORY_DELAY_MS)
 }
 
-// Pages removed in Chrome are removed in myim; clearing all of the
+// Pages removed in the browser are removed in myim; clearing all of the
 // history leaves an empty list
 async function handleVisitRemoved(removed) {
   if (!(await isHistoryActive())) return
@@ -272,40 +284,41 @@ async function clearSyncedHistory() {
   const { profileID } = await profileSettings()
   try {
     await sendHistory({ type: "clearHistory", profileID })
-    await chrome.storage.local.remove("historyStatus")
+    await extensionAPI.storage.local.remove("historyStatus")
     return { ok: true }
   } catch (error) {
     return { ok: false, error: errorText(error) }
   }
 }
 
-// chrome.history exists only once the permission is granted
+// extensionAPI.history exists only once the permission is granted
 function addHistoryListeners() {
-  if (historyListenersAdded || !chrome.history) return
+  if (historyListenersAdded || !extensionAPI.history) return
   historyListenersAdded = true
-  chrome.history.onVisited.addListener(handleVisited)
-  chrome.history.onVisitRemoved.addListener(handleVisitRemoved)
+  extensionAPI.history.onVisited.addListener(handleVisited)
+  extensionAPI.history.onVisitRemoved.addListener(handleVisitRemoved)
 }
 
 function startUp() {
   scheduleSync()
-  // Visits and removals while Chrome was closed are caught up by a full sync
+  // Visits and removals while the browser was closed are caught up by a full sync
   syncHistoryNow()
 }
 
 addHistoryListeners()
-chrome.permissions.onAdded.addListener(addHistoryListeners)
-chrome.runtime.onInstalled.addListener(startUp)
-chrome.runtime.onStartup.addListener(startUp)
-chrome.bookmarks.onCreated.addListener(scheduleSync)
-chrome.bookmarks.onChanged.addListener(scheduleSync)
-chrome.bookmarks.onMoved.addListener(scheduleSync)
-chrome.bookmarks.onRemoved.addListener(scheduleSync)
-chrome.bookmarks.onChildrenReordered.addListener(scheduleSync)
-chrome.bookmarks.onImportEnded.addListener(scheduleSync)
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage())
+addListenerIfPresent(extensionAPI.permissions.onAdded, addHistoryListeners)
+extensionAPI.runtime.onInstalled.addListener(startUp)
+extensionAPI.runtime.onStartup.addListener(startUp)
+extensionAPI.bookmarks.onCreated.addListener(scheduleSync)
+extensionAPI.bookmarks.onChanged.addListener(scheduleSync)
+extensionAPI.bookmarks.onMoved.addListener(scheduleSync)
+extensionAPI.bookmarks.onRemoved.addListener(scheduleSync)
+// Chrome only; Firefox has no such events
+addListenerIfPresent(extensionAPI.bookmarks.onChildrenReordered, scheduleSync)
+addListenerIfPresent(extensionAPI.bookmarks.onImportEnded, scheduleSync)
+extensionAPI.action.onClicked.addListener(() => extensionAPI.runtime.openOptionsPage())
 
-chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+extensionAPI.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   const type = request && request.type
   if (type === "syncNow") {
     syncNow().then(() => sendResponse({ done: true }))

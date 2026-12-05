@@ -42,16 +42,20 @@ public struct BookmarkSyncMessage: Codable, Equatable, Sendable {
     public static let replaceType = "replaceBookmarks"
 
     public let type: String
+    /// `chrome` or `firefox`; Chrome's extension sent none before
+    public let browser: String?
     public let profileID: String
     public let profileName: String
     public let bookmarks: [Bookmark]
 
     public init(
+        browser: String? = nil,
         profileID: String,
         profileName: String,
         bookmarks: [Bookmark]
     ) {
         type = Self.replaceType
+        self.browser = browser
         self.profileID = profileID
         self.profileName = profileName
         self.bookmarks = bookmarks
@@ -87,6 +91,8 @@ public struct SyncedBookmarkStore: Sendable {
 
     private struct ProfileFile: Codable {
         let version: Int
+        /// Missing in files Chrome synced before Firefox was supported
+        let browser: SyncedBrowser?
         let profileID: String
         let profileName: String
         let syncedAt: Date
@@ -114,7 +120,12 @@ public struct SyncedBookmarkStore: Sendable {
         guard message.type == BookmarkSyncMessage.replaceType else {
             throw StoreError.invalidMessage
         }
-        guard Self.isValidProfileID(message.profileID) else {
+        guard let browser = SyncedBrowser(messageValue: message.browser) else {
+            throw StoreError.invalidMessage
+        }
+        let stem = browser.fileStem(profileID: message.profileID)
+        guard Self.isValidProfileID(message.profileID),
+              Self.isValidProfileID(stem) else {
             throw StoreError.invalidProfileID
         }
         let bookmarks = message.bookmarks.filter { !$0.url.isEmpty }
@@ -123,13 +134,12 @@ public struct SyncedBookmarkStore: Sendable {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        let file = directory.appendingPathComponent(
-            message.profileID + ".json"
-        )
+        let file = directory.appendingPathComponent(stem + ".json")
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(ProfileFile(
             version: 1,
+            browser: browser,
             profileID: message.profileID,
             profileName: message.profileName,
             syncedAt: now,
@@ -166,14 +176,16 @@ public struct SyncedBookmarkStore: Sendable {
         var seen = Set<BrowserBookmark>()
         var bookmarks: [BrowserBookmark] = []
         for profile in profiles.sorted(by: {
-            ($0.profileName, $0.profileID) < ($1.profileName, $1.profileID)
+            (($0.browser ?? .chrome).rawValue, $0.profileName, $0.profileID)
+                < (($1.browser ?? .chrome).rawValue, $1.profileName, $1.profileID)
         }) {
             for bookmark in profile.bookmarks {
                 let item = BrowserBookmark(
                     title: bookmark.title,
                     url: bookmark.url,
                     folderPath: bookmark.folderPath,
-                    profile: profile.profileName
+                    profile: profile.profileName,
+                    browser: (profile.browser ?? SyncedBrowser.chrome).displayName
                 )
                 if seen.insert(item).inserted {
                     bookmarks.append(item)

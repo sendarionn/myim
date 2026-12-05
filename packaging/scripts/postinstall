@@ -40,6 +40,12 @@ if "$application/Contents/Resources/install-chrome-bookmark-host.sh" --system \
 else
     echo "CHROME_BOOKMARKS_HOST=failed"
 fi
+if "$application/Contents/Resources/install-firefox-bookmark-host.sh" --system \
+    --host "$application/Contents/Helpers/myim-bookmark-host" >/dev/null 2>&1; then
+    echo "FIREFOX_BOOKMARKS_HOST=registered"
+else
+    echo "FIREFOX_BOOKMARKS_HOST=failed"
+fi
 
 echo "myimをインストールしました"
 echo "BUILD=$build"

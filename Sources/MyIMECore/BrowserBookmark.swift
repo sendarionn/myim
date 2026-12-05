@@ -10,6 +10,8 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
     /// When the page was last visited, from the browsing history
     public let lastVisitDate: Date?
     public let visitCount: Int
+    /// The browser it was synced from, as Chrome or Firefox
+    public let browser: String
 
     public init(
         title: String,
@@ -18,7 +20,8 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
         profile: String,
         isBookmarked: Bool = true,
         lastVisitDate: Date? = nil,
-        visitCount: Int = 0
+        visitCount: Int = 0,
+        browser: String = ""
     ) {
         self.title = title
         self.url = url
@@ -27,6 +30,7 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
         self.isBookmarked = isBookmarked
         self.lastVisitDate = lastVisitDate
         self.visitCount = visitCount
+        self.browser = browser
     }
 
     /// The same bookmark with what the history knows of its page
@@ -38,7 +42,8 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
             profile: profile,
             isBookmarked: isBookmarked,
             lastVisitDate: lastVisitDate,
-            visitCount: visitCount
+            visitCount: visitCount,
+            browser: browser
         )
     }
 

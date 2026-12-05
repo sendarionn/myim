@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "myim Bookmarks",
+  "version": "1.2.0",
+  "description": "Firefoxのブックマークと、許可した場合は閲覧履歴をmyimの検索へ同期します",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "myim-bookmarks@sendarionn.github.io",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "bookmarks",
+    "nativeMessaging",
+    "storage"
+  ],
+  "optional_permissions": [
+    "history"
+  ],
+  "background": {
+    "scripts": [
+      "browser-api.js",
+      "background.js"
+    ]
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "action": {
+    "default_title": "myim Bookmarks"
+  }
+}

@@ -1554,6 +1554,18 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - 同じURLは1件にまとめ、新しい訪問の最終訪問日時、訪問回数、タイトルを使う。新しい順に10,000件まで保持する
   - URLは`http`・`https`でホストがある4,096文字以内、タイトルは1,000文字までとする。プロファイルIDはブックマークと同じ条件で検証する
   - 複数プロファイルの同じURLは、検索一覧で最終訪問の新しい方だけを表示する
+- Firefox
+  - 拡張機能はChrome版と同じ`ChromeExtension/myim-bookmarks`のファイルを使い、manifestだけを分ける（Chromeは`manifest.json`の`background.service_worker`、Firefoxは`manifest.firefox.json`の`background.scripts`と`browser_specific_settings.gecko.id`＝`myim-bookmarks@sendarionn.github.io`）。履歴は両方とも`optional_permissions`
+  - ブラウザの違いは`browser-api.js`にまとめる。Firefoxでは`browser`、Chromeでは`chrome`の名前空間を使い、Firefoxにないイベント（`bookmarks.onChildrenReordered`、`onImportEnded`）は登録しない。送るメッセージには`browser`（`chrome`または`firefox`）を付ける
+  - `Scripts/build-firefox-extension.sh`がFirefox版のフォルダ（about:debuggingの一時読み込み用）と未署名のXPIを作る。`Scripts/sign-firefox-extension.sh`は利用者のAMOのAPIキーで非公開（unlisted）として署名し、署名済みXPIを`.build/firefox-extension/signed`へ置く。署名にはAMOへ拡張機能のファイルを送る
+  - Native Messagingは同じ`myim-bookmark-host`を使い、`Scripts/install-firefox-bookmark-host.sh`が`~/Library/Application Support/Mozilla/NativeMessagingHosts`（`--system`で`/Library/Application Support/Mozilla/NativeMessagingHosts`）へ`allowed_extensions`の登録を作る。Chromeの登録（`allowed_origins`）とは別のファイルで、変更しない
+  - セットアップ（`setup-firefox-bookmarks.sh`）はFirefox（通常版、Developer Edition、Nightly）がある場合だけ、拡張機能を`~/Library/Application Support/myim/firefox-extension`へ置き、Hostを登録して確かめる。Firefoxから同期済みでない初回だけ、署名済みXPIが同梱されていればFirefoxで開いて追加を促し、なければabout:debuggingとmanifest.jsonの場所を開く。Chromeの有無に関係なく実行し、結果は`FIREFOX_BOOKMARKS*`の行で表示し、Firefoxがなくても本体のインストールは変わらない
+  - 設定の「Firefoxブックマーク同期をセットアップ」は同じセットアップを実行し、常に開く
+- ブラウザごとの保存
+  - ブックマークも閲覧履歴も、ブラウザとプロファイルIDでファイルを分ける（`SyncedBrowser`）。Chromeは従来どおり`<プロファイルID>.json`、Firefoxは`firefox-<プロファイルID>.json`とし、`browser`のない従来のメッセージとファイルはChromeとして読む
+  - Firefoxからの置き換え、削除、履歴の削除はFirefoxのファイルだけを対象にし、同じ名前やIDのChromeのプロファイルを上書き・削除しない。不明なブラウザは`invalid-message`で拒否する
+  - 検索ではChromeとFirefoxのブックマークと閲覧履歴を同じ一覧にし、同じURLは1行（どれかでブックマーク済みならブックマーク）にまとめる。行に元のブラウザは表示せず、`BrowserBookmark.browser`に保持する
+  - Chromeのセットアップの同期済み判定は`firefox-`で始まるファイルを数えない
 - 一覧が空の場合は次を区別して表示する
   - 保存結果がない: Chrome拡張機能からまだ同期されていません
   - 同期済みで0件: 同期済みのブックマークが0件です

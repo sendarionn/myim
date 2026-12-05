@@ -27,6 +27,8 @@ public struct HistorySyncMessage: Codable, Equatable, Sendable {
     public static let types: Set<String> = [replaceType, upsertType, removeType, clearType]
 
     public let type: String
+    /// `chrome` or `firefox`; Chrome's extension sent none before
+    public let browser: String?
     public let profileID: String
     public let profileName: String?
     /// One whole-list sync, the same in each of its chunks
@@ -38,6 +40,7 @@ public struct HistorySyncMessage: Codable, Equatable, Sendable {
 
     public init(
         type: String,
+        browser: String? = nil,
         profileID: String,
         profileName: String? = nil,
         syncID: String? = nil,
@@ -47,6 +50,7 @@ public struct HistorySyncMessage: Codable, Equatable, Sendable {
         urls: [String]? = nil
     ) {
         self.type = type
+        self.browser = browser
         self.profileID = profileID
         self.profileName = profileName
         self.syncID = syncID
@@ -79,6 +83,8 @@ public struct SyncedBrowserHistoryStore: Sendable {
 
     struct ProfileFile: Codable {
         let version: Int
+        /// Missing in files Chrome synced before Firefox was supported
+        let browser: SyncedBrowser?
         let profileID: String
         let profileName: String
         let syncedAt: Date
@@ -106,7 +112,14 @@ public struct SyncedBrowserHistoryStore: Sendable {
         guard HistorySyncMessage.types.contains(message.type) else {
             throw StoreError.invalidMessage
         }
-        guard SyncedBookmarkStore.isValidProfileID(message.profileID) else {
+        guard let browser = SyncedBrowser(messageValue: message.browser) else {
+            throw StoreError.invalidMessage
+        }
+        // Files are named by browser and profile, so Firefox's messages
+        // never reach Chrome's data
+        let stem = browser.fileStem(profileID: message.profileID)
+        guard SyncedBookmarkStore.isValidProfileID(message.profileID),
+              SyncedBookmarkStore.isValidProfileID(stem) else {
             throw StoreError.invalidProfileID
         }
         try FileManager.default.createDirectory(
@@ -117,24 +130,31 @@ public struct SyncedBrowserHistoryStore: Sendable {
         let profileName = message.profileName ?? "Chrome"
         switch message.type {
         case HistorySyncMessage.replaceType:
-            return try replace(with: message, profileName: profileName, now: now)
+            return try replace(
+                with: message,
+                browser: browser,
+                stem: stem,
+                profileName: profileName,
+                now: now
+            )
         case HistorySyncMessage.upsertType:
-            var file = read(profileFile(message.profileID)) ?? ProfileFile(
+            var file = read(profileFile(stem)) ?? ProfileFile(
                 version: 1,
+                browser: browser,
                 profileID: message.profileID,
                 profileName: profileName,
                 syncedAt: now,
                 entries: []
             )
             file.entries = Self.merged(file.entries, Self.valid(message.entries ?? []))
-            return try write(file, profileName: profileName, now: now)
+            return try write(file, stem: stem, browser: browser, profileName: profileName, now: now)
         case HistorySyncMessage.removeType:
-            guard var file = read(profileFile(message.profileID)) else { return 0 }
+            guard var file = read(profileFile(stem)) else { return 0 }
             let removed = Set(message.urls ?? [])
             file.entries.removeAll { removed.contains($0.url) }
-            return try write(file, profileName: profileName, now: now)
+            return try write(file, stem: stem, browser: browser, profileName: profileName, now: now)
         default:
-            try removeFiles(of: message.profileID, includingProfile: true)
+            try removeFiles(of: stem, includingProfile: true)
             return 0
         }
     }
@@ -163,7 +183,8 @@ public struct SyncedBrowserHistoryStore: Sendable {
                     profile: profile.profileName,
                     isBookmarked: false,
                     lastVisitDate: Date(timeIntervalSince1970: entry.lastVisitTime / 1000),
-                    visitCount: entry.visitCount
+                    visitCount: entry.visitCount,
+                    browser: (profile.browser ?? SyncedBrowser.chrome).displayName
                 )
                 if let existing = latest[entry.url],
                    (existing.lastVisitDate ?? .distantPast) >= (page.lastVisitDate ?? .distantPast) {
@@ -182,6 +203,8 @@ public struct SyncedBrowserHistoryStore: Sendable {
 
     private func replace(
         with message: HistorySyncMessage,
+        browser: SyncedBrowser,
+        stem: String,
         profileName: String,
         now: Date
     ) throws -> Int {
@@ -191,14 +214,15 @@ public struct SyncedBrowserHistoryStore: Sendable {
             throw StoreError.invalidMessage
         }
         let partial = directory.appendingPathComponent(
-            "\(message.profileID).partial-\(syncID).json"
+            "\(stem).partial-\(syncID).json"
         )
         var file: ProfileFile
         if chunkIndex == 0 {
             // A sync that never finished leaves its chunks; a new one drops them
-            try removeFiles(of: message.profileID, includingProfile: false)
+            try removeFiles(of: stem, includingProfile: false)
             file = ProfileFile(
                 version: 1,
+                browser: browser,
                 profileID: message.profileID,
                 profileName: profileName,
                 syncedAt: now,
@@ -213,15 +237,15 @@ public struct SyncedBrowserHistoryStore: Sendable {
             try save(file, to: partial)
             return file.entries.count
         }
-        let count = try write(file, profileName: profileName, now: now)
+        let count = try write(file, stem: stem, browser: browser, profileName: profileName, now: now)
         try? FileManager.default.removeItem(at: partial)
         return count
     }
 
     // MARK: Files
 
-    private func profileFile(_ profileID: String) -> URL {
-        directory.appendingPathComponent(profileID + ".json")
+    private func profileFile(_ stem: String) -> URL {
+        directory.appendingPathComponent(stem + ".json")
     }
 
     private func read(_ file: URL) -> ProfileFile? {
@@ -231,15 +255,22 @@ public struct SyncedBrowserHistoryStore: Sendable {
         return try? decoder.decode(ProfileFile.self, from: data)
     }
 
-    private func write(_ file: ProfileFile, profileName: String, now: Date) throws -> Int {
+    private func write(
+        _ file: ProfileFile,
+        stem: String,
+        browser: SyncedBrowser,
+        profileName: String,
+        now: Date
+    ) throws -> Int {
         let saved = ProfileFile(
             version: 1,
+            browser: browser,
             profileID: file.profileID,
             profileName: profileName,
             syncedAt: now,
             entries: file.entries
         )
-        try save(saved, to: profileFile(file.profileID))
+        try save(saved, to: profileFile(stem))
         return saved.entries.count
     }
 
@@ -253,15 +284,15 @@ public struct SyncedBrowserHistoryStore: Sendable {
         )
     }
 
-    private func removeFiles(of profileID: String, includingProfile: Bool) throws {
+    private func removeFiles(of stem: String, includingProfile: Bool) throws {
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil
         )) ?? []
         for file in files {
             let name = file.lastPathComponent
-            if name.hasPrefix(profileID + ".partial-")
-                || (includingProfile && name == profileID + ".json") {
+            if name.hasPrefix(stem + ".partial-")
+                || (includingProfile && name == stem + ".json") {
                 try FileManager.default.removeItem(at: file)
             }
         }

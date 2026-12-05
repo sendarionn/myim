@@ -1449,6 +1449,7 @@ final class InputController: IMKInputController {
             toggleWebSearch: #selector(toggleWebSearch(_:)),
             configureShortcuts: #selector(configureShortcuts(_:)),
             setUpChromeBookmarks: #selector(setUpChromeBookmarks(_:)),
+            setUpFirefoxBookmarks: #selector(setUpFirefoxBookmarks(_:)),
             importSKKDictionary: #selector(importSKKDictionary(_:)),
             toggleImportedDictionary: #selector(toggleImportedDictionary(_:)),
             updateBasicDictionary: #selector(updateBasicDictionaryIfNeeded(_:)),
@@ -2287,10 +2288,18 @@ final class InputController: IMKInputController {
     /// Chrome's extensions page and the folder opened
     @objc
     private func setUpChromeBookmarks(_ sender: Any?) {
-        guard let script = Bundle.main.url(
-            forResource: "setup-chrome-bookmarks",
-            withExtension: "sh"
-        ) else {
+        runBookmarkSetup(script: "setup-chrome-bookmarks", browser: "Chrome")
+    }
+
+    @objc
+    private func setUpFirefoxBookmarks(_ sender: Any?) {
+        runBookmarkSetup(script: "setup-firefox-bookmarks", browser: "Firefox")
+    }
+
+    /// Runs a browser's bundled setup, opening its pages whatever was done
+    /// before
+    private func runBookmarkSetup(script name: String, browser: String) {
+        guard let script = Bundle.main.url(forResource: name, withExtension: "sh") else {
             NSSound.beep()
             return
         }
@@ -2302,7 +2311,7 @@ final class InputController: IMKInputController {
             guard finished.terminationStatus != 0 else { return }
             DispatchQueue.main.async {
                 let alert = NSAlert()
-                alert.messageText = "Chromeブックマーク同期をセットアップできません"
+                alert.messageText = "\(browser)ブックマーク同期をセットアップできません"
                 alert.informativeText = "myimを再インストールしてから、もう一度試してください"
                 alert.runModal()
             }

@@ -112,8 +112,9 @@ class ChromeBookmarkSyncTests(unittest.TestCase):
         )
         self.assertNotIn("host_permissions", manifest)
         self.assertNotRegex(background, r"\bfetch\(|XMLHttpRequest")
+        # Chrome's chrome.* or Firefox's browser.*, through browser-api.js
         for event in ["onCreated", "onChanged", "onMoved", "onRemoved"]:
-            self.assertIn(f"chrome.bookmarks.{event}", background)
+            self.assertIn(f"extensionAPI.bookmarks.{event}", background)
 
     def test_no_code_reads_chrome_profile_files(self):
         for path in (ROOT / "Sources").rglob("*.swift"):

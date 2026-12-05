@@ -18,8 +18,9 @@
 
 <h2>閲覧履歴</h2>
 <label><input id="historyEnabled" type="checkbox"> 閲覧履歴を同期</label>
-<p class="note">⌥Bの検索で過去に開いたページを探すため、Chromeの閲覧履歴へのアクセスが必要です。履歴はこのMacのmyimにだけ送られます</p>
+<p class="note">⌥Bの検索で過去に開いたページを探すため、ブラウザの閲覧履歴へのアクセスが必要です。履歴はこのMacのmyimにだけ送られます</p>
 <label>同期する期間 <input id="historyDays" type="number" min="1" max="365"> 日</label>
 <button id="syncHistory">今すぐ同期</button><button id="clearHistory">同期済み履歴を削除</button>
 <div id="historyStatus" class="status"></div>
+<script src="browser-api.js"></script>
 <script src="options.js"></script>

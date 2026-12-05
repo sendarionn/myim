@@ -74,9 +74,11 @@ else
     echo "CHROME_BOOKMARKS_HOST_VERIFIED=0"
 fi
 
-synced_files=("$synced_directory"/*.json(N))
+# Chrome's profiles; Firefox's are named firefox-<profile ID>
 synced=0
-(( ${#synced_files} > 0 )) && synced=1
+for file in "$synced_directory"/*.json(N); do
+    [[ "${file:t}" == firefox-* ]] || { synced=1; break; }
+done
 echo "CHROME_BOOKMARKS_SYNCED=$synced"
 
 opens=0

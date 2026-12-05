@@ -47,9 +47,12 @@ const chrome = {
   },
   history: config.granted ? history : undefined,
   bookmarks: {
-    async getTree() { return [{ children: [{ title: "a", url: "https://a.example" }] }] },
-    onCreated: event("b"), onChanged: event("b"), onMoved: event("b"),
-    onRemoved: event("b"), onChildrenReordered: event("b"), onImportEnded: event("b")
+    async getTree() { return [{ children: [
+      { title: "a", url: "https://a.example" },
+      { title: "Folder", children: [{ title: "b", url: "https://b.example" }] }
+    ] }] },
+    onCreated: event("created"), onChanged: event("b"), onMoved: event("b"),
+    onRemoved: event("removedBookmark"), onChildrenReordered: event("b"), onImportEnded: event("b")
   },
   action: {
     async setBadgeText() {}, async setBadgeBackgroundColor() {},
@@ -70,8 +73,15 @@ const chrome = {
 // Timers run only when a step flushes them, as time passing would
 const timers = new Map()
 let nextTimer = 1
+// Firefox has `browser` beside `chrome` and lacks some of Chrome's events
+if (config.firefox) {
+  delete chrome.bookmarks.onChildrenReordered
+  delete chrome.bookmarks.onImportEnded
+  chrome.runtime.getBrowserInfo = async () => ({ name: "Firefox" })
+}
 const sandbox = {
-  chrome, crypto: require("crypto").webcrypto, console, Date, Math, Number, Array, Map, String,
+  chrome, browser: config.firefox ? chrome : undefined,
+  crypto: require("crypto").webcrypto, console, Date, Math, Number, Array, Map, String,
   setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id },
   clearTimeout: (id) => timers.delete(id)
 }
@@ -84,6 +94,8 @@ async function flushTimers() {
   }
 }
 vm.createContext(sandbox)
+// As Firefox's manifest lists them; Chrome's service worker imports it
+vm.runInContext(fs.readFileSync(config.shim, "utf8"), sandbox)
 vm.runInContext(fs.readFileSync(config.script, "utf8"), sandbox)
 const wait = () => new Promise((resolve) => setTimeout(resolve, 20))
 async function fire(name, ...args) {
@@ -108,9 +120,12 @@ async function message(request) {
 """
 
 
-def run_background(steps, granted=True, enabled=True, items=None, host_fails=False):
+def run_background(steps, granted=True, enabled=True, items=None, host_fails=False,
+                   firefox=False):
     config = {
         "script": str(EXTENSION / "background.js"),
+        "shim": str(EXTENSION / "browser-api.js"),
+        "firefox": firefox,
         "granted": granted,
         "storage": {"historyEnabled": enabled},
         "historyItems": items or [],
@@ -216,7 +231,7 @@ class ChromeHistoryExtensionTests(unittest.TestCase):
         result = run_background(
             [{"message": {"type": "clearHistory"}}], enabled=False, granted=False)
         self.assertEqual(history_messages(result),
-                         [{"type": "clearHistory", "profileID": "p1"}])
+                         [{"browser": "chrome", "type": "clearHistory", "profileID": "p1"}])
 
     def test_a_missing_host_is_recorded_without_failing(self):
         result = run_background(
@@ -273,3 +288,45 @@ class ChromeHistoryHostTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FirefoxExtensionTests(unittest.TestCase):
+    """The Firefox version runs the same background.js with its own manifest"""
+
+    def test_bookmarks_sync_from_firefox_with_its_name_and_without_chrome_only_events(self):
+        result = run_background([{"event": "installed"}], enabled=False, firefox=True)
+        sent = result["sent"]
+        self.assertEqual([m["type"] for m in sent], ["replaceBookmarks"])
+        self.assertEqual(sent[0]["browser"], "firefox")
+        self.assertEqual(sent[0]["bookmarks"][1]["folderPath"], "Folder")
+
+    def test_bookmark_changes_are_synced(self):
+        result = run_background(
+            [{"event": "created"}, {"flush": True}, {"event": "removedBookmark"}],
+            enabled=False, firefox=True)
+        self.assertEqual([m["type"] for m in result["sent"]],
+                         ["replaceBookmarks", "replaceBookmarks"])
+
+    def test_history_from_firefox_is_sent_as_firefoxs(self):
+        result = run_background(
+            [{"message": {"type": "syncHistoryNow"}},
+             {"event": "visited", "args": [item(5)]},
+             {"flush": True},
+             {"event": "removed", "args": [{"allHistory": False,
+                                            "urls": ["https://example.com/1"]}]},
+             {"message": {"type": "clearHistory"}}],
+            items=[item(1), item(2)], firefox=True)
+        messages = history_messages(result)
+        self.assertEqual({m["browser"] for m in messages}, {"firefox"})
+        self.assertEqual([m["type"] for m in messages],
+                         ["replaceHistory", "upsertHistory", "removeHistory", "clearHistory"])
+
+    def test_without_the_history_permission_bookmarks_still_sync(self):
+        result = run_background(
+            [{"event": "startup"}, {"message": {"type": "syncHistoryNow"}}],
+            granted=False, firefox=True)
+        self.assertEqual([m["type"] for m in result["sent"]], ["replaceBookmarks"])
+
+    def test_chrome_messages_say_chrome(self):
+        result = run_background([{"event": "installed"}], enabled=False)
+        self.assertEqual(result["sent"][0]["browser"], "chrome")

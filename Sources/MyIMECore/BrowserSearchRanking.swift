@@ -39,7 +39,10 @@ public enum BrowserSearchRanking {
         for page in history where visits[page.url] == nil {
             visits[page.url] = page
         }
-        let bookmarkedURLs = Set(bookmarks.map(\.url))
+        // A page bookmarked in several browsers, profiles or folders is
+        // listed once, as the first of them
+        var bookmarkedURLs = Set<String>()
+        let bookmarks = bookmarks.filter { bookmarkedURLs.insert($0.url).inserted }
         let withVisits = bookmarks.map { bookmark in
             guard let visit = visits[bookmark.url] else { return bookmark }
             return bookmark.withVisits(

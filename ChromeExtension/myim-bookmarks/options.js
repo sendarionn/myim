@@ -18,14 +18,14 @@ async function render() {
     historyEnabled,
     historyDays: storedDays,
     historyStatus
-  } = await chrome.storage.local.get([
+  } = await extensionAPI.storage.local.get([
     "profileName",
     "lastSync",
     "historyEnabled",
     "historyDays",
     "historyStatus"
   ])
-  nameField.value = profileName || "Chrome"
+  nameField.value = profileName || DEFAULT_PROFILE_NAME
   if (!lastSync) {
     statusView.textContent = "まだ同期していません"
     statusView.className = "status"
@@ -36,11 +36,11 @@ async function render() {
   } else {
     statusView.textContent =
       `myimへ接続できません: ${lastSync.error}\n` +
-      "Scripts/install-chrome-bookmark-host.shでの登録を確認してください"
+      "myimのブックマーク同期のセットアップを確認してください"
     statusView.className = "status error"
   }
 
-  const granted = await chrome.permissions.contains(HISTORY_PERMISSION)
+  const granted = await extensionAPI.permissions.contains(HISTORY_PERMISSION)
   const enabled = historyEnabled === true && granted
   historyToggle.checked = enabled
   historyDaysField.value = historyDays(storedDays)
@@ -62,12 +62,12 @@ async function render() {
 async function syncHistory() {
   historyStatusView.textContent = "同期中…"
   historyStatusView.className = "status"
-  await chrome.runtime.sendMessage({ type: "syncHistoryNow" })
+  await extensionAPI.runtime.sendMessage({ type: "syncHistoryNow" })
   render()
 }
 
 async function clearHistory() {
-  const reply = await chrome.runtime.sendMessage({ type: "clearHistory" })
+  const reply = await extensionAPI.runtime.sendMessage({ type: "clearHistory" })
   if (reply && reply.ok) {
     historyStatusView.textContent = "同期済みの閲覧履歴を削除しました"
     historyStatusView.className = "status"
@@ -79,18 +79,18 @@ async function clearHistory() {
 }
 
 document.getElementById("save").addEventListener("click", async () => {
-  await chrome.storage.local.set({ profileName: nameField.value.trim() || "Chrome" })
+  await extensionAPI.storage.local.set({ profileName: nameField.value.trim() || DEFAULT_PROFILE_NAME })
   statusView.textContent = "同期中…"
-  await chrome.runtime.sendMessage({ type: "syncNow" })
+  await extensionAPI.runtime.sendMessage({ type: "syncNow" })
   render()
 })
 
 historyToggle.addEventListener("change", async () => {
   if (historyToggle.checked) {
-    // Asked within the click, as Chrome requires
+    // Asked within the click, as the browser requires
     let granted = false
     try {
-      granted = await chrome.permissions.request(HISTORY_PERMISSION)
+      granted = await extensionAPI.permissions.request(HISTORY_PERMISSION)
     } catch (_error) {
       granted = false
     }
@@ -101,12 +101,12 @@ historyToggle.addEventListener("change", async () => {
       historyStatusView.className = "status error"
       return
     }
-    await chrome.storage.local.set({ historyEnabled: true })
+    await extensionAPI.storage.local.set({ historyEnabled: true })
     await syncHistory()
     return
   }
-  await chrome.storage.local.set({ historyEnabled: false })
-  await chrome.permissions.remove(HISTORY_PERMISSION).catch(() => false)
+  await extensionAPI.storage.local.set({ historyEnabled: false })
+  await extensionAPI.permissions.remove(HISTORY_PERMISSION).catch(() => false)
   await render()
   if (confirm("同期済みの閲覧履歴も削除しますか")) {
     await clearHistory()
@@ -116,7 +116,7 @@ historyToggle.addEventListener("change", async () => {
 historyDaysField.addEventListener("change", async () => {
   const days = historyDays(historyDaysField.value)
   historyDaysField.value = days
-  await chrome.storage.local.set({ historyDays: days })
+  await extensionAPI.storage.local.set({ historyDays: days })
 })
 
 syncHistoryButton.addEventListener("click", syncHistory)

@@ -1,7 +1,7 @@
 import Foundation
 import MyIMECore
 
-// Chrome starts this host for each sync from the myim extension and passes
+// Chrome or Firefox starts this host for each sync from the myim extension and passes
 // one native messaging frame on standard input. The bookmarks stay on this
 // Mac and are never written to the log
 
@@ -75,6 +75,8 @@ while let header = readExactly(4) {
         reply(BookmarkSyncReply(ok: true, count: message.bookmarks.count))
     } catch SyncedBookmarkStore.StoreError.invalidProfileID {
         reply(BookmarkSyncReply(ok: false, error: "invalid-profile-id"))
+    } catch SyncedBookmarkStore.StoreError.invalidMessage {
+        reply(BookmarkSyncReply(ok: false, error: "invalid-message"))
     } catch is DecodingError {
         reply(BookmarkSyncReply(ok: false, error: "invalid-message"))
     } catch {
