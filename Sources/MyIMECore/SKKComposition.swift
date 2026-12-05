@@ -157,4 +157,23 @@ public enum SKKCandidateComposer {
         // order
         return ranked(result)
     }
+
+    /// English completions of the keys as typed, after the SKK candidates:
+    /// a capital in an English word is no okurigana, so they are not
+    /// narrowed by it, and the Japanese candidates keep reading exactly as
+    /// typed. One already offered is not repeated; one chosen before comes
+    /// first among them
+    public static func appendingEnglish(
+        _ english: [String],
+        to candidates: [Candidate],
+        reading: String,
+        recencyRanks: [String: Int] = [:]
+    ) -> [Candidate] {
+        var offered = Set(candidates.map(\.storageText))
+        let added = CandidateRecencyOrderer.ordered(english, ranks: recencyRanks)
+            .filter { offered.insert($0).inserted }
+        return candidates + added.map {
+            Candidate(storageText: $0, source: .englishCompletion, reading: reading)
+        }
+    }
 }

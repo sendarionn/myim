@@ -4707,8 +4707,10 @@ final class InputController: IMKInputController {
         }
 
         let englishStart = performanceClock.now
+        // Completed from the keys as typed, capitals and all: an SKK
+        // conversion holds its letters in lower case for converting
         let englishCandidates = Self.featureSettings.isEnglishCompletionEnabled
-            ? englishCompletions(for: conversionReading)
+            ? englishCompletions(for: skkTypedText ?? conversionReading)
             : []
         englishDuration = performanceClock.now - englishStart
         let contextualCandidates = Self.featureSettings.isNextInputPredictionEnabled
@@ -4735,7 +4737,17 @@ final class InputController: IMKInputController {
         ))
         sourceDuration = performanceClock.now - sourceStart
         let presentationStart = performanceClock.now
-        let conversionCandidates = skkCandidates(standard: orderedCandidates)
+        var conversionCandidates = skkCandidates(standard: orderedCandidates)
+        // The Japanese candidates of an SKK conversion read exactly as typed
+        // and leave English out; its English completions follow them
+        if skkTypedText != nil {
+            conversionCandidates = SKKCandidateComposer.appendingEnglish(
+                englishCandidates,
+                to: conversionCandidates,
+                reading: inputBuffer,
+                recencyRanks: candidateSelectionRanks(for: candidateSelectionReading)
+            )
+        }
         replaceCurrentCandidates(with: conversionCandidates)
 
         guard !currentCandidates.isEmpty else {
