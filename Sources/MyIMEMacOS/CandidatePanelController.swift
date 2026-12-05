@@ -1001,8 +1001,15 @@ final class CandidatePanelController: NSObject {
         guard !isHidePending else { return }
         isHidePending = true
         let requested = Date()
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isHidePending else { return }
+        // The panels go off the screen also when their owner released the
+        // controller in the meantime, as the filter's condition panels are
+        DispatchQueue.main.async { [weak self, panel, guidePanel] in
+            guard let self else {
+                panel.orderOut(nil)
+                guidePanel.orderOut(nil)
+                return
+            }
+            guard self.isHidePending else { return }
             self.isHidePending = false
             self.notePanelChange(
                 "offscreen afterMs=\(Int(Date().timeIntervalSince(requested) * 1000))",
