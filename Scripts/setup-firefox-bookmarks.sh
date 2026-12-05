@@ -6,6 +6,10 @@
 # signed XPI in Firefox to install it or, without one, about:debugging to
 # load it temporarily. It never reads or changes Firefox's profiles;
 # whether Firefox synced is told by myim's own synced files.
+# Firefox Developer Edition, which can keep an unsigned extension, gets it
+# installed and updated by its enterprise policies instead: the policies
+# are written to its own preferences domain, so release Firefox and every
+# profile are left as they are, and it is added at its next start.
 #   setup-firefox-bookmarks.sh [--app <myim.app>] [--open | --no-open]
 # The result is printed as FIREFOX_BOOKMARKS_* lines; it fails only when
 # the setup could not be done, never because Firefox is not installed
@@ -53,7 +57,23 @@ firefox_app() {
     done
 }
 
+# Developer Edition alone; tests replace finding it and its domain
+developer_edition_app() {
+    if [[ -n "${MYIM_SETUP_FIREFOX_DEV_APP+x}" ]]; then
+        [[ -n "$MYIM_SETUP_FIREFOX_DEV_APP" ]] && echo "$MYIM_SETUP_FIREFOX_DEV_APP"
+        return
+    fi
+    for directory in /Applications "$HOME/Applications"; do
+        [[ -d "$directory/Firefox Developer Edition.app" ]] \
+            && { echo "$directory/Firefox Developer Edition.app"; return; }
+    done
+    /usr/bin/mdfind "kMDItemCFBundleIdentifier == 'org.mozilla.firefoxdeveloperedition'" 2>/dev/null | head -1
+}
+developer_domain="${MYIM_SETUP_FIREFOX_DEV_DOMAIN:-org.mozilla.firefoxdeveloperedition}"
+
 firefox=$(firefox_app)
+developer_edition=$(developer_edition_app)
+[[ -z "$firefox" ]] && firefox="$developer_edition"
 if [[ -z "$firefox" ]]; then
     echo "FIREFOX_BOOKMARKS=firefox-not-installed"
     echo "Firefoxが見つからないため、ブックマーク同期のセットアップを省略しました"
@@ -92,10 +112,52 @@ else
     echo "FIREFOX_BOOKMARKS_HOST_VERIFIED=0"
 fi
 
+# Developer Edition: an unsigned XPI named by its contents, so a changed
+# extension has a new address and Firefox installs it again at its start
+developer_configured=0
+if [[ -n "$developer_edition" ]]; then
+    version=$(/usr/bin/sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$extension_directory/manifest.json" | head -1)
+    digest=$(cd "$extension_directory" && /usr/bin/find . -type f ! -name '.*' | LC_ALL=C sort \
+        | while read -r file; do /usr/bin/shasum -a 256 "$file"; done \
+        | /usr/bin/shasum -a 256 | cut -c1-12)
+    xpi="$extension_root/myim-bookmarks-$version-$digest.xpi"
+    if [[ ! -f "$xpi" ]]; then
+        for old in "$extension_root"/myim-bookmarks-*.xpi(N); do
+            [[ "$old" == "$signed_xpi" ]] || rm -f "$old"
+        done
+        (cd "$extension_directory" && /usr/bin/zip -q -X -r "$xpi" . -x '.*') || exit 1
+    fi
+    install_url="file://${xpi// /%20}"
+    if /usr/bin/defaults write "$developer_domain" EnterprisePoliciesEnabled -bool true \
+        && /usr/bin/defaults write "$developer_domain" ExtensionSettings -dict-add "$extension_id" \
+            "{installation_mode = \"force_installed\"; install_url = \"$install_url\"; }" \
+        && /usr/bin/defaults write "$developer_domain" Preferences -dict-add "xpinstall.signatures.required" \
+            '<dict><key>Value</key><false/><key>Status</key><string>locked</string></dict>' \
+        && /usr/bin/defaults read "$developer_domain" ExtensionSettings 2>/dev/null \
+            | /usr/bin/grep -qF "$install_url"; then
+        developer_configured=1
+        echo "FIREFOX_BOOKMARKS_DEV_EDITION=configured"
+        echo "FIREFOX_BOOKMARKS_DEV_EDITION_XPI=$xpi"
+    else
+        echo "FIREFOX_BOOKMARKS_DEV_EDITION=failed"
+    fi
+fi
+
 synced_files=("$synced_directory"/firefox-*.json(N))
 synced=0
 (( ${#synced_files} > 0 )) && synced=1
 echo "FIREFOX_BOOKMARKS_SYNCED=$synced"
+
+if (( developer_configured )); then
+    # Nothing to open: Developer Edition adds or updates it when it starts
+    if (( synced )); then
+        echo "FIREFOX_BOOKMARKS=ready"
+    else
+        echo "FIREFOX_BOOKMARKS=developer-edition-restart"
+    fi
+    echo "Firefox Developer Editionを起動し直すと、myim Bookmarksが追加・更新されます"
+    exit 0
+fi
 
 opens=0
 case "$open_mode" in

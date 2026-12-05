@@ -1,5 +1,6 @@
 import json
 import os
+import plistlib
 import shutil
 import struct
 import subprocess
@@ -88,16 +89,74 @@ class SetupFirefoxBookmarksTests(unittest.TestCase):
         self.opener = base / "opener.sh"
         self.opener.write_text(f'#!/bin/sh\necho "$@" >> "{self.opened}"\n')
         self.opener.chmod(0o755)
+        self.domain = f"io.github.sendarionn.myim.setup-test-{os.getpid()}-{id(self)}"
 
     def tearDown(self):
+        subprocess.run(["/usr/bin/defaults", "delete", self.domain], capture_output=True)
+        # The deleted domain leaves an empty file
+        (Path.home() / "Library/Preferences" / f"{self.domain}.plist").unlink(missing_ok=True)
         self.directory.cleanup()
 
+    def policies(self):
+        exported = subprocess.run(["/usr/bin/defaults", "export", self.domain, "-"],
+                                  capture_output=True, check=True).stdout
+        return plistlib.loads(exported)
+
+    def test_developer_edition_gets_the_unsigned_extension_by_its_policies(self):
+        subprocess.run(["/usr/bin/defaults", "write", self.domain, "ExtensionSettings",
+                        "-dict-add", "other@example", "{installation_mode = allowed; }"],
+                       check=True)
+        status, lines = self.run_setup(firefox="", developer="/Applications/Firefox Developer Edition.app")
+        self.assertEqual(status, 0)
+        self.assertEqual(lines["FIREFOX_BOOKMARKS_DEV_EDITION"], "configured")
+        self.assertEqual(lines["FIREFOX_BOOKMARKS"], "developer-edition-restart")
+        self.assertEqual(self.opened_lines(), [])
+        policies = self.policies()
+        self.assertIs(policies["EnterprisePoliciesEnabled"], True)
+        self.assertIs(policies["Preferences"]["xpinstall.signatures.required"]["Value"], False)
+        self.assertEqual(policies["Preferences"]["xpinstall.signatures.required"]["Status"], "locked")
+        setting = policies["ExtensionSettings"][GECKO_ID]
+        self.assertEqual(setting["installation_mode"], "force_installed")
+        # Other policies stay
+        self.assertEqual(policies["ExtensionSettings"]["other@example"]["installation_mode"], "allowed")
+        xpi = Path(lines["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"])
+        self.assertEqual(setting["install_url"], "file://" + str(xpi).replace(" ", "%20"))
+        with zipfile.ZipFile(xpi) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+        self.assertEqual(manifest["browser_specific_settings"]["gecko"]["id"], GECKO_ID)
+        # The Firefox host is registered for it too
+        self.assertEqual(self.host_manifest("firefox")["allowed_extensions"], [GECKO_ID])
+
+    def test_the_same_extension_keeps_its_address_and_a_changed_one_gets_a_new_one(self):
+        developer = "/Applications/Firefox Developer Edition.app"
+        _, first = self.run_setup(firefox="", developer=developer)
+        _, again = self.run_setup(firefox="", developer=developer)
+        self.assertEqual(first["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"],
+                         again["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"])
+        background = self.resources / "firefox-extension" / "myim-bookmarks" / "background.js"
+        background.write_text(background.read_text() + "\n// changed\n")
+        _, changed = self.run_setup(firefox="", developer=developer)
+        self.assertNotEqual(first["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"],
+                            changed["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"])
+        self.assertFalse(Path(first["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"]).exists())
+        self.assertIn(changed["FIREFOX_BOOKMARKS_DEV_EDITION_XPI"].replace(" ", "%20"),
+                      self.policies()["ExtensionSettings"][GECKO_ID]["install_url"])
+
+    def test_release_firefox_alone_writes_no_policies(self):
+        self.run_setup()
+        result = subprocess.run(["/usr/bin/defaults", "read", self.domain],
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+
     def run_setup(self, *arguments, firefox="/Applications/Firefox.app", script=SETUP,
-                  prefix="FIREFOX_BOOKMARKS"):
+                  prefix="FIREFOX_BOOKMARKS", developer=""):
         environment = dict(
             os.environ,
             HOME=str(self.home),
             MYIM_SETUP_FIREFOX_APP=firefox,
+            # Never the real Developer Edition or its preferences
+            MYIM_SETUP_FIREFOX_DEV_APP=developer,
+            MYIM_SETUP_FIREFOX_DEV_DOMAIN=self.domain,
             MYIM_SETUP_CHROME_INSTALLED="1",
             MYIM_SETUP_OPEN_COMMAND=str(self.opener),
         )

@@ -108,6 +108,14 @@ Chrome版と同じ拡張機能をFirefox用のmanifestで使う
 
 Firefoxの同期結果は`firefox-<プロファイルID>.json`としてChromeと分けて保存される
 
+Firefox Developer Editionでは署名なしで常に使える
+
+1. `./Scripts/install-macos-im.sh`でmyimをインストールする
+   - Developer Editionの設定ドメインへ、未署名のXPIを強制インストールするポリシーと`xpinstall.signatures.required`＝falseが書かれる（`FIREFOX_BOOKMARKS_DEV_EDITION=configured`）
+2. Developer Editionを起動し直す。拡張機能が追加され、最初の同期が行われる
+3. 拡張機能を変更したら、再びインストールしてDeveloper Editionを起動し直す
+4. 閲覧履歴は、about:addonsのmyim Bookmarksの設定で「閲覧履歴を同期」をオンにして許可する
+
 ## 旧名称アプリのクリーンアップ
 
 旧名称`my-ime.app`は現行myimと識別子が異なるため直接競合しない

@@ -1561,6 +1561,11 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - Native Messagingは同じ`myim-bookmark-host`を使い、`Scripts/install-firefox-bookmark-host.sh`が`~/Library/Application Support/Mozilla/NativeMessagingHosts`（`--system`で`/Library/Application Support/Mozilla/NativeMessagingHosts`）へ`allowed_extensions`の登録を作る。Chromeの登録（`allowed_origins`）とは別のファイルで、変更しない
   - セットアップ（`setup-firefox-bookmarks.sh`）はFirefox（通常版、Developer Edition、Nightly）がある場合だけ、拡張機能を`~/Library/Application Support/myim/firefox-extension`へ置き、Hostを登録して確かめる。Firefoxから同期済みでない初回だけ、署名済みXPIが同梱されていればFirefoxで開いて追加を促し、なければabout:debuggingとmanifest.jsonの場所を開く。Chromeの有無に関係なく実行し、結果は`FIREFOX_BOOKMARKS*`の行で表示し、Firefoxがなくても本体のインストールは変わらない
   - 設定の「Firefoxブックマーク同期をセットアップ」は同じセットアップを実行し、常に開く
+  - Firefox Developer Editionがある場合は、未署名のXPIをエンタープライズポリシーで常に入れておく
+    - ポリシーはDeveloper Editionの設定ドメイン（`org.mozilla.firefoxdeveloperedition`、`~/Library/Preferences`）にだけ書き、`EnterprisePoliciesEnabled`、`ExtensionSettings`の`force_installed`、`Preferences`の`xpinstall.signatures.required`＝false（固定）を設定する。他のポリシーの項目は残し、通常版Firefoxとプロファイルは変更しない（Firefoxのプロファイルはプライバシー保護で読み書きできない）
+    - XPIは拡張機能のファイルの内容から名前を決め（`myim-bookmarks-<バージョン>-<内容のハッシュ>.xpi`）、内容が変わると新しい名前で作り直して古いものを消す。ポリシーのURLが変わるため、Developer Editionは次の起動時に入れ直す。拡張機能IDと拡張機能の保存データは変わらない
+    - myimのインストールのたびに実行されるため、拡張機能の更新はDeveloper Editionを起動し直すだけで反映される。about:debuggingや署名は使わない
+    - 閲覧履歴の権限は、拡張機能のオプションページで利用者が許可する
 - ブラウザごとの保存
   - ブックマークも閲覧履歴も、ブラウザとプロファイルIDでファイルを分ける（`SyncedBrowser`）。Chromeは従来どおり`<プロファイルID>.json`、Firefoxは`firefox-<プロファイルID>.json`とし、`browser`のない従来のメッセージとファイルはChromeとして読む
   - Firefoxからの置き換え、削除、履歴の削除はFirefoxのファイルだけを対象にし、同じ名前やIDのChromeのプロファイルを上書き・削除しない。不明なブラウザは`invalid-message`で拒否する
