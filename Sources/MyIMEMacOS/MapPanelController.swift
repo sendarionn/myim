@@ -26,8 +26,10 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
     private var search: MKLocalSearch?
     private var outsideMonitor: Any?
 
-    /// A place found or a point clicked, with its name when it has one
-    var onSelect: ((MapCoordinate, String?) -> Void)?
+    /// A point clicked on the map
+    var onSelectPoint: ((MapCoordinate) -> Void)?
+    /// The pin of a place found, by its position in the places shown
+    var onSelectPlace: ((Int) -> Void)?
     var onOutsideClick: (() -> Void)?
 
     override init() {
@@ -166,10 +168,20 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
                     latitude: coordinate.latitude,
                     longitude: coordinate.longitude
                 ) else { return nil }
-                return MapPlace(name: item.name ?? "", coordinate: point)
+                return MapPlace(name: item.name ?? "", address: Self.address(of: item),
+                                coordinate: point)
             }
             completion(.success(places))
         }
+    }
+
+    /// The address as the map service gives it on one line, with nothing
+    /// asked of it again
+    private static func address(of item: MKMapItem) -> String? {
+        if #available(macOS 26, *) {
+            return item.address?.fullAddress
+        }
+        return item.placemark.title
     }
 
     func hide() {
@@ -209,22 +221,28 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
             latitude: coordinate.latitude,
             longitude: coordinate.longitude
         ) else { return }
-        onSelect?(chosen, nil)
+        onSelectPoint?(chosen)
     }
 
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
         guard let annotation = view.annotation as? MKPointAnnotation,
-              annotation !== selectionPin,
-              let chosen = MapCoordinate(
-                  latitude: annotation.coordinate.latitude,
-                  longitude: annotation.coordinate.longitude
-              ) else { return }
+              annotation !== selectionPin else { return }
         mapView.deselectAnnotation(annotation, animated: false)
-        onSelect?(chosen, annotation.title)
+        // The pin itself, not its point, so places at one point stay apart
+        guard let index = placeAnnotations.firstIndex(where: { $0 === annotation })
+        else { return }
+        onSelectPlace?(index)
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-        guard annotation === selectionPin else { return nil }
+        guard annotation === selectionPin else {
+            guard annotation is MKPointAnnotation else { return nil }
+            // A place found stays shown, also over the map's own landmark of
+            // the same place, so it can be chosen again
+            let view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: nil)
+            view.displayPriority = .required
+            return view
+        }
         let view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: nil)
         view.markerTintColor = .controlAccentColor
         // Over the place's own pin when a place found is chosen
