@@ -175,6 +175,22 @@ final class SelectionRegistrationWindowController: NSObject,
         insertedTextView.isAutomaticSpellingCorrectionEnabled = false
         insertedTextView.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         insertedTextView.textContainerInset = NSSize(width: 5, height: 5)
+        // Created without a frame, the text view stayed 0 wide inside the
+        // scroll view and laid out none of the text. It follows the scroll
+        // view's width, wraps there, and grows downward to be scrolled
+        insertedTextView.minSize = .zero
+        insertedTextView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        insertedTextView.isVerticallyResizable = true
+        insertedTextView.isHorizontallyResizable = false
+        insertedTextView.autoresizingMask = [.width]
+        insertedTextView.textContainer?.widthTracksTextView = true
+        insertedTextView.textContainer?.containerSize = NSSize(
+            width: 0,
+            height: CGFloat.greatestFiniteMagnitude
+        )
 
         let insertedScrollView = NSScrollView()
         insertedScrollView.borderType = .bezelBorder
