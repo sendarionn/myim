@@ -17,6 +17,18 @@
 - ドキュメントと現行実装が矛盾する場合は、意図された仕様を確認し、根拠なく一方を正しいものとして扱わない
 - 仕様や設計原則を変更した場合は、対応するドキュメントも更新する（`README.md`は除く）
 
+# HISTORY.md
+
+- 実装・仕様・開発手順を変更したら、テスト・再インストールの前に変更内容と理由を `Scripts/update-history.sh '節名' < 本文ファイル` で記録する。本文は標準入力へ複数行で渡せる。日付見出しは手動で決めず、スクリプトが取得する日本時間を使う
+- 検証後に結果を追記または訂正し、未検証の項目を成功と記録しない。途中の試行錯誤を逐一記録する必要はない
+- クローンやVMごとにリポジトリ内で `./Scripts/setup-history-hook.sh` を実行する（GitとPython 3.8以降が必要）。`git config --get core.hooksPath` が `.githooks` で、`test -x .githooks/pre-commit` が成功することを確認する。既存のhook設定がある場合は維持し、既存のpre-commitに `./Scripts/verify-history.sh` を組み込む
+- コミット前は `HISTORY.md` も含めてステージし、`./Scripts/verify-history.sh` を実行する。検証はHEADとステージ済みの内容を比較する。hookを迂回せず、ユーザーの指示なしにコミットしない。作業中の履歴の構造だけを調べるには `./Scripts/verify-history.sh --working-tree` を使う
+- 履歴を要求する対象は `Sources/`、`Tests/`、`Scripts/`、`macOS/`、`packaging/`、`ChromeExtension/`、`Patches/`、`.githooks/`、`.github/`、`Package.swift`、`Package.resolved`、`AGENTS.md`、`CLAUDE.md`、`DESIGN.md`、`MISCELLANEOUS.md`、`docs/` 以下のMarkdown。これら以外の変更、対象Markdownの空白だけの差分、履歴だけの訂正では当日の追記は不要。ステージ済み履歴の構造検証は適用する
+- 実質的な変更を含む場合は、当日の `###` 節に新しい本文が必要。過去の日付の下に本文を足した場合は当日の本文があっても検証で止まる。過去の訂正は履歴だけのコミットに分ける
+- 日付が変わったときは履歴を自動で移動せず、記録日を確認する。日本時間で正当に前日分を記録する場合は `MYIM_HISTORY_PREVIOUS_DAY_REASON='理由' ./Scripts/verify-history.sh` とし、ユーザーからコミットの指示があった場合は同じ環境変数をコミットにも渡す。対象の変更がMarkdown文書の軽微な修正だけなら `MYIM_HISTORY_MINOR_DOCS_REASON='理由'` を同様に使える
+- ビルドと再インストールは履歴のコミット前検証と独立して実行する。履歴の意味と実装の整合性はエージェントが確認する
+- 追記が競合した場合は差分を確認して再実行する。異常終了で `.history-update.lock` が残った場合は、実行中の更新がないことを確認してから空のロックディレクトリを取り除く
+
 # README
 
 - 通常の開発作業では`README.md`を更新しない
