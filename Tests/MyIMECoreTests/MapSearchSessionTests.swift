@@ -89,17 +89,72 @@ struct MapSearchSessionTests {
     @Test
     func choosingAPlaceDoesNotChangeTheLink() {
         var session = MapSearchSession()
-        session.begin(query: "東京タワー")
+        session.begin(query: "コンビニ")
         let search = session.beginSearch()!
-        session.acceptResults(places("東京タワー", "ローソンS東京タワー店"), for: search.id)
+        // None is named as the term, so all stay
+        session.acceptResults(places("ローソン", "ファミリーマート"), for: search.id)
+        #expect(session.places.count == 2)
         #expect(session.selectedPlace == 0)
         session.selectPlace(at: 1)
         session.movePlaceSelection(by: 1)
         #expect(session.selectedPlace == 0)
         session.movePlaceSelection(by: -1)
         #expect(session.selectedPlace == 1)
-        #expect(session.query == "東京タワー")
-        #expect(session.returnAction == .insert("東京タワー"))
+        #expect(session.query == "コンビニ")
+        #expect(session.returnAction == .insert("コンビニ"))
+    }
+
+    /// One place named as the term: that one only
+    @Test
+    func anExactNameLeavesOnlyThatPlace() {
+        var session = MapSearchSession()
+        session.begin(query: "中野駅")
+        let search = session.beginSearch()!
+        session.acceptResults(places("中野駅北口", "中野駅", "中野駅南口"), for: search.id)
+        #expect(session.places.map(\.name) == ["中野駅"])
+        #expect(session.selectedPlace == 0)
+        #expect(session.outcome == .found)
+    }
+
+    /// Several places of that name all stay, in the order given
+    @Test
+    func severalExactNamesAllStayInOrder() {
+        let other = MapCoordinate(latitude: 34.7, longitude: 135.5)!
+        let results = [
+            MapPlace(name: "ローソン 中野店", coordinate: towerPoint),
+            MapPlace(name: "セブン-イレブン", coordinate: towerPoint),
+            MapPlace(name: "ローソン 中野店", coordinate: other)
+        ]
+        var session = MapSearchSession()
+        session.begin(query: "ローソン 中野店")
+        let search = session.beginSearch()!
+        session.acceptResults(results, for: search.id)
+        #expect(session.places == [results[0], results[2]])
+        session.movePlaceSelection(by: 1)
+        #expect(session.selectedPlace == 1)
+    }
+
+    /// Spaces around, full or half width and case are not differences;
+    /// the names and the term themselves stay as they were
+    @Test
+    func widthCaseAndSpacesAreIgnoredOnlyInComparing() {
+        var session = MapSearchSession()
+        session.begin(query: "ＳＨＩＢＵＹＡ １０９ ")
+        let search = session.beginSearch()!
+        session.acceptResults(places("shibuya 109", "SHIBUYA109 MEN'S", " Shibuya 109"), for: search.id)
+        #expect(session.places.map(\.name) == ["shibuya 109", " Shibuya 109"])
+        #expect(session.query == "ＳＨＩＢＵＹＡ １０９ ")
+        let kana = MapSearchSession.exactMatches(in: places("ﾅｶﾉ", "なかの"), for: "ナカノ")
+        #expect(kana.map(\.name) == ["ﾅｶﾉ"])
+    }
+
+    /// Nothing else is taken as the same name: no part, no kana for kanji
+    @Test
+    func noExactNameKeepsEveryPlace() {
+        let all = places("中野駅北口", "中野駅南口")
+        #expect(MapSearchSession.exactMatches(in: all, for: "中野駅") == all)
+        #expect(MapSearchSession.exactMatches(in: places("中野駅"), for: "なかのえき").map(\.name) == ["中野駅"])
+        #expect(MapSearchSession.exactMatches(in: [], for: "中野駅").isEmpty)
     }
 
     @Test

@@ -138,8 +138,10 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
         }
     }
 
-    /// Searches Apple's map service for the text, near the region shown.
-    /// The earlier search is cancelled
+    /// Searches Apple's map service for the text, with all of Japan as the
+    /// hint whatever the map shows, so earlier results or moving the map do
+    /// not change what a term finds; places abroad are not shut out. The
+    /// earlier search is cancelled
     func search(
         _ text: String,
         completion: @escaping (Result<[MapPlace], Error>) -> Void
@@ -147,7 +149,7 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
         search?.cancel()
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = text
-        request.region = mapView.region
+        request.region = Self.japan
         let search = MKLocalSearch(request: request)
         self.search = search
         search.start { response, error in

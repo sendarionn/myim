@@ -156,15 +156,33 @@ public struct MapSearchSession: Equatable, Sendable {
         return (searchCount, searchTerm)
     }
 
-    /// Results of search `id`, taken only while it is the latest one
+    /// Results of search `id`, taken only while it is the latest one; the
+    /// places named exactly as the term searched, when there are any
     @discardableResult
     public mutating func acceptResults(_ places: [MapPlace], for id: Int) -> Bool {
         guard isActive, pendingSearch == id else { return false }
         pendingSearch = nil
+        let places = Self.exactMatches(in: places, for: searchedTerm ?? "")
         self.places = places
         selectedPlace = places.isEmpty ? nil : 0
         outcome = places.isEmpty ? .notFound : .found
         return true
+    }
+
+    /// The places whose name is the term, compared without the spaces
+    /// around them, full or half width, or case; all of them in the order
+    /// given when there are several, and every place when none is. Nothing
+    /// else is taken as the same, so 中野駅北口 is not 中野駅
+    static func exactMatches(in places: [MapPlace], for term: String) -> [MapPlace] {
+        let key = comparisonKey(term)
+        guard !key.isEmpty else { return places }
+        let matches = places.filter { comparisonKey($0.name) == key }
+        return matches.isEmpty ? places : matches
+    }
+
+    private static func comparisonKey(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.widthInsensitive, .caseInsensitive], locale: nil)
     }
 
     /// A failure is not tried again on its own; the term is searched again

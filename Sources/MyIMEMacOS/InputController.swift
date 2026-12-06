@@ -4640,7 +4640,8 @@ final class InputController: IMKInputController {
                 switch result {
                 case let .success(places):
                     guard self.mapSearchSession.acceptResults(places, for: search.id) else { return }
-                    self.mapPanel.showPlaces(places)
+                    // The places kept, which the pin chosen refers to
+                    self.mapPanel.showPlaces(self.mapSearchSession.places)
                 case .failure:
                     self.mapSearchSession.failSearch(search.id)
                     self.mapPanel.showPlaces([])
