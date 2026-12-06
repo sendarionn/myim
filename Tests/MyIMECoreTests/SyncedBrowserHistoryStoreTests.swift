@@ -212,6 +212,7 @@ struct BrowserHistorySearchTests {
         #expect(search.filteredBookmarks.map(CandidateRowIcon.init) == [.bookmark, .history])
         #expect(search.filteredBookmarks[0].lastVisitDate != nil)
         search.updateQuery("github")
+        search.searchNow()
         #expect(Set(search.filteredBookmarks.map(\.url)).count == 2)
     }
 
@@ -228,6 +229,7 @@ struct BrowserHistorySearchTests {
             ("apple.com", "https://developer.apple.com/documentation")
         ] {
             search.updateQuery(query)
+            search.searchNow()
             #expect(search.filteredBookmarks.map(\.url) == [url])
         }
     }
@@ -246,6 +248,7 @@ struct BrowserHistorySearchTests {
             ]
         )
         search.updateQuery("swift")
+        search.searchNow()
         #expect(search.filteredBookmarks.map(\.url) == [
             "https://swift.org",
             "https://forums.swift.org",
@@ -262,6 +265,7 @@ struct BrowserHistorySearchTests {
 
         var synced = session(bookmarks: [], history: [visited("a", "https://a.example", daysAgo: 1)])
         synced.updateQuery("zzz")
+        synced.searchNow()
         #expect(synced.emptyMessage == BookmarkSearchSession.pagesNoMatchMessage)
 
         let empty = session(bookmarks: [], history: [])

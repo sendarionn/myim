@@ -4088,22 +4088,24 @@ final class InputController: IMKInputController {
         bookmarkSearchSession.begin()
         showBookmarkCandidates()
 
-        // The lists the Chrome extension last synced, readable while Chrome
-        // is closed; Chrome's own profile files are not read
-        let syncedDirectory = SyncedBookmarkStore.defaultDirectory
-        let historyDirectory = SyncedBrowserHistoryStore.defaultDirectory
+        loadBookmarkIndex(client: sender)
+        watchSyncedBrowserData(client: sender)
+        return true
+    }
+
+    /// The lists the Chrome extension last synced, readable while Chrome
+    /// is closed; Chrome's own profile files are not read. The index is
+    /// shared with earlier searches and rebuilt off the main thread only
+    /// when the synced files changed, so the list never shows pages of
+    /// files removed since
+    private func loadBookmarkIndex(client sender: Any) {
+        let store = BrowserSearchIndexStore.shared
         candidateSearchCoordinator.start(
             .bookmarkLoad,
             query: UUID().uuidString,
-            operation: { () async throws
-                -> (SyncedBookmarkStore.Contents, SyncedBrowserHistoryStore.Contents) in
+            operation: { () async -> BrowserSearchIndex in
                 await Task.detached(priority: .userInitiated) {
-                    (
-                        syncedDirectory.map { SyncedBookmarkStore(directory: $0).load() }
-                            ?? .notSynced,
-                        historyDirectory.map { SyncedBrowserHistoryStore(directory: $0).load() }
-                            ?? .notSynced
-                    )
+                    store.currentIndex()
                 }.value
             },
             validate: { [weak self] in
@@ -4111,27 +4113,157 @@ final class InputController: IMKInputController {
                 return self.bookmarkSearchSession.isSearching
                     && self.bookmarkInsertionContext?.matches(sender) == true
             },
-            apply: { [weak self] contents in
+            apply: { [weak self] index in
                 guard let self else { return }
-                let bookmarks: [BrowserBookmark]? = switch contents.0 {
-                case .notSynced: nil
-                case let .synced(bookmarks): bookmarks
-                }
-                let history: [BrowserBookmark]? = switch contents.1 {
-                case .notSynced: nil
-                case let .synced(pages): pages
-                }
-                self.bookmarkSearchSession.replaceContents(
-                    bookmarks: bookmarks,
-                    history: history
-                )
-                self.showBookmarkCandidates()
-                // The first bookmark is previewed once the list is there
-                self.updateBookmarkPreview()
+                self.bookmarkSearchSession.replaceIndex(index)
+                self.searchBookmarks()
             },
             retainQueryAfterCompletion: false
         )
+    }
+
+    /// The request of the search running now, so the same one is not
+    /// started again while it runs
+    private var runningBookmarkSearch: BookmarkSearchSession.Request?
+
+    /// Searches what is typed now off the main thread, once for each
+    /// search text and version of the data; a newer search cancels the
+    /// running one, and pages that come back for an earlier search text,
+    /// earlier data or a search that ended are dropped. The files are
+    /// checked too, so a sync or removal is searched as it is
+    private func searchBookmarks() {
+        guard let search = bookmarkSearchSession.pendingSearch else {
+            if bookmarkSearchSession.isListCurrent {
+                candidateSearchCoordinator.cancel(.bookmarkSearch)
+                runningBookmarkSearch = nil
+            }
+            return
+        }
+        guard runningBookmarkSearch != search.request else { return }
+        runningBookmarkSearch = search.request
+        let store = BrowserSearchIndexStore.shared
+        let cancellation = SearchCancellation()
+        candidateSearchCoordinator.start(
+            .bookmarkSearch,
+            query: UUID().uuidString,
+            operation: { () async throws
+                -> (index: BrowserSearchIndex, request: BookmarkSearchSession.Request,
+                    pages: [BrowserBookmark]) in
+                try await withTaskCancellationHandler {
+                    try await Task.detached(priority: .userInitiated) {
+                        let index = store.currentIndex()
+                        let search = search.rebased(on: index)
+                        guard let pages = search.run(isCancelled: {
+                            cancellation.isCancelled
+                        }) else {
+                            throw CancellationError()
+                        }
+                        return (index, search.request, pages)
+                    }.value
+                } onCancel: {
+                    cancellation.cancel()
+                }
+            },
+            validate: { [weak self] in
+                self?.bookmarkSearchSession.isSearching == true
+            },
+            apply: { [weak self] result in
+                guard let self else { return }
+                self.runningBookmarkSearch = nil
+                self.bookmarkSearchSession.replaceIndex(result.index)
+                if self.bookmarkSearchSession.applySearchResults(
+                    result.pages,
+                    for: result.request
+                ) {
+                    self.showBookmarkCandidates()
+                    self.updateBookmarkPreview()
+                }
+                // What was typed meanwhile is searched next
+                self.searchBookmarks()
+            },
+            retainQueryAfterCompletion: false,
+            onCancel: { [weak self] in
+                if self?.runningBookmarkSearch == search.request {
+                    self?.runningBookmarkSearch = nil
+                }
+            }
+        )
+    }
+
+    /// Lists the pages for what is searched now before a key acts on the
+    /// list, so Return or an arrow never acts on pages of an earlier
+    /// search text that is still being searched
+    private func finishBookmarkSearchNow() {
+        guard bookmarkSearchSession.stage == .searching,
+              !bookmarkSearchSession.isListCurrent else { return }
+        candidateSearchCoordinator.cancel(.bookmarkSearch)
+        runningBookmarkSearch = nil
+        bookmarkSearchSession.searchNow()
+        showBookmarkCandidates()
+    }
+
+    /// Before Return inserts a page: the files are checked, and when a
+    /// sync or removal changed them the list is found again from them. A
+    /// page the list showed that is gone now is not inserted; false then
+    private func confirmSelectedBookmarkIsCurrent() -> Bool {
+        guard bookmarkSearchSession.stage == .searching else { return false }
+        let store = BrowserSearchIndexStore.shared
+        let wasListed = bookmarkSearchSession.isListCurrent
+        let selectedURL = bookmarkSearchSession.selectedBookmark?.url
+        if let index = bookmarkSearchSession.index, !store.isCurrent(index) {
+            bookmarkSearchSession.replaceIndex(store.currentIndex())
+        }
+        guard !bookmarkSearchSession.isListCurrent else { return true }
+        let dataChanged = wasListed
+        finishBookmarkSearchNow()
+        guard dataChanged else { return true }
+        // The page chosen on the list shown, if it is still there
+        guard let selectedURL,
+              let position = bookmarkSearchSession.filteredBookmarks.firstIndex(where: {
+                  $0.url == selectedURL
+              }) else {
+            updateBookmarkPreview()
+            return false
+        }
+        bookmarkSearchSession.selectBookmark(at: position)
         return true
+    }
+
+    /// Watches the synced files while the list is open, so a sync or a
+    /// removal of the history shows without a key; the files themselves
+    /// are compared before anything is read again
+    private var syncedDataWatchers: [DispatchSourceFileSystemObject] = []
+
+    private func watchSyncedBrowserData(client sender: Any) {
+        stopWatchingSyncedBrowserData()
+        let store = BrowserSearchIndexStore.shared
+        let directories = [store.bookmarkDirectory, store.historyDirectory]
+            .compactMap { $0 }
+        // The parent too, for a directory made by the first sync
+        let watched = directories + Set(directories.map {
+            $0.deletingLastPathComponent()
+        })
+        for directory in watched {
+            let descriptor = open(directory.path, O_EVTONLY)
+            guard descriptor >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: descriptor,
+                eventMask: [.write, .delete, .rename, .extend],
+                queue: .main
+            )
+            source.setEventHandler { [weak self] in
+                guard let self, self.bookmarkSearchSession.isSearching else { return }
+                self.loadBookmarkIndex(client: sender)
+            }
+            source.setCancelHandler { close(descriptor) }
+            source.resume()
+            syncedDataWatchers.append(source)
+        }
+    }
+
+    private func stopWatchingSyncedBrowserData() {
+        syncedDataWatchers.forEach { $0.cancel() }
+        syncedDataWatchers = []
     }
 
     /// The controller whose bookmark panel the captured keys operate
@@ -4166,8 +4298,13 @@ final class InputController: IMKInputController {
         case .cancel:
             handleBookmarkEscape(client: sender)
         case .apply:
-            // Return inserts the selected page's URL
+            // Return inserts the selected page's URL, of the pages found
+            // for what is typed now and of the files as they are now
             if bookmarkSearchSession.stage == .searching {
+                guard confirmSelectedBookmarkIsCurrent() else {
+                    NSSound.beep()
+                    return
+                }
                 commitSelectedBookmarkURL(client: sender)
             }
         case .previous, .backTab:
@@ -4238,6 +4375,7 @@ final class InputController: IMKInputController {
 
     private func moveBookmarkSelection(by offset: Int) {
         guard bookmarkSearchSession.stage == .searching else { return }
+        finishBookmarkSearchNow()
         bookmarkSearchSession.moveBookmarkSelection(by: offset)
         showBookmarkCandidates()
     }
@@ -4331,7 +4469,7 @@ final class InputController: IMKInputController {
             icons: icons,
             caption: context.replacesSelection && !typedSearch.isEmpty ? typedSearch : nil,
             selectedIndex: selectedIndex,
-            reservesEmptyRow: bookmarkSearchSession.stage == .loadingBookmarks,
+            reservesEmptyRow: bookmarkSearchSession.isAwaitingFirstResults,
             near: context.anchorFrame,
             beside: occupiedConversionFrame
         )
@@ -4339,7 +4477,19 @@ final class InputController: IMKInputController {
 
     /// A page clicked is selected; Return inserts it
     private func selectBookmarkTitle(at index: Int?) {
-        bookmarkSearchSession.selectBookmark(at: index)
+        // A page clicked on a list still being searched again is found on
+        // the new list, and nothing is selected when it is not there
+        if let index, !bookmarkSearchSession.isListCurrent,
+           bookmarkSearchSession.filteredBookmarks.indices.contains(index) {
+            let url = bookmarkSearchSession.filteredBookmarks[index].url
+            finishBookmarkSearchNow()
+            bookmarkSearchSession.selectBookmark(
+                at: bookmarkSearchSession.filteredBookmarks.firstIndex { $0.url == url }
+            )
+            showBookmarkCandidates()
+        } else {
+            bookmarkSearchSession.selectBookmark(at: index)
+        }
         updateBookmarkPreview()
     }
 
@@ -4372,6 +4522,7 @@ final class InputController: IMKInputController {
         } else if !capturesKeys, PanelKeyCapture.bookmark.isCapturing {
             PanelKeyCapture.bookmark.end()
         }
+        searchBookmarks()
         showBookmarkCandidates()
         updateBookmarkPreview()
     }
@@ -4434,6 +4585,11 @@ final class InputController: IMKInputController {
         let hadSearchText = !bookmarkSearchSession.searchText.isEmpty
         let keptSelection = bookmarkInsertionContext?.replacesSelection == true
         candidateSearchCoordinator.cancel(.bookmarkLoad)
+        candidateSearchCoordinator.cancel(.bookmarkSearch)
+        runningBookmarkSearch = nil
+        stopWatchingSyncedBrowserData()
+        // The shared index stays for the next search; only this one's
+        // state ends
         bookmarkSearchSession.reset()
         bookmarkInsertionContext = nil
         // Another controller's open panel keeps its keys
@@ -8291,8 +8447,8 @@ final class InputController: IMKInputController {
         clearCandidateState(includingFuzzy: true)
         hideConversionPanels()
         previewWindow.hide()
-        bookmarkSearchSession.setComposition("")
-        bookmarkSearchSession.appendToQuery(value)
+        // One change, searched once
+        bookmarkSearchSession.commitComposition(value)
         showBookmarkSearchText(in: sender)
         updateBookmarkSearchPresentation()
     }

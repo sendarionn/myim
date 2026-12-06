@@ -30,4 +30,32 @@ public enum SyncedBrowser: String, Codable, CaseIterable, Sendable {
     public func fileStem(profileID: String) -> String {
         self == .chrome ? profileID : "\(rawValue)-\(profileID)"
     }
+
+    /// The browser whose profile a file name, without `.json`, belongs to:
+    /// another browser's has its name first, and the rest are Chrome's
+    public init(fileStem: String) {
+        self = Self.allCases.first {
+            $0 != .chrome && fileStem.hasPrefix("\($0.rawValue)-")
+        } ?? .chrome
+    }
+
+    /// The profile files of the directory that the browser's search reads,
+    /// told apart by name so another browser's are never decoded; nil when
+    /// the directory cannot be read. A sync still in progress, kept under
+    /// a name that is not a profile ID, is not one of them
+    public static func profileFiles(in directory: URL, of browser: Self) -> [URL]? {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        return files.filter { file in
+            let stem = file.deletingPathExtension().lastPathComponent
+            return file.pathExtension == "json"
+                && SyncedBookmarkStore.isValidProfileID(stem)
+                && Self(fileStem: stem) == browser
+        }
+    }
 }

@@ -1,5 +1,8 @@
 import Foundation
 
+/// The ⌥B search's state. Typing only changes what is searched; the search
+/// itself is a `Search` run apart, off the main thread, and its pages are
+/// taken only while they are still for what is searched now
 public struct BookmarkSearchSession: Equatable, Sendable {
     public enum Stage: Equatable, Sendable {
         case inactive
@@ -7,17 +10,54 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         case searching
     }
 
+    /// What one search is for: the folded search texts, the version of
+    /// the synced data and the date recency is measured from. The same
+    /// request gives the same pages
+    public struct Request: Equatable, Sendable {
+        public let queries: [String]
+        public let generation: UInt64
+        public let referenceDate: Date
+    }
+
+    /// A search to run, on any thread
+    public struct Search: Sendable {
+        public let request: Request
+        public let index: BrowserSearchIndex
+        public let referenceDate: Date
+
+        /// The same search texts in another version of the synced data
+        public func rebased(on index: BrowserSearchIndex) -> Search {
+            guard index.generation != self.index.generation else { return self }
+            return Search(
+                request: Request(
+                    queries: request.queries,
+                    generation: index.generation,
+                    referenceDate: referenceDate
+                ),
+                index: index,
+                referenceDate: referenceDate
+            )
+        }
+
+        /// The pages found, best first; nil once `isCancelled` tells the
+        /// search is no longer wanted
+        public func run(isCancelled: () -> Bool = { false }) -> [BrowserBookmark]? {
+            BrowserSearchRanking.rank(
+                index.pages,
+                normalizedQueries: request.queries,
+                recencies: index.recencies(from: referenceDate),
+                isCancelled: isCancelled
+            )
+        }
+    }
+
     public private(set) var stage: Stage = .inactive
     public private(set) var query = ""
-    public private(set) var loadError: String?
-    public private(set) var bookmarks: [BrowserBookmark] = []
-    /// Pages from the synced browsing history, newest visit first
-    public private(set) var history: [BrowserBookmark] = []
-    /// Whether the extension has synced any history at all
-    public private(set) var isHistorySynced = false
+    /// The synced bookmarks and history searched, shared with other
+    /// searches; nil until it is loaded
+    public private(set) var index: BrowserSearchIndex?
     /// What recency is measured from, fixed while the list is open
     public private(set) var referenceDate = Date()
-    private var indexedPages: [BrowserSearchRanking.Indexed] = []
     /// The pages found, bookmarks and history alike; the name is kept from
     /// when only bookmarks were searched
     public private(set) var filteredBookmarks: [BrowserBookmark] = []
@@ -29,6 +69,8 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     /// What the conversion offers for the composition, such as 利用者 for
     /// `riyousha`, also searched before it is committed
     public private(set) var compositionConversions: [String] = []
+    /// What the pages listed were found for; nil before any were
+    public private(set) var listedRequest: Request?
 
     public init() {}
 
@@ -37,20 +79,18 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     /// What the list is narrowed by
     public var searchText: String { query + composition }
 
+    public var loadError: String? { index?.loadError }
+    public var isHistorySynced: Bool { index?.isHistorySynced ?? false }
+
     /// The input being typed, as the normal conversion holds it, and the
     /// conversions it offers
     public mutating func setComposition(
         _ text: String,
         conversions: [String] = []
     ) {
-        let conversions = text.isEmpty ? [] : conversions
-        guard isSearching,
-              composition != text || compositionConversions != conversions else {
-            return
-        }
+        guard isSearching else { return }
         composition = text
-        compositionConversions = conversions
-        refilter()
+        compositionConversions = text.isEmpty ? [] : conversions
     }
 
     /// Text the normal conversion committed, added to the query instead of
@@ -58,20 +98,26 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     public mutating func appendToQuery(_ text: String) {
         guard isSearching, !text.isEmpty else { return }
         query += text
-        refilter()
+    }
+
+    /// What was being typed is committed as `text`: one change, so it is
+    /// searched once
+    public mutating func commitComposition(_ text: String) {
+        guard isSearching else { return }
+        composition = ""
+        compositionConversions = []
+        query += text
     }
 
     /// Deletes the last character of the query
     public mutating func deleteBackward() {
         guard isSearching, !query.isEmpty else { return }
         query.removeLast()
-        refilter()
     }
 
-    private mutating func refilter() {
-        if stage == .searching {
-            applyQuery(preserving: nil)
-        }
+    public mutating func updateQuery(_ query: String) {
+        guard isSearching else { return }
+        self.query = query
     }
 
     public var isSearching: Bool {
@@ -86,54 +132,91 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         return filteredBookmarks[selectedBookmarkIndex]
     }
 
-    public mutating func begin() {
+    public mutating func begin(now: Date = Date()) {
         reset()
         stage = .loadingBookmarks
+        referenceDate = now
+    }
+
+    /// The synced data to search; a later version of it replaces the one
+    /// searched, while an earlier one arriving late is ignored
+    public mutating func replaceIndex(_ index: BrowserSearchIndex) {
+        guard isSearching else { return }
+        if let current = self.index, current.generation >= index.generation {
+            return
+        }
+        self.index = index
+        stage = .searching
     }
 
     public mutating func replaceBookmarks(_ bookmarks: [BrowserBookmark]) {
-        replaceContents(bookmarks: bookmarks, history: isHistorySynced ? history : nil)
+        replaceContents(bookmarks: bookmarks, history: nil)
     }
 
-    /// Both lists as synced; nil for one the extension has not synced
+    /// Both lists as synced; nil for one the extension has not synced.
+    /// Searched at once, for tests and callers without a thread of their own
     public mutating func replaceContents(
         bookmarks: [BrowserBookmark]?,
         history: [BrowserBookmark]?,
-        now: Date = Date()
+        now: Date? = nil
     ) {
-        guard stage == .loadingBookmarks || stage == .searching else { return }
-        loadError = bookmarks == nil ? Self.notSyncedMessage : nil
-        self.bookmarks = (bookmarks ?? []).filter { !$0.isBookmarklet }
-        self.history = (history ?? []).filter { !$0.isBookmarklet }
-        isHistorySynced = history != nil
-        referenceDate = now
-        stage = .searching
-        rebuildIndex()
-        applyQuery(preserving: nil)
+        guard isSearching else { return }
+        if let now { referenceDate = now }
+        replaceIndex(BrowserSearchIndex(bookmarks: bookmarks, history: history))
+        searchNow()
     }
 
     public mutating func failLoading(_ message: String) {
         guard stage == .loadingBookmarks else { return }
-        loadError = message
-        stage = .searching
-        rebuildIndex()
-        applyQuery(preserving: nil)
+        replaceIndex(.failed(message))
+        searchNow()
     }
 
-    /// Bookmarks and history in one list, a page in both once as a bookmark
-    private mutating func rebuildIndex() {
-        indexedPages = BrowserSearchRanking.index(BrowserSearchRanking.merge(
-            bookmarks: bookmarks,
-            history: history
-        ))
+    /// What is searched now; nil before the data is loaded
+    public var currentRequest: Request? {
+        guard stage == .searching, let index else { return nil }
+        // The typed text or any of its conversions after the query
+        let searches = [searchText] + compositionConversions.map { query + $0 }
+        return Request(
+            queries: BrowserSearchRanking.normalizedQueries(searches),
+            generation: index.generation,
+            referenceDate: referenceDate
+        )
     }
 
-    public mutating func updateQuery(_ query: String) {
-        guard isSearching else { return }
-        self.query = query
-        if stage == .searching {
-            applyQuery(preserving: nil)
-        }
+    /// Whether the pages listed are the ones found for what is searched now
+    public var isListCurrent: Bool {
+        listedRequest != nil && listedRequest == currentRequest
+    }
+
+    /// The search to run for what is searched now, nil when the list is
+    /// found for it already, so the same search is never run twice
+    public var pendingSearch: Search? {
+        guard let request = currentRequest, request != listedRequest,
+              let index else { return nil }
+        return Search(request: request, index: index, referenceDate: referenceDate)
+    }
+
+    /// Lists the pages a search found, only while they are for what is
+    /// searched now; pages of an earlier search text or data, or of a
+    /// search that ended, are dropped. The first page is selected
+    @discardableResult
+    public mutating func applySearchResults(
+        _ pages: [BrowserBookmark],
+        for request: Request
+    ) -> Bool {
+        guard request == currentRequest else { return false }
+        filteredBookmarks = pages
+        listedRequest = request
+        selectedBookmarkIndex = pages.isEmpty ? nil : 0
+        return true
+    }
+
+    /// Runs the pending search here and lists its pages
+    public mutating func searchNow() {
+        guard let search = pendingSearch,
+              let pages = search.run() else { return }
+        applySearchResults(pages, for: search.request)
     }
 
     public mutating func moveBookmarkSelection(by offset: Int) {
@@ -156,20 +239,27 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     }
 
     /// Why no bookmark is listed: nothing synced from the extension yet, a
-    /// synced list with no bookmarks, or no bookmark matching the query
+    /// synced list with no bookmarks, or no bookmark matching the query.
+    /// Nothing is told before the first search has found its pages
     public var emptyMessage: String? {
-        guard stage == .searching, filteredBookmarks.isEmpty else {
+        guard stage == .searching, listedRequest != nil,
+              filteredBookmarks.isEmpty, let index else {
             return nil
         }
         // The search text is in the input position, so it is not repeated.
         // Without synced history, the messages are the bookmarks' as before
-        guard isHistorySynced else {
-            if let loadError { return loadError }
-            return bookmarks.isEmpty ? Self.syncedButEmptyMessage : Self.noMatchMessage
+        guard index.isHistorySynced else {
+            if let loadError = index.loadError { return loadError }
+            return index.bookmarkCount == 0 ? Self.syncedButEmptyMessage : Self.noMatchMessage
         }
-        return bookmarks.isEmpty && history.isEmpty
+        return index.bookmarkCount == 0 && index.historyCount == 0
             ? Self.pagesSyncedButEmptyMessage
             : Self.pagesNoMatchMessage
+    }
+
+    /// Whether the panel is still waiting for the first pages
+    public var isAwaitingFirstResults: Bool {
+        stage == .loadingBookmarks || (stage == .searching && listedRequest == nil)
     }
 
     public static let notSyncedMessage =
@@ -189,33 +279,26 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         )
     }
 
+    /// Ends the search; the shared index stays for the next one
     public mutating func reset() {
         stage = .inactive
         query = ""
         composition = ""
         compositionConversions = []
-        loadError = nil
-        bookmarks = []
-        history = []
-        isHistorySynced = false
-        indexedPages = []
+        index = nil
         filteredBookmarks = []
         selectedBookmarkIndex = nil
+        listedRequest = nil
     }
 
-    private mutating func applyQuery(preserving bookmark: BrowserBookmark?) {
-        // The typed text or any of its conversions after the query
-        let searches = [searchText] + compositionConversions.map { query + $0 }
-        filteredBookmarks = BrowserSearchRanking.rank(
-            indexedPages,
-            searches: searches,
-            now: referenceDate
-        )
-        if let bookmark,
-           let index = filteredBookmarks.firstIndex(of: bookmark) {
-            selectedBookmarkIndex = index
-        } else {
-            selectedBookmarkIndex = filteredBookmarks.isEmpty ? nil : 0
-        }
+    public static func == (left: Self, right: Self) -> Bool {
+        left.stage == right.stage && left.query == right.query
+            && left.index?.generation == right.index?.generation
+            && left.referenceDate == right.referenceDate
+            && left.filteredBookmarks == right.filteredBookmarks
+            && left.selectedBookmarkIndex == right.selectedBookmarkIndex
+            && left.composition == right.composition
+            && left.compositionConversions == right.compositionConversions
+            && left.listedRequest == right.listedRequest
     }
 }

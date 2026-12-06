@@ -101,6 +101,7 @@ struct SyncedBookmarkStoreTests {
             profile: "Work"
         )])
         unmatched.updateQuery("zzz")
+        unmatched.searchNow()
 
         #expect(notSynced.emptyMessage == BookmarkSearchSession.notSyncedMessage)
         #expect(empty.emptyMessage == BookmarkSearchSession.syncedButEmptyMessage)

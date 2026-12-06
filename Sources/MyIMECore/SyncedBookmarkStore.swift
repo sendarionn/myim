@@ -151,25 +151,31 @@ public struct SyncedBookmarkStore: Sendable {
         )
     }
 
-    /// Every synced profile's bookmarks; a file that cannot be read is
-    /// skipped so one broken profile does not hide the others
-    public func load() -> Contents {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return .notSynced
+    /// Every synced profile's bookmarks, or only one browser's; a file that
+    /// cannot be read is skipped so one broken profile does not hide the
+    /// others. Another browser's files are left out before they are read
+    public func load(browser: SyncedBrowser? = nil) -> Contents {
+        let files: [URL]?
+        if let browser {
+            files = SyncedBrowser.profileFiles(in: directory, of: browser)
+        } else {
+            files = (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ))?.filter { $0.pathExtension == "json" }
         }
+        guard let files else { return .notSynced }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var profiles: [ProfileFile] = []
-        for file in files where file.pathExtension == "json" {
+        for file in files {
             guard let data = try? Data(contentsOf: file),
                   let profile = try? decoder.decode(
                     ProfileFile.self,
                     from: data
                   ) else { continue }
+            if let browser, (profile.browser ?? .chrome) != browser { continue }
             profiles.append(profile)
         }
         guard !profiles.isEmpty else { return .notSynced }

@@ -159,21 +159,30 @@ public struct SyncedBrowserHistoryStore: Sendable {
         }
     }
 
-    /// Every synced profile's pages, newest visit first; the same page in
-    /// several profiles is listed once, from its latest visit
-    public func load() -> Contents {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return .notSynced
+    /// Every synced profile's pages, or only one browser's, newest visit
+    /// first; the same page in several profiles is listed once, from its
+    /// latest visit. Another browser's files are left out before they are
+    /// read
+    public func load(browser: SyncedBrowser? = nil) -> Contents {
+        let files: [URL]?
+        if let browser {
+            files = SyncedBrowser.profileFiles(in: directory, of: browser)
+        } else {
+            files = (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ))?.filter {
+                $0.pathExtension == "json"
+                    && SyncedBookmarkStore.isValidProfileID($0.deletingPathExtension().lastPathComponent)
+            }
         }
+        guard let files else { return .notSynced }
         var latest: [String: BrowserBookmark] = [:]
         var foundProfile = false
-        for file in files where file.pathExtension == "json"
-            && SyncedBookmarkStore.isValidProfileID(file.deletingPathExtension().lastPathComponent) {
+        for file in files {
             guard let profile = read(file) else { continue }
+            if let browser, (profile.browser ?? .chrome) != browser { continue }
             foundProfile = true
             for entry in profile.entries {
                 let page = BrowserBookmark(
