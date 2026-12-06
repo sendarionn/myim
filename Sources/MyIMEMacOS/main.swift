@@ -74,6 +74,7 @@ let passwordInputSourceRecovery = PasswordInputSourceRecoveryController.shared
 passwordInputSourceRecovery.start()
 MainThreadStallMonitor.shared.start()
 MyIMFeatureShortcut.removeRetiredSettings()
+SelectionServiceShortcutStore.setDefaultOnce()
 
 withExtendedLifetime((server, passwordInputSourceRecovery)) {
     application.run()

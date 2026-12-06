@@ -13,6 +13,9 @@ enum MyIMFeatureShortcut: String, CaseIterable {
     case selectionBracket
     case reconversion
     case inputHistory
+    /// The macOS service that registers selected text, kept in the
+    /// Services settings rather than myim's own (`SelectionServiceShortcutStore`)
+    case selectionRegistration
 
     var title: String {
         switch self {
@@ -27,6 +30,7 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         case .selectionBracket: "選択文字列を括弧で囲む"
         case .reconversion: "再変換"
         case .inputHistory: "入力履歴"
+        case .selectionRegistration: "選択文字列を辞書登録"
         }
     }
 
@@ -43,6 +47,8 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         case .selectionBracket: MyIMShortcut(modifiers: [.option], key: "q")
         case .reconversion: MyIMShortcut(modifiers: [.option], key: "r")
         case .inputHistory: MyIMShortcut(modifiers: [.option], key: "h")
+        case .selectionRegistration:
+            MyIMShortcut(serviceKey: SelectionServiceStatus.defaultKeyEquivalent)
         }
     }
 
@@ -63,6 +69,10 @@ enum MyIMFeatureShortcut: String, CaseIterable {
     }
 
     var shortcut: MyIMShortcut {
+        if self == .selectionRegistration {
+            return SelectionServiceShortcutStore.keyEquivalent
+                .map(MyIMShortcut.init(serviceKey:)) ?? defaultShortcut
+        }
         guard let value = UserDefaults.standard.string(forKey: defaultsKey),
               let shortcut = MyIMShortcut(storageValue: value) else {
             return defaultShortcut
@@ -70,11 +80,27 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         return shortcut
     }
 
+    /// Whether the shortcut can be given to this feature: a service takes
+    /// only a printable character with Command, Control or Option
+    func accepts(_ shortcut: MyIMShortcut) -> Bool {
+        self != .selectionRegistration || shortcut.serviceKeyEquivalent != nil
+    }
+
     func save(_ shortcut: MyIMShortcut) {
+        if self == .selectionRegistration {
+            if let key = shortcut.serviceKeyEquivalent {
+                SelectionServiceShortcutStore.save(key)
+            }
+            return
+        }
         UserDefaults.standard.set(shortcut.storageValue, forKey: defaultsKey)
     }
 
     func reset() {
+        if self == .selectionRegistration {
+            SelectionServiceShortcutStore.save(SelectionServiceStatus.defaultKeyEquivalent)
+            return
+        }
         UserDefaults.standard.removeObject(forKey: defaultsKey)
     }
 
@@ -111,6 +137,27 @@ struct MyIMShortcut {
             }
         }
         self.init(modifiers: modifiers, key: key)
+    }
+
+    init(serviceKey: ServiceKeyEquivalent) {
+        var modifiers: NSEvent.ModifierFlags = []
+        if serviceKey.command { modifiers.insert(.command) }
+        if serviceKey.control { modifiers.insert(.control) }
+        if serviceKey.option { modifiers.insert(.option) }
+        if serviceKey.shift { modifiers.insert(.shift) }
+        self.init(modifiers: modifiers, key: serviceKey.key)
+    }
+
+    /// The key as the Services settings take it, nil for keys they do not
+    /// take, such as Return or the arrows
+    var serviceKeyEquivalent: ServiceKeyEquivalent? {
+        ServiceKeyEquivalent(
+            command: modifiers.contains(.command),
+            control: modifiers.contains(.control),
+            option: modifiers.contains(.option),
+            shift: modifiers.contains(.shift),
+            key: key
+        )
     }
 
     init?(event: NSEvent) {
@@ -197,5 +244,41 @@ extension NSEvent {
         modifierFlags
             .intersection(.deviceIndependentFlagsMask)
             .subtracting([.capsLock, .numericPad])
+    }
+}
+
+/// The key of myim's selection service in the Services settings. A change
+/// there takes effect at once, also in applications already running, and
+/// is kept by the system; `pbs -flush` is never used, as it stops the
+/// services until pbs starts again
+enum SelectionServiceShortcutStore {
+    private static let domain = "pbs" as CFString
+    private static let statusKey = "NSServicesStatus" as CFString
+
+    private static var status: [String: Any] {
+        CFPreferencesAppSynchronize(domain)
+        return (CFPreferencesCopyAppValue(statusKey, domain) as? [String: Any]) ?? [:]
+    }
+
+    static var keyEquivalent: ServiceKeyEquivalent? {
+        SelectionServiceStatus.keyEquivalent(in: status)
+    }
+
+    static func save(_ key: ServiceKeyEquivalent) {
+        let updated = SelectionServiceStatus.updating(status, keyEquivalent: key)
+        CFPreferencesSetAppValue(statusKey, updated as CFDictionary, domain)
+        CFPreferencesAppSynchronize(domain)
+    }
+
+    private static let initializedKey = "SelectionServiceShortcutInitialized"
+
+    /// The service gets ⌃⌥D once, where no key is set; a key removed later
+    /// in System Settings stays removed
+    static func setDefaultOnce() {
+        guard !UserDefaults.standard.bool(forKey: initializedKey) else { return }
+        UserDefaults.standard.set(true, forKey: initializedKey)
+        if keyEquivalent == nil {
+            save(SelectionServiceStatus.defaultKeyEquivalent)
+        }
     }
 }

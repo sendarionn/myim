@@ -32,6 +32,11 @@ private final class ShortcutRecorderButton: NSButton {
             return
         }
         // Keeps recording so another combination can be pressed
+        guard feature.accepts(shortcut) else {
+            NSSound.beep()
+            title = "このキーは使えません"
+            return
+        }
         if let conflict = feature.conflictingFeature(for: shortcut) {
             NSSound.beep()
             title = "\(conflict.title)と重複"
