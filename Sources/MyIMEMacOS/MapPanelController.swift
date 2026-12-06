@@ -2,8 +2,9 @@
 import MapKit
 import MyIMECore
 
-/// The map panel of ⌥M: the search text, an `MKMapView`, and the point
-/// chosen. It never becomes the key window, so the keys stay with the input
+/// The map panel of ⌥M: an `MKMapView` over the whole panel, with a short
+/// note over it only while searching or when nothing was found; the search
+/// text is seen in the input position. It never becomes the key window, so the keys stay with the input
 /// target and the input method; the map takes the mouse and the trackpad.
 /// The places found are there to check the search text; choosing one, or
 /// clicking anywhere on the map, never changes what is inserted. Nothing of
@@ -20,8 +21,8 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
 
     private let panel: PassiveInputPanel
     private let mapView = MKMapView()
-    private let searchLabel = NSTextField(labelWithString: "")
-    private let selectionLabel = NSTextField(labelWithString: "")
+    private let noteLabel = NSTextField(labelWithString: "")
+    private let noteBackground = NSVisualEffectView()
     private let selectionPin = MKPointAnnotation()
     private var placeAnnotations: [MKPointAnnotation] = []
     private var search: MKLocalSearch?
@@ -47,31 +48,34 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
         mapView.isPitchEnabled = false
         mapView.showsZoomControls = true
 
-        for label in [searchLabel, selectionLabel] {
-            label.font = .systemFont(ofSize: 13)
-            label.lineBreakMode = .byTruncatingTail
-            label.translatesAutoresizingMaskIntoConstraints = false
-        }
-        selectionLabel.textColor = .secondaryLabelColor
+        noteLabel.font = .systemFont(ofSize: 12)
+        noteLabel.lineBreakMode = .byTruncatingTail
+        noteLabel.translatesAutoresizingMaskIntoConstraints = false
+        noteBackground.material = .hudWindow
+        noteBackground.blendingMode = .withinWindow
+        noteBackground.state = .active
+        noteBackground.wantsLayer = true
+        noteBackground.layer?.cornerRadius = 6
+        noteBackground.translatesAutoresizingMaskIntoConstraints = false
+        noteBackground.isHidden = true
+        noteBackground.addSubview(noteLabel)
         mapView.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        content.addSubview(searchLabel)
         content.addSubview(mapView)
-        content.addSubview(selectionLabel)
-        let padding = InputPanelPositioning.outerPadding
+        // At the top, off the attribution and the zoom buttons at the bottom
+        content.addSubview(noteBackground)
         NSLayoutConstraint.activate([
-            searchLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: padding),
-            searchLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: padding),
-            searchLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -padding),
-            searchLabel.heightAnchor.constraint(equalToConstant: 18),
-            mapView.topAnchor.constraint(equalTo: searchLabel.bottomAnchor, constant: 6),
+            mapView.topAnchor.constraint(equalTo: content.topAnchor),
+            mapView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             mapView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             mapView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            selectionLabel.topAnchor.constraint(equalTo: mapView.bottomAnchor, constant: 6),
-            selectionLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: padding),
-            selectionLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -padding),
-            selectionLabel.heightAnchor.constraint(equalToConstant: 18),
-            selectionLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -padding)
+            noteBackground.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            noteBackground.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            noteBackground.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -16),
+            noteLabel.topAnchor.constraint(equalTo: noteBackground.topAnchor, constant: 4),
+            noteLabel.bottomAnchor.constraint(equalTo: noteBackground.bottomAnchor, constant: -4),
+            noteLabel.leadingAnchor.constraint(equalTo: noteBackground.leadingAnchor, constant: 8),
+            noteLabel.trailingAnchor.constraint(equalTo: noteBackground.trailingAnchor, constant: -8)
         ])
         panel.contentView = content
     }
@@ -99,10 +103,10 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
         }
     }
 
-    /// The search text, and the place chosen or how the search went
-    func update(searchText: String, selection: MapCoordinate?, status: String) {
-        searchLabel.stringValue = searchText
-        selectionLabel.stringValue = status
+    /// The place chosen, and the note over the map; nil hides the note
+    func update(selection: MapCoordinate?, note: String?) {
+        noteLabel.stringValue = note ?? ""
+        noteBackground.isHidden = note?.isEmpty ?? true
         if let selection {
             selectionPin.coordinate = CLLocationCoordinate2D(
                 latitude: selection.latitude,
@@ -134,8 +138,8 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
         }
     }
 
-    /// Searches Apple's map service for the text, near the region shown;
-    /// sent only when Return asks for it. The earlier search is cancelled
+    /// Searches Apple's map service for the text, near the region shown.
+    /// The earlier search is cancelled
     func search(
         _ text: String,
         completion: @escaping (Result<[MapPlace], Error>) -> Void
@@ -168,17 +172,22 @@ final class MapPanelController: NSObject, MKMapViewDelegate {
         }
     }
 
-    func hide() {
+    /// The search under way is no longer wanted
+    func cancelSearch() {
         search?.cancel()
         search = nil
+    }
+
+    func hide() {
+        cancelSearch()
         stopOutsideClickMonitoring()
         if panel.isVisible {
             Self.lastRegion = mapView.region
         }
         mapView.removeAnnotations(mapView.annotations)
         placeAnnotations = []
-        searchLabel.stringValue = ""
-        selectionLabel.stringValue = ""
+        noteLabel.stringValue = ""
+        noteBackground.isHidden = true
         panel.orderOut(nil)
     }
 

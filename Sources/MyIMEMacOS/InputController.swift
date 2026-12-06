@@ -137,6 +137,12 @@ final class InputController: IMKInputController {
     /// The ⌥M map search; its text is typed as the bookmark search's is
     private var mapSearchSession = MapSearchSession()
     private var mapInsertionContext: BookmarkInsertionContext?
+    /// The term the map search was last arranged for, and the search
+    /// waiting for typing to pause
+    private var mapScheduledTerm: String?
+    private var mapSearchWork: DispatchWorkItem?
+    /// Typing pauses this long before the map is searched
+    private static let mapSearchDelay: TimeInterval = 0.5
     /// Choosing the brackets put around the selection with ⌥⇧Q
     private var selectionBracketChoice: SelectionBracketChoice?
     /// The entry selected in the input history panel, while it is shown
@@ -4556,9 +4562,10 @@ final class InputController: IMKInputController {
         return true
     }
 
-    /// Return searches the text, then inserts the link of the text; the
-    /// arrows and Tab go through the places found to check them; Delete
-    /// edits the text and, with none left, closes the map as Esc does
+    /// Return inserts the link of the committed text, without waiting for
+    /// the map; the arrows and Tab go through the places found to check
+    /// them; Delete edits the text and, with none left, closes the map as
+    /// Esc does
     private func handleMapCommand(
         _ command: PanelKeyCommand,
         client sender: Any,
@@ -4573,8 +4580,6 @@ final class InputController: IMKInputController {
             case let .insert(text):
                 insertMapLink(text, client: sender)
                 return
-            case .search:
-                startMapSearch(client: sender)
             case .none:
                 NSSound.beep()
             }
@@ -4594,26 +4599,56 @@ final class InputController: IMKInputController {
         updateMapSearchPresentation()
     }
 
-    /// Sent to Apple's map service only here, on Return; results of a
-    /// search the text has moved on from are dropped
-    private func startMapSearch(client sender: Any) {
-        guard case let .search(text) = mapSearchSession.returnAction,
-              let id = mapSearchSession.beginSearch() else { return }
+    /// The term changed: what was arranged or sent for the old one goes,
+    /// and the new one is searched once typing pauses. Spaces alone clear
+    /// the map's places and send nothing
+    private func followMapSearchTerm() {
+        let term = mapSearchSession.searchTerm
+        guard term != mapScheduledTerm else { return }
+        mapScheduledTerm = term
+        mapSearchWork?.cancel()
+        mapSearchWork = nil
+        if mapSearchSession.pendingSearch == nil {
+            mapPanel.cancelSearch()
+        }
+        mapPanel.showPlaces(mapSearchSession.places)
+        guard mapSearchSession.needsSearch else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.startMapSearch(for: term)
+        }
+        mapSearchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.mapSearchDelay, execute: work)
+    }
+
+    /// Sent to Apple's map service while the panel is open, only for a
+    /// term still current in the same input target; an answer is taken
+    /// only for the latest search of it. A failure, such as the service
+    /// limiting searches, is not tried again on its own
+    private func startMapSearch(for term: String) {
+        mapSearchWork = nil
+        guard mapSearchSession.isActive,
+              mapSearchSession.searchTerm == term,
+              let client = activeInputClient ?? (client() as Any?),
+              mapInsertionContext?.matches(client) == true,
+              let search = mapSearchSession.beginSearch() else { return }
         mapPanel.showPlaces([])
-        mapPanel.search(text) { [weak self] result in
+        mapPanel.search(search.term) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, self.mapSearchSession.pendingSearch == id else { return }
+                guard let self,
+                      self.mapSearchSession.pendingSearch == search.id,
+                      self.mapSearchSession.searchedTerm == search.term else { return }
                 switch result {
                 case let .success(places):
-                    guard self.mapSearchSession.acceptResults(places, for: id) else { return }
+                    guard self.mapSearchSession.acceptResults(places, for: search.id) else { return }
                     self.mapPanel.showPlaces(places)
                 case .failure:
-                    self.mapSearchSession.failSearch(id)
+                    self.mapSearchSession.failSearch(search.id)
                     self.mapPanel.showPlaces([])
                 }
                 self.updateMapSearchPresentation()
             }
         }
+        updateMapSearchPresentation()
     }
 
     private func selectMapPlace(at index: Int) {
@@ -4675,7 +4710,13 @@ final class InputController: IMKInputController {
     /// nothing is converted, and the panel kept off the conversion panels
     private func updateMapSearchPresentation() {
         guard mapSearchSession.isActive, let context = mapInsertionContext else { return }
-        mapSearchSession.setComposition(inputBuffer)
+        // The kana of what is typed; looking through the candidates does
+        // not change it
+        mapSearchSession.setComposition(
+            RomajiConverter().hiragana(from: inputBuffer, preservingUnconverted: true)
+                ?? inputBuffer
+        )
+        followMapSearchTerm()
         let capturesKeys = inputBuffer.isEmpty
         if capturesKeys, !PanelKeyCapture.map.isCapturing {
             _ = PanelKeyCapture.map.begin()
@@ -4683,20 +4724,22 @@ final class InputController: IMKInputController {
             PanelKeyCapture.map.end()
         }
         let selected = mapSearchSession.selectedPlace.map { mapSearchSession.places[$0] }
-        let status: String
+        var status: String?
         if mapSearchSession.pendingSearch != nil {
             status = "検索中…"
-        } else {
-            switch mapSearchSession.outcome {
-            case .notFound: status = "見つかりませんでした"
-            case .failed: status = "検索できませんでした"
-            case .found, nil: status = selected?.name ?? ""
-            }
+        } else if mapSearchSession.outcome == .notFound {
+            status = "見つかりませんでした"
+        } else if mapSearchSession.outcome == .failed {
+            status = "検索できませんでした"
         }
+        // On selected text nothing is shown in the input position, so the
+        // search text is shown over the map instead
+        let typed = context.replacesSelection && !mapSearchSession.searchText.isEmpty
+            ? mapSearchSession.searchText : nil
+        let note = [typed, status].compactMap { $0 }.joined(separator: "　")
         mapPanel.update(
-            searchText: mapSearchSession.query + compositionAsTyped,
             selection: selected?.coordinate,
-            status: status
+            note: note.isEmpty ? nil : note
         )
         mapPanel.place(
             near: context.anchorFrame,
@@ -4737,6 +4780,9 @@ final class InputController: IMKInputController {
         let keptSelection = mapInsertionContext?.replacesSelection == true
         mapSearchSession.reset()
         mapInsertionContext = nil
+        mapSearchWork?.cancel()
+        mapSearchWork = nil
+        mapScheduledTerm = nil
         if Self.mapPanelController === self || Self.mapPanelController == nil {
             PanelKeyCapture.map.end()
             Self.mapPanelController = nil

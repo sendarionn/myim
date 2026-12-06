@@ -39,24 +39,50 @@ struct MapSearchSessionTests {
         #expect(MapCoordinate(latitude: 90, longitude: 180) != nil)
     }
 
-    /// Return converts, then searches, then inserts the link of the text
+    /// The term is the committed text and the kana being typed; it is
+    /// searched once, and again only when it changes
     @Test
-    func returnSearchesTheTextThenInsertsItsLink() {
+    func theTermFollowsTheTypingAndIsSearchedOnce() {
+        var session = MapSearchSession()
+        session.begin()
+        #expect(!session.needsSearch)
+        session.setComposition("なかのえき")
+        #expect(session.searchTerm == "なかのえき")
+        let first = session.beginSearch()!
+        #expect(first.term == "なかのえき")
+        #expect(session.beginSearch() == nil)
+        session.acceptResults(places("中野駅"), for: first.id)
+        // The same term again sends nothing
+        let unchanged = session.setComposition("なかのえき")
+        #expect(!unchanged)
+        #expect(!session.needsSearch)
+        // Committed as 中野駅, the term changes and is searched again
+        session.setComposition("")
+        session.appendToQuery("中野駅")
+        #expect(session.places.isEmpty && session.outcome == nil)
+        #expect(session.needsSearch)
+        #expect(session.beginSearch()?.term == "中野駅")
+    }
+
+    /// Return inserts the committed text's link without waiting for the
+    /// map search, but not while converting
+    @Test
+    func returnInsertsTheCommittedTextWhateverTheSearch() {
         var session = MapSearchSession()
         session.begin()
         #expect(session.returnAction == .none)
-        session.setComposition("toukyou")
-        // While converting, Return is the conversion's
+        session.setComposition("とうきょう")
         #expect(session.returnAction == .none)
         session.setComposition("")
         session.appendToQuery("東京タワー")
-        #expect(session.returnAction == .search("東京タワー"))
-        let id = session.beginSearch()!
-        // Not while the search is under way
-        #expect(session.returnAction == .none)
-        let accepted = session.acceptResults(places("東京タワー", "ローソンS東京タワー店"), for: id)
-        #expect(accepted)
         #expect(session.returnAction == .insert("東京タワー"))
+        let search = session.beginSearch()!
+        #expect(session.returnAction == .insert("東京タワー"))
+        session.failSearch(search.id)
+        #expect(session.outcome == .failed)
+        #expect(session.returnAction == .insert("東京タワー"))
+        // A failure is not searched again until the term changes
+        #expect(!session.needsSearch)
     }
 
     /// Choosing another place found leaves the search text and the link
@@ -64,11 +90,10 @@ struct MapSearchSessionTests {
     func choosingAPlaceDoesNotChangeTheLink() {
         var session = MapSearchSession()
         session.begin(query: "東京タワー")
-        let id = session.beginSearch()!
-        session.acceptResults(places("東京タワー", "ローソンS東京タワー店"), for: id)
+        let search = session.beginSearch()!
+        session.acceptResults(places("東京タワー", "ローソンS東京タワー店"), for: search.id)
         #expect(session.selectedPlace == 0)
         session.selectPlace(at: 1)
-        #expect(session.selectedPlace == 1)
         session.movePlaceSelection(by: 1)
         #expect(session.selectedPlace == 0)
         session.movePlaceSelection(by: -1)
@@ -77,78 +102,58 @@ struct MapSearchSessionTests {
         #expect(session.returnAction == .insert("東京タワー"))
     }
 
-    /// With nothing found or the search failed, the text's link is still
-    /// inserted on the next Return
     @Test
-    func noResultsOrAFailedSearchStillGiveTheLink() {
+    func nothingFoundIsNotAFailure() {
         var session = MapSearchSession()
         session.begin(query: "存在しない場所")
-        let first = session.beginSearch()!
-        session.acceptResults([], for: first)
+        let search = session.beginSearch()!
+        session.acceptResults([], for: search.id)
         #expect(session.outcome == .notFound)
         #expect(session.returnAction == .insert("存在しない場所"))
-        session.reset()
-        session.begin(query: "渋谷")
-        let second = session.beginSearch()!
-        session.failSearch(second)
-        #expect(session.outcome == .failed)
-        #expect(session.returnAction == .insert("渋谷"))
     }
 
-    /// Spaces only are not a search text, and are trimmed from the link
+    /// Spaces alone are no term: nothing is searched and the places go
     @Test
-    func emptyTextIsNeitherSearchedNorInserted() {
+    func spacesAloneAreNotSearched() {
         var session = MapSearchSession()
-        session.begin(query: "  ")
+        session.begin(query: "渋谷")
+        let search = session.beginSearch()!
+        session.acceptResults(places("渋谷駅"), for: search.id)
+        session.deleteBackward()
+        session.deleteBackward()
+        session.appendToQuery("  ")
+        #expect(session.places.isEmpty)
+        #expect(!session.needsSearch)
         #expect(session.returnAction == .none)
-        #expect(session.beginSearch() == nil)
-        session.appendToQuery("渋谷 ")
-        #expect(session.returnAction == .search("渋谷"))
     }
 
-    /// Editing the text after a search makes it to be searched again, and
-    /// the search under way is let go of
+    /// An answer for a term the typing has moved on from, or for a search
+    /// of an earlier session, is not taken
     @Test
-    func editingTheTextLetsGoOfTheSearch() {
+    func staleAnswersAreDropped() {
         var session = MapSearchSession()
         session.begin(query: "東京")
-        let first = session.beginSearch()!
-        session.appendToQuery("駅")
-        let stale = session.acceptResults(places("x"), for: first)
-        #expect(!stale)
-        #expect(session.returnAction == .search("東京駅"))
-        let second = session.beginSearch()!
-        session.acceptResults(places("東京駅"), for: second)
-        #expect(session.returnAction == .insert("東京駅"))
-        session.deleteBackward()
-        #expect(session.places.isEmpty && session.selectedPlace == nil && session.outcome == nil)
-        #expect(session.returnAction == .search("東京"))
-        session.setComposition("e")
-        #expect(session.returnAction == .none)
-    }
-
-    /// A newer search makes the older one's results stale, and nothing is
-    /// taken after the search ends
-    @Test
-    func onlyTheLatestSearchsResultsAreTaken() {
-        var session = MapSearchSession()
-        session.begin(query: "駅")
         let old = session.beginSearch()!
-        // Return again while searching starts nothing more
-        #expect(session.beginSearch() == nil)
-        session.appendToQuery("前")
-        let new = session.beginSearch()!
-        let oldTaken = session.acceptResults(places("old"), for: old)
+        session.appendToQuery("駅")
+        let oldTaken = session.acceptResults(places("old"), for: old.id)
         #expect(!oldTaken)
-        let newTaken = session.acceptResults(places("new"), for: new)
+        let new = session.beginSearch()!
+        let newTaken = session.acceptResults(places("new"), for: new.id)
         #expect(newTaken)
         #expect(session.places.map(\.name) == ["new"])
+        // Closed and opened again: the earlier session's search stays stale
+        let late = session.beginSearch() ?? { session.deleteBackward(); return session.beginSearch()! }()
         session.reset()
-        session.begin(query: "駅")
-        let late = session.beginSearch()!
-        session.reset()
-        let lateTaken = session.acceptResults([], for: late)
+        session.begin(query: "東京")
+        let current = session.beginSearch()!
+        #expect(current.id > late.id)
+        session.failSearch(late.id)
+        let lateTaken = session.acceptResults(places("late"), for: late.id)
         #expect(!lateTaken)
+        #expect(session.pendingSearch == current.id)
+        session.reset()
+        let afterClose = session.acceptResults([], for: current.id)
+        #expect(!afterClose)
         #expect(!session.isActive)
         #expect(session.returnAction == .none)
     }

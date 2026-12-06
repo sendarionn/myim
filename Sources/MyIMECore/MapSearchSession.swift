@@ -45,15 +45,14 @@ public struct MapPlace: Equatable, Sendable {
 }
 
 /// The map panel's search: its text, typed and converted as the bookmark
-/// search's is, and the search sent for it. Return searches the text and,
-/// once that search has ended however it went, inserts the link of the text.
-/// A search's results are taken only while it is the latest one sent, and
-/// editing the text makes it to be searched again
+/// search's is, and the map search that follows it as it is typed. The
+/// search term is the committed text and the kana being typed; once it has
+/// changed, the earlier search, its results and how it went no longer hold.
+/// Return inserts the link of the committed text, whatever the search
 public struct MapSearchSession: Equatable, Sendable {
     public enum ReturnAction: Equatable, Sendable {
         /// The link of this search text
         case insert(String)
-        case search(String)
         case none
     }
 
@@ -65,7 +64,7 @@ public struct MapSearchSession: Equatable, Sendable {
 
     public private(set) var isActive = false
     public private(set) var query = ""
-    /// What is being typed and not yet committed into the query
+    /// The kana being typed and not yet committed into the query
     public private(set) var composition = ""
     public private(set) var places: [MapPlace] = []
     /// The place shown as chosen, to check it on the map; it never changes
@@ -73,64 +72,88 @@ public struct MapSearchSession: Equatable, Sendable {
     public private(set) var selectedPlace: Int?
     /// The search waiting for its results; nil when none is sent
     public private(set) var pendingSearch: Int?
-    /// How the search of the text as it is now ended; nil until it has
+    /// How the search of the current term ended; nil until it has
     public private(set) var outcome: SearchOutcome?
+    /// The term the search sent or ended was for, nil when none
+    public private(set) var searchedTerm: String?
     private var searchCount = 0
 
     public init() {}
 
     public var searchText: String { query + composition }
 
+    /// What is searched: the text and the kana being typed, without the
+    /// spaces around it
+    public var searchTerm: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The searches' numbers go on across sessions, so a late answer to
+    /// one sent before is never taken for one sent now
     public mutating func begin(query: String = "") {
-        self = Self()
+        reset()
         isActive = true
         self.query = query
     }
 
-    public mutating func setComposition(_ text: String) {
-        guard isActive, composition != text else { return }
+    /// Each returns whether the term changed, which lets go of the search
+    @discardableResult
+    public mutating func setComposition(_ text: String) -> Bool {
+        guard isActive, composition != text else { return false }
         composition = text
-        if !text.isEmpty { letGoOfSearch() }
+        return letGoOfChangedSearch()
     }
 
-    public mutating func appendToQuery(_ text: String) {
-        guard isActive, !text.isEmpty else { return }
+    @discardableResult
+    public mutating func appendToQuery(_ text: String) -> Bool {
+        guard isActive, !text.isEmpty else { return false }
         query += text
-        letGoOfSearch()
+        return letGoOfChangedSearch()
     }
 
-    public mutating func deleteBackward() {
-        guard isActive, !query.isEmpty else { return }
+    @discardableResult
+    public mutating func deleteBackward() -> Bool {
+        guard isActive, !query.isEmpty else { return false }
         query.removeLast()
-        letGoOfSearch()
+        return letGoOfChangedSearch()
     }
 
-    /// The text changed: the search under way and how the last one went
-    /// no longer hold for it
-    private mutating func letGoOfSearch() {
+    /// A term other than the one searched: the search under way, its
+    /// results and how it went go
+    private mutating func letGoOfChangedSearch() -> Bool {
+        guard searchedTerm != searchTerm else { return false }
+        searchedTerm = nil
         pendingSearch = nil
         outcome = nil
         places = []
         selectedPlace = nil
+        return true
     }
 
-    /// Return: nothing while converting or while the search is under way;
-    /// the text is searched, then its link is inserted
+    /// A term not searched yet; spaces alone are none
+    public var needsSearch: Bool {
+        isActive && !searchTerm.isEmpty && searchTerm != searchedTerm
+    }
+
+    /// Return: nothing while converting; the link of the committed text,
+    /// without waiting for the map search
     public var returnAction: ReturnAction {
-        guard isActive, composition.isEmpty, pendingSearch == nil else { return .none }
+        guard isActive, composition.isEmpty else { return .none }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return .none }
-        return outcome == nil ? .search(text) : .insert(text)
+        return text.isEmpty ? .none : .insert(text)
     }
 
-    /// Starts a search, which makes any earlier one's results stale
-    public mutating func beginSearch() -> Int? {
-        guard case .search = returnAction else { return nil }
+    /// Starts the search of the current term once; any earlier one's
+    /// results become stale
+    public mutating func beginSearch() -> (id: Int, term: String)? {
+        guard needsSearch else { return nil }
         searchCount += 1
         pendingSearch = searchCount
+        searchedTerm = searchTerm
         places = []
         selectedPlace = nil
-        return searchCount
+        outcome = nil
+        return (searchCount, searchTerm)
     }
 
     /// Results of search `id`, taken only while it is the latest one
@@ -144,6 +167,8 @@ public struct MapSearchSession: Equatable, Sendable {
         return true
     }
 
+    /// A failure is not tried again on its own; the term is searched again
+    /// only once it changes
     public mutating func failSearch(_ id: Int) {
         guard isActive, pendingSearch == id else { return }
         pendingSearch = nil
@@ -168,6 +193,8 @@ public struct MapSearchSession: Equatable, Sendable {
     }
 
     public mutating func reset() {
+        let count = searchCount
         self = Self()
+        searchCount = count
     }
 }
