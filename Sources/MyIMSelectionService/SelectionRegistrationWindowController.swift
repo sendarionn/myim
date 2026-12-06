@@ -164,8 +164,8 @@ final class SelectionRegistrationWindowController: NSObject,
 
         readingField.delegate = self
         displayField.delegate = self
-        readingField.placeholderString = "読み"
-        displayField.placeholderString = "候補表示"
+        readingField.placeholderString = "入力"
+        displayField.placeholderString = "表示"
 
         insertedTextView.delegate = self
         insertedTextView.isRichText = false
@@ -203,9 +203,9 @@ final class SelectionRegistrationWindowController: NSObject,
         buttons.spacing = 8
 
         let root = NSStackView(views: [
-            labeledRow("読み", control: readingField),
-            labeledRow("候補表示", control: displayField),
-            labeledColumn("挿入文字列", control: insertedScrollView),
+            labeledRow("入力", control: readingField),
+            labeledRow("表示", control: displayField),
+            labeledColumn("挿入", control: insertedScrollView),
             buttons
         ])
         root.orientation = .vertical
