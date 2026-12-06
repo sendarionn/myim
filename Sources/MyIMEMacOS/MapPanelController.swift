@@ -5,10 +5,11 @@ import MyIMECore
 /// The map panel of ⌥M: the search text, an `MKMapView`, and the point
 /// chosen. It never becomes the key window, so the keys stay with the input
 /// target and the input method; the map takes the mouse and the trackpad.
-/// A click on the map, not the end of a drag or a pinch, chooses a point.
-/// Nothing of a search, its places or the point is kept after it closes;
-/// only the region shown is remembered in memory for the next time
-final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizerDelegate {
+/// The places found are there to check the search text; choosing one, or
+/// clicking anywhere on the map, never changes what is inserted. Nothing of
+/// a search or its places is kept after it closes; only the region shown is
+/// remembered in memory for the next time
+final class MapPanelController: NSObject, MKMapViewDelegate {
     static let size = NSSize(width: 400, height: 400)
     /// All of Japan, the first time
     private static let japan = MKCoordinateRegion(
@@ -26,8 +27,6 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
     private var search: MKLocalSearch?
     private var outsideMonitor: Any?
 
-    /// A point clicked on the map
-    var onSelectPoint: ((MapCoordinate) -> Void)?
     /// The pin of a place found, by its position in the places shown
     var onSelectPlace: ((Int) -> Void)?
     var onOutsideClick: (() -> Void)?
@@ -47,9 +46,6 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
         mapView.isRotateEnabled = false
         mapView.isPitchEnabled = false
         mapView.showsZoomControls = true
-        let click = NSClickGestureRecognizer(target: self, action: #selector(mapClicked(_:)))
-        click.delegate = self
-        mapView.addGestureRecognizer(click)
 
         for label in [searchLabel, selectionLabel] {
             label.font = .systemFont(ofSize: 13)
@@ -83,12 +79,6 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
     var isVisible: Bool { panel.isVisible }
     var visibleFrame: NSRect? { panel.isVisible ? panel.frame : nil }
 
-    /// Coordinates shown for a point without a name
-    static func label(for coordinate: MapCoordinate) -> String {
-        String(format: "%.5f, %.5f", locale: Locale(identifier: "en_US_POSIX"),
-               coordinate.latitude, coordinate.longitude)
-    }
-
     /// Opens near the input position, where the other panels open
     func show(near anchorFrame: NSRect, avoiding avoidedFrames: [NSRect]) {
         place(near: anchorFrame, avoiding: avoidedFrames)
@@ -109,8 +99,7 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
         }
     }
 
-    /// The search text, and the point chosen as its name or coordinates,
-    /// or how the search went
+    /// The search text, and the place chosen or how the search went
     func update(searchText: String, selection: MapCoordinate?, status: String) {
         searchLabel.stringValue = searchText
         selectionLabel.stringValue = status
@@ -159,7 +148,12 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
         self.search = search
         search.start { response, error in
             if let error {
-                completion(.failure(error))
+                // Nothing found comes as an error; it is not a failure
+                if (error as? MKError)?.code == .placemarkNotFound {
+                    completion(.success([]))
+                } else {
+                    completion(.failure(error))
+                }
                 return
             }
             let places = (response?.mapItems ?? []).compactMap { item -> MapPlace? in
@@ -168,20 +162,10 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
                     latitude: coordinate.latitude,
                     longitude: coordinate.longitude
                 ) else { return nil }
-                return MapPlace(name: item.name ?? "", address: Self.address(of: item),
-                                coordinate: point)
+                return MapPlace(name: item.name ?? "", coordinate: point)
             }
             completion(.success(places))
         }
-    }
-
-    /// The address as the map service gives it on one line, with nothing
-    /// asked of it again
-    private static func address(of item: MKMapItem) -> String? {
-        if #available(macOS 26, *) {
-            return item.address?.fullAddress
-        }
-        return item.placemark.title
     }
 
     func hide() {
@@ -199,30 +183,6 @@ final class MapPanelController: NSObject, MKMapViewDelegate, NSGestureRecognizer
     }
 
     // MARK: Choosing
-
-    /// A click on an annotation selects it through the delegate instead
-    func gestureRecognizer(
-        _ gestureRecognizer: NSGestureRecognizer,
-        shouldAttemptToRecognizeWith event: NSEvent
-    ) -> Bool {
-        let point = mapView.convert(event.locationInWindow, from: nil)
-        var view = mapView.hitTest(mapView.convert(point, to: mapView.superview))
-        while let current = view, current !== mapView {
-            if current is MKAnnotationView { return false }
-            view = current.superview
-        }
-        return true
-    }
-
-    @objc private func mapClicked(_ recognizer: NSClickGestureRecognizer) {
-        let point = recognizer.location(in: mapView)
-        let coordinate = mapView.convert(point, toCoordinateFrom: mapView)
-        guard let chosen = MapCoordinate(
-            latitude: coordinate.latitude,
-            longitude: coordinate.longitude
-        ) else { return }
-        onSelectPoint?(chosen)
-    }
 
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
         guard let annotation = view.annotation as? MKPointAnnotation,

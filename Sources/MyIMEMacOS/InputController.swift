@@ -137,8 +137,6 @@ final class InputController: IMKInputController {
     /// The ⌥M map search; its text is typed as the bookmark search's is
     private var mapSearchSession = MapSearchSession()
     private var mapInsertionContext: BookmarkInsertionContext?
-    /// How the last search went, shown until the text or the point changes
-    private var mapSearchStatus: String?
     /// Choosing the brackets put around the selection with ⌥⇧Q
     private var selectionBracketChoice: SelectionBracketChoice?
     /// The entry selected in the input history panel, while it is shown
@@ -4508,9 +4506,6 @@ final class InputController: IMKInputController {
         Self.mapPanelController = self
         mapInsertionContext = context
         mapSearchSession.begin(query: context.selectedText ?? "")
-        mapPanel.onSelectPoint = { [weak self] coordinate in
-            self?.selectMapPoint(coordinate)
-        }
         mapPanel.onSelectPlace = { [weak self] index in
             self?.selectMapPlace(at: index)
         }
@@ -4561,9 +4556,9 @@ final class InputController: IMKInputController {
         return true
     }
 
-    /// Return searches the text, or inserts the point chosen; the arrows
-    /// and Tab go through the places found; Delete edits the text and, with
-    /// none left, closes the map as Esc does
+    /// Return searches the text, then inserts the link of the text; the
+    /// arrows and Tab go through the places found to check them; Delete
+    /// edits the text and, with none left, closes the map as Esc does
     private func handleMapCommand(
         _ command: PanelKeyCommand,
         client sender: Any,
@@ -4575,8 +4570,8 @@ final class InputController: IMKInputController {
             return
         case .apply:
             switch mapSearchSession.returnAction {
-            case let .insert(selection):
-                insertMapLink(selection, client: sender)
+            case let .insert(text):
+                insertMapLink(text, client: sender)
                 return
             case .search:
                 startMapSearch(client: sender)
@@ -4590,7 +4585,6 @@ final class InputController: IMKInputController {
         case .deleteBackward:
             if !mapSearchSession.query.isEmpty {
                 mapSearchSession.deleteBackward()
-                mapSearchStatus = nil
                 showMapSearchText(in: sender)
             } else if !isRepeat {
                 clearMapSearch(client: sender)
@@ -4605,7 +4599,6 @@ final class InputController: IMKInputController {
     private func startMapSearch(client sender: Any) {
         guard case let .search(text) = mapSearchSession.returnAction,
               let id = mapSearchSession.beginSearch() else { return }
-        mapSearchStatus = "検索中…"
         mapPanel.showPlaces([])
         mapPanel.search(text) { [weak self] result in
             DispatchQueue.main.async {
@@ -4614,52 +4607,37 @@ final class InputController: IMKInputController {
                 case let .success(places):
                     guard self.mapSearchSession.acceptResults(places, for: id) else { return }
                     self.mapPanel.showPlaces(places)
-                    if !places.isEmpty {
-                        self.selectMapPlace(at: 0)
-                        return
-                    }
-                    self.mapSearchStatus = "見つかりませんでした"
                 case .failure:
                     self.mapSearchSession.failSearch(id)
                     self.mapPanel.showPlaces([])
-                    self.mapSearchStatus = "検索できませんでした"
                 }
                 self.updateMapSearchPresentation()
             }
         }
     }
 
-    private func selectMapPoint(_ coordinate: MapCoordinate) {
-        guard mapSearchSession.isActive else { return }
-        mapSearchSession.selectPoint(coordinate)
-        mapSearchStatus = nil
-        updateMapSearchPresentation()
-    }
-
     private func selectMapPlace(at index: Int) {
         guard mapSearchSession.isActive else { return }
         mapSearchSession.selectPlace(at: index)
-        mapSearchStatus = nil
         updateMapSearchPresentation()
     }
 
     private func moveMapPlaceSelection(by offset: Int) {
         guard !mapSearchSession.places.isEmpty else { return }
         mapSearchSession.movePlaceSelection(by: offset)
-        mapSearchStatus = nil
     }
 
-    /// The Google Maps link of the place or point, as plain text, replaces the
+    /// The Google Maps link of the search text, as plain text, replaces the
     /// search text, or the selection the map opened on when it is still
-    /// the same text
-    private func insertMapLink(_ selection: MapSelection, client sender: Any) {
+    /// the same text. Nothing the map search found goes into it
+    private func insertMapLink(_ text: String, client sender: Any) {
         guard let context = mapInsertionContext,
               context.matches(sender),
               let textClient = sender as? IMKTextInput else {
             NSSound.beep()
             return
         }
-        let link = GoogleMapsURL.string(for: selection)
+        let link = GoogleMapsURL.string(forQuery: text)
         if context.replacesSelection {
             guard context.stillSelects(sender) else {
                 clearMapSearch(client: sender)
@@ -4697,27 +4675,27 @@ final class InputController: IMKInputController {
     /// nothing is converted, and the panel kept off the conversion panels
     private func updateMapSearchPresentation() {
         guard mapSearchSession.isActive, let context = mapInsertionContext else { return }
-        if mapSearchSession.composition != inputBuffer {
-            mapSearchSession.setComposition(inputBuffer)
-            if !inputBuffer.isEmpty { mapSearchStatus = nil }
-        }
+        mapSearchSession.setComposition(inputBuffer)
         let capturesKeys = inputBuffer.isEmpty
         if capturesKeys, !PanelKeyCapture.map.isCapturing {
             _ = PanelKeyCapture.map.begin()
         } else if !capturesKeys, PanelKeyCapture.map.isCapturing {
             PanelKeyCapture.map.end()
         }
-        let status: String = mapSearchStatus
-            ?? mapSearchSession.selection.map { selection in
-                switch selection {
-                case let .place(_, place) where !place.name.isEmpty: place.name
-                default: MapPanelController.label(for: selection.coordinate)
-                }
+        let selected = mapSearchSession.selectedPlace.map { mapSearchSession.places[$0] }
+        let status: String
+        if mapSearchSession.pendingSearch != nil {
+            status = "検索中…"
+        } else {
+            switch mapSearchSession.outcome {
+            case .notFound: status = "見つかりませんでした"
+            case .failed: status = "検索できませんでした"
+            case .found, nil: status = selected?.name ?? ""
             }
-            ?? ""
+        }
         mapPanel.update(
             searchText: mapSearchSession.query + compositionAsTyped,
-            selection: mapSearchSession.selection?.coordinate,
+            selection: selected?.coordinate,
             status: status
         )
         mapPanel.place(
@@ -4747,7 +4725,6 @@ final class InputController: IMKInputController {
         previewWindow.hide()
         mapSearchSession.setComposition("")
         mapSearchSession.appendToQuery(value)
-        mapSearchStatus = nil
         showMapSearchText(in: sender)
         updateMapSearchPresentation()
     }
@@ -4760,13 +4737,11 @@ final class InputController: IMKInputController {
         let keptSelection = mapInsertionContext?.replacesSelection == true
         mapSearchSession.reset()
         mapInsertionContext = nil
-        mapSearchStatus = nil
         if Self.mapPanelController === self || Self.mapPanelController == nil {
             PanelKeyCapture.map.end()
             Self.mapPanelController = nil
         }
         guard wasActive else { return }
-        mapPanel.onSelectPoint = nil
         mapPanel.onSelectPlace = nil
         mapPanel.onOutsideClick = nil
         mapPanel.hide()

@@ -14,36 +14,15 @@ public struct MapCoordinate: Equatable, Sendable {
     }
 }
 
-/// The Google Maps link of a point: the fixed search URL form with the
-/// coordinates as numbers, never text from a search result
+/// The Google Maps link of the search text typed: the fixed search URL
+/// with the text as its query. Nothing the map search found goes into it
 public enum GoogleMapsURL {
-    /// `https://www.google.com/maps/search/?api=1&query=35.681236%2C139.767125`,
-    /// seven decimals whatever the locale (about 1 cm)
-    public static func string(for coordinate: MapCoordinate) -> String {
-        let latitude = String(format: "%.7f", locale: Locale(identifier: "en_US_POSIX"), coordinate.latitude)
-        let longitude = String(format: "%.7f", locale: Locale(identifier: "en_US_POSIX"), coordinate.longitude)
-        return "https://www.google.com/maps/search/?api=1&query=\(latitude)%2C\(longitude)"
-    }
-
-    /// A place found: its name and address as the search text, so Google
-    /// can show the place itself. Without an address the name alone; without
-    /// a name the coordinates
-    public static func string(for place: MapPlace) -> String {
-        let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return string(for: place.coordinate) }
-        let text = place.address.map { "\(name),\($0)" } ?? name
-        return "https://www.google.com/maps/search/?api=1&query=\(encoded(text))"
-    }
-
-    public static func string(for selection: MapSelection) -> String {
-        switch selection {
-        case let .point(coordinate): string(for: coordinate)
-        case let .place(_, place): string(for: place)
-        }
+    public static func string(forQuery query: String) -> String {
+        "https://www.google.com/maps/search/?api=1&query=\(encoded(query))"
     }
 
     /// Everything but the unreserved characters is escaped, so `&`, `#`,
-    /// `+` or `=` in a name stay in the query's value
+    /// `+` or `=` in the text stay in the query's value
     private static let unreserved = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
@@ -53,50 +32,35 @@ public enum GoogleMapsURL {
     }
 }
 
-/// A place a search found, shown on the map; nothing of it is kept after
-/// the search ends
+/// A place a search found, shown on the map to check the search text;
+/// nothing of it is kept after the search ends
 public struct MapPlace: Equatable, Sendable {
     public let name: String
-    /// The address the map service gave, on one line; nil when it gave none
-    public let address: String?
     public let coordinate: MapCoordinate
 
-    public init(name: String, address: String? = nil, coordinate: MapCoordinate) {
+    public init(name: String, coordinate: MapCoordinate) {
         self.name = name
-        let address = address?
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        self.address = address?.isEmpty == false ? address : nil
         self.coordinate = coordinate
     }
 }
 
-/// What Return inserts: a place found, told apart from any other place at
-/// the same point by its position in the results, or a point clicked on the
-/// map, which is never taken for a place near it
-public enum MapSelection: Equatable, Sendable {
-    case point(MapCoordinate)
-    case place(index: Int, MapPlace)
-
-    public var coordinate: MapCoordinate {
-        switch self {
-        case let .point(coordinate): coordinate
-        case let .place(_, place): place.coordinate
-        }
-    }
-}
-
 /// The map panel's search: its text, typed and converted as the bookmark
-/// search's is, the search sent for it, and the point chosen. A search's
-/// results are taken only while it is the latest one sent, and editing
-/// the text lets go of the point chosen before
+/// search's is, and the search sent for it. Return searches the text and,
+/// once that search has ended however it went, inserts the link of the text.
+/// A search's results are taken only while it is the latest one sent, and
+/// editing the text makes it to be searched again
 public struct MapSearchSession: Equatable, Sendable {
     public enum ReturnAction: Equatable, Sendable {
-        case insert(MapSelection)
+        /// The link of this search text
+        case insert(String)
         case search(String)
         case none
+    }
+
+    public enum SearchOutcome: Equatable, Sendable {
+        case found
+        case notFound
+        case failed
     }
 
     public private(set) var isActive = false
@@ -104,9 +68,13 @@ public struct MapSearchSession: Equatable, Sendable {
     /// What is being typed and not yet committed into the query
     public private(set) var composition = ""
     public private(set) var places: [MapPlace] = []
-    public private(set) var selection: MapSelection?
+    /// The place shown as chosen, to check it on the map; it never changes
+    /// the search text or the link
+    public private(set) var selectedPlace: Int?
     /// The search waiting for its results; nil when none is sent
     public private(set) var pendingSearch: Int?
+    /// How the search of the text as it is now ended; nil until it has
+    public private(set) var outcome: SearchOutcome?
     private var searchCount = 0
 
     public init() {}
@@ -137,18 +105,22 @@ public struct MapSearchSession: Equatable, Sendable {
         letGoOfSearch()
     }
 
-    /// The text changed: the point chosen and the search under way go
+    /// The text changed: the search under way and how the last one went
+    /// no longer hold for it
     private mutating func letGoOfSearch() {
-        selection = nil
         pendingSearch = nil
+        outcome = nil
+        places = []
+        selectedPlace = nil
     }
 
-    /// Return: a chosen point is inserted; otherwise the text is searched
+    /// Return: nothing while converting or while the search is under way;
+    /// the text is searched, then its link is inserted
     public var returnAction: ReturnAction {
-        guard isActive, composition.isEmpty else { return .none }
-        if let selection { return .insert(selection) }
+        guard isActive, composition.isEmpty, pendingSearch == nil else { return .none }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? .none : .search(text)
+        guard !text.isEmpty else { return .none }
+        return outcome == nil ? .search(text) : .insert(text)
     }
 
     /// Starts a search, which makes any earlier one's results stale
@@ -157,6 +129,7 @@ public struct MapSearchSession: Equatable, Sendable {
         searchCount += 1
         pendingSearch = searchCount
         places = []
+        selectedPlace = nil
         return searchCount
     }
 
@@ -166,37 +139,31 @@ public struct MapSearchSession: Equatable, Sendable {
         guard isActive, pendingSearch == id else { return false }
         pendingSearch = nil
         self.places = places
+        selectedPlace = places.isEmpty ? nil : 0
+        outcome = places.isEmpty ? .notFound : .found
         return true
     }
 
     public mutating func failSearch(_ id: Int) {
-        guard pendingSearch == id else { return }
+        guard isActive, pendingSearch == id else { return }
         pendingSearch = nil
         places = []
-    }
-
-    /// Any point clicked on the map, with nothing of a place
-    public mutating func selectPoint(_ coordinate: MapCoordinate) {
-        guard isActive else { return }
-        selection = .point(coordinate)
+        selectedPlace = nil
+        outcome = .failed
     }
 
     /// A place of the latest results, by its position in them
     public mutating func selectPlace(at index: Int) {
         guard isActive, places.indices.contains(index) else { return }
-        selection = .place(index: index, places[index])
+        selectedPlace = index
     }
 
-    /// The next or previous place; from a point or nothing, the first or
-    /// the last
+    /// The next or previous place; from none, the first or the last
     public mutating func movePlaceSelection(by offset: Int) {
         guard !places.isEmpty else { return }
-        let next: Int
-        if case let .place(index, _) = selection {
-            next = ((index + offset) % places.count + places.count) % places.count
-        } else {
-            next = offset > 0 ? 0 : places.count - 1
-        }
+        let next = selectedPlace.map {
+            (($0 + offset) % places.count + places.count) % places.count
+        } ?? (offset > 0 ? 0 : places.count - 1)
         selectPlace(at: next)
     }
 
