@@ -55,6 +55,7 @@ UIの配置、見た目、フォーカス、パネルのライフサイクルは
 | カレンダー書式候補 | カレンダーで選んだ日付や期間を書式へ展開する | `InputController.loadCalendarFormats(for:client:)`、`JavaScriptExtensionClient.calendarCandidates(for:)`、`calendarRangeCandidates(for:)` | `CalendarFormatSelectionSession` | 第一パネル |
 | 時刻書式候補 | 時刻入力UIで選んだ時刻を書式へ展開する | `InputController.loadTimeFormats(for:client:)`、`JavaScriptExtensionClient.timeCandidates(hour:minute:)` | `TimeFormatSelectionSession` | 第一パネル |
 | ブックマーク検索 | Chromeブックマークと閲覧履歴を検索し、選んだページのURLを挿入する | `SyncedBookmarkStore`、`SyncedBrowserHistoryStore` | `BookmarkSearchSession` | 第一パネル |
+| 地図 | 地図で選んだ地点のGoogleマップのURLを挿入する | `MapPanelController`（`MKLocalSearch`） | `MapSearchSession` | 地図パネル |
 
 非同期に取得する候補は`CandidateSearchCoordinator`と`CandidateSearchKind`で検索の種類ごとに管理し、古い結果を破棄する
 
@@ -1498,6 +1499,33 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
 - 次の同梱内容に変わった場合は新しい更新として再度確認する
 - ユーザーが独自に追加した拡張は更新対象にしない
 - 拡張の有効・無効設定は更新で変更しない
+
+### 地図
+
+設定可能な地図ショートカット（既定は⌥M）で、入力先のフォーカスとカーソル位置を保持したまま地図パネルを開き、選んだ地点のGoogleマップのURLを挿入する
+
+- URLは`https://www.google.com/maps/search/?api=1&query=緯度%2C経度`の固定形式で、緯度経度は小数点以下7桁（`en_US_POSIX`）。検索結果の名前や住所はURLに入れない（`GoogleMapsURL`）
+- パネルは`MKMapView`を載せた約400×400ptのキーウィンドウにならないパネルで、キーは入力先と入力メソッドに残し、マウスとトラックパッドの操作（ドラッグ、ピンチ、ズームボタン）は地図が受ける
+  - 初回は日本全体を表示し、閉じたときの表示範囲を次に開くときに使う。表示範囲はメモリだけに保持し、保存しない
+  - 回転と傾きは無効にする。地図の帰属表示は隠さない
+  - パネル上部に検索文字列、下部に選んだ地点（名前、ないときは緯度経度）と検索の状態を表示する
+  - 変換候補パネルを避けて配置し直す
+- 検索文字列はブックマーク検索と同じく、入力位置の未確定文字列として通常入力と同じ入力と変換で語ごとに入力し、確定した語を検索文字列へ加える
+  - 検索中の確定は変換履歴、未選択入力の学習、ユーザー辞書、入力履歴へ記録しない（`isTypingPanelSearch`）
+- 入力中の文字列がない間だけ、矢印、`Tab`、`Return`、`Backspace`、`Esc`を地図パネルの操作として先取りする
+  - Return: 地点を選んでいれば挿入し、選んでいなければ検索文字列を検索する。変換中のReturnは通常どおり確定する
+  - ↑↓←→、Tab: 検索結果の地点を順に選ぶ
+  - Backspace: 検索文字列を消し、消す文字がない状態の押下ではEscと同じく閉じる。押し続けたBackspaceでは閉じない
+- 検索はReturnを押したときだけ`MKLocalSearch`で表示範囲の付近を探し、検索文字列をAppleへ送る。入力中には送らない
+  - 結果は地図上にピンで表示し、最初の地点を選ぶ。ピンのクリックでその地点を選ぶ
+  - 新しい検索、検索文字列の編集、パネルを閉じた後に届いた古い検索結果は捨てる（`MapSearchSession.pendingSearch`）
+  - 一致なしは「見つかりませんでした」、失敗は「検索できませんでした」と表示する
+- 地図のクリック（ドラッグやピンチの終わりを除く）で、その地点を名前なしで選ぶ
+- 検索文字列を編集すると選んだ地点を外す
+- 文字列を選択した状態で開くと、選択文字列を最初の検索文字列にし、挿入時にURLで選択範囲を置き換える。選択の扱いはブックマーク検索と同じ`BookmarkInsertionContext`で、未確定文字列を送らず、範囲や選択文字列が変わっていれば挿入しない
+- 閉じる操作: Esc、ショートカットの再押下、他のアプリのクリック、入力先の変更、入力メソッドの切り替え、ブックマーク検索など他のパネルを開くこと。いずれも何も挿入せず、検索文字列を取り除いて文書を開始時の状態へ戻す
+- 検索文字列、検索結果、選んだ地点はログ、学習、履歴に残さず、閉じると破棄する
+- Secure Input中は開かない。位置情報の権限は要求せず、現在地を使わない
 
 ### Chromeブックマーク検索
 

@@ -148,8 +148,9 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
             if line.strip().startswith("signature: 0x")
         ]
         self.assertEqual(len(signatures), len(set(signatures)))
-        # The bracket choice, the input history and the bookmark search
-        self.assertEqual(len(signatures), 3)
+        # The bracket choice, the input history, the bookmark search and
+        # the map
+        self.assertEqual(len(signatures), 4)
 
     def test_the_panel_opens_only_with_every_key_taken(self):
         begin = self.body("private func beginBookmarkSearch(")
@@ -182,11 +183,44 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
                         commit.index("textClient.insertText("))
         prefix = self.body("private var compositionPrefix: String {")
         self.assertIn("return bookmarkSearchSession.query", prefix)
+        typing = self.body("private var isTypingPanelSearch: Bool {")
+        self.assertIn("bookmarkSearchSession.isSearching", typing)
+        self.assertIn("mapSearchSession.isActive", typing)
         for recorder in ["private func recordSelectedCandidate()",
                          "private func learnUnselectedInput("]:
             with self.subTest(recorder=recorder):
-                self.assertIn("!bookmarkSearchSession.isSearching",
-                              self.body(recorder))
+                self.assertIn("!isTypingPanelSearch", self.body(recorder))
+
+    def test_map_search_text_is_typed_as_the_bookmark_search_text(self):
+        commit = self.body("    private func commit(\n")
+        self.assertLess(commit.index("commitToMapSearch(value, client: sender)"),
+                        commit.index("textClient.insertText("))
+        prefix = self.body("private var compositionPrefix: String {")
+        self.assertIn("return mapSearchSession.query", prefix)
+        update = self.body("private func updateMapSearchPresentation()")
+        self.assertIn("let capturesKeys = inputBuffer.isEmpty", update)
+        self.assertIn("PanelKeyCapture.map.end()", update)
+        handle = self.body("override func handle(_ event")
+        self.assertIn("updateMapSearchPresentation()", handle)
+
+    def test_map_opens_only_with_every_key_taken_and_not_under_secure_input(self):
+        begin = self.body("private func beginMapSearch(")
+        self.assertIn("!SecureInputDetector.isEnabled", begin)
+        self.assertLess(begin.index("guard PanelKeyCapture.map.begin()"),
+                        begin.index("mapSearchSession.begin("))
+
+    def test_every_close_closes_the_map(self):
+        self.assertIn("PanelKeyCapture.map.end()",
+                      self.body("private func clearMapSearch("))
+        for caller in [
+            "private func resetTransientInteractionState()",
+            "private func toggleEmojiWindow(client sender: Any)",
+            "private func beginSelectionBracketChoice(",
+            "private func beginBookmarkSearch(",
+            "override func deactivateServer(",
+        ]:
+            with self.subTest(caller=caller):
+                self.assertIn("clearMapSearch()", self.body(caller))
 
     def test_panel_takes_keys_only_while_nothing_is_converted(self):
         update = self.body("private func updateBookmarkSearchPresentation()")

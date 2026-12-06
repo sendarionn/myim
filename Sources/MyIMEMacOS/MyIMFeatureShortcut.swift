@@ -13,6 +13,7 @@ enum MyIMFeatureShortcut: String, CaseIterable {
     case selectionBracket
     case reconversion
     case inputHistory
+    case map
     /// The macOS service that registers selected text, kept in the
     /// Services settings rather than myim's own (`SelectionServiceShortcutStore`)
     case selectionRegistration
@@ -30,6 +31,7 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         case .selectionBracket: "選択文字列を括弧で囲む"
         case .reconversion: "再変換"
         case .inputHistory: "入力履歴"
+        case .map: "地図"
         case .selectionRegistration: "選択文字列を辞書登録"
         }
     }
@@ -47,6 +49,7 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         case .selectionBracket: MyIMShortcut(modifiers: [.option], key: "q")
         case .reconversion: MyIMShortcut(modifiers: [.option], key: "r")
         case .inputHistory: MyIMShortcut(modifiers: [.option], key: "h")
+        case .map: MyIMShortcut(modifiers: [.option], key: "m")
         case .selectionRegistration:
             MyIMShortcut(serviceKey: SelectionServiceStatus.defaultKeyEquivalent)
         }

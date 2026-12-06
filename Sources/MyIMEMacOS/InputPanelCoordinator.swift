@@ -7,6 +7,8 @@ final class InputPanelCoordinator {
     /// typed for it, which open beside it
     let dictionaryRegistrationPanel = CandidatePanelController()
     let bookmarkPanel = BookmarkPanelController()
+    /// Made when the map is first opened, so MapKit is not loaded before
+    lazy var map = MapPanelController()
     let candidateFilterDraft = CandidatePanelController()
     private var candidateFilterConditions: [CandidatePanelController] = []
     let calendar = CalendarWindowController()

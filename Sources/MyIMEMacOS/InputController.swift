@@ -134,6 +134,11 @@ final class InputController: IMKInputController {
     private var bookmarkSearchSession = BookmarkSearchSession()
     private var moraicNInputFormToggle = MoraicNInputFormToggle()
     private var bookmarkInsertionContext: BookmarkInsertionContext?
+    /// The ⌥M map search; its text is typed as the bookmark search's is
+    private var mapSearchSession = MapSearchSession()
+    private var mapInsertionContext: BookmarkInsertionContext?
+    /// How the last search went, shown until the text or the point changes
+    private var mapSearchStatus: String?
     /// Choosing the brackets put around the selection with ⌥⇧Q
     private var selectionBracketChoice: SelectionBracketChoice?
     /// The entry selected in the input history panel, while it is shown
@@ -404,6 +409,7 @@ final class InputController: IMKInputController {
         // Once the key is handled, so the list, the keys the panel takes,
         // and its place beside the candidates follow it
         updateBookmarkSearchPresentation()
+        updateMapSearchPresentation()
         if tracesNavigation {
             endNavigationTrace(handled: handled)
         }
@@ -590,8 +596,29 @@ final class InputController: IMKInputController {
             }
         }
 
+        if mapSearchSession.isActive {
+            guard mapInsertionContext?.matches(sender) == true else {
+                clearMapSearch(client: sender)
+                return false
+            }
+            // Keys of the panel with nothing being converted; the search
+            // text is typed and converted as usual
+            if inputBuffer.isEmpty && isMapPanelKey(event) {
+                return handleMapSearchEvent(event, client: sender)
+            }
+            // The shortcut again closes it
+            if MyIMFeatureShortcut.map.shortcut.matches(event) {
+                clearMapSearch(client: sender)
+                return true
+            }
+        }
+
         if MyIMFeatureShortcut.bookmarks.shortcut.matches(event) {
             return beginBookmarkSearch(client: sender)
+        }
+
+        if MyIMFeatureShortcut.map.shortcut.matches(event) {
+            return beginMapSearch(client: sender)
         }
 
         if isCalendarShortcut(event) {
@@ -830,7 +857,7 @@ final class InputController: IMKInputController {
         guard Self.featureSettings.isSKKModeEnabled, skkComposition == nil,
               inputBuffer.isEmpty,
               reconversionOriginal == nil, dictionaryRegistrationSession == nil,
-              !bookmarkSearchSession.isSearching,
+              !isTypingPanelSearch,
               event.modifierFlags.contains(.shift),
               characters.count == 1, let character = characters.first,
               character.isASCII, character.isLetter, character.isUppercase
@@ -1270,6 +1297,17 @@ final class InputController: IMKInputController {
             default:
                 break
             }
+        }
+        if let aSelector,
+           NSStringFromSelector(aSelector) == "cancelOperation:",
+           mapSearchSession.isActive,
+           inputBuffer.isEmpty {
+            // Esc taken as a hot key has been handled already
+            if !PanelKeyCapture.map.isCapturing,
+               let inputClient = activeInputClient ?? client() {
+                clearMapSearch(client: inputClient)
+            }
+            return
         }
         if let aSelector,
            NSStringFromSelector(aSelector) == "cancelOperation:",
@@ -1740,6 +1778,10 @@ final class InputController: IMKInputController {
             clearBookmarkSearch(client: sender)
             return
         }
+        if mapSearchSession.isActive {
+            clearMapSearch(client: sender)
+            return
+        }
         guard !isInsertingCommittedText else {
             Self.lifecycleLogger.notice(
                 "suppressed reentrant system commit during insertText"
@@ -1877,6 +1919,7 @@ final class InputController: IMKInputController {
         }
         trace("deactivateServer", sender: sender)
         clearBookmarkSearch()
+        clearMapSearch()
         let deactivation = lifecycleCoordinator.beginDeactivation(
             hasComposition: !inputBuffer.isEmpty
         )
@@ -2714,6 +2757,7 @@ final class InputController: IMKInputController {
             toggleEmojiWindow(client: sender)
         }
         clearBookmarkSearch()
+        clearMapSearch()
         guard PanelKeyCapture.selectionBracket.begin() else {
             NSSound.beep()
             return
@@ -2833,6 +2877,7 @@ final class InputController: IMKInputController {
             toggleEmojiWindow(client: sender)
         }
         clearBookmarkSearch()
+        clearMapSearch()
         hideConversionPanels()
         Self.inputHistoryController?.finishInputHistory()
         guard !Self.inputHistory.entries.isEmpty,
@@ -3366,6 +3411,7 @@ final class InputController: IMKInputController {
         finishSelectionBracketChoice()
         finishInputHistory()
         clearBookmarkSearch()
+        clearMapSearch()
         if emojiWindow.isVisible {
             EmojiDiagnostics.logger.notice("hiding emoji panel")
             clearCompositionForSystemPaste(in: sender)
@@ -4025,6 +4071,7 @@ final class InputController: IMKInputController {
         finishSelectionBracketChoice()
         finishInputHistory()
         clearBookmarkSearch()
+        clearMapSearch()
         if let owner = Self.bookmarkPanelController, owner !== self {
             owner.clearBookmarkSearch()
         }
@@ -4222,6 +4269,7 @@ final class InputController: IMKInputController {
             ? markedRange
             : NSRange(location: NSNotFound, length: 0)
         clearBookmarkSearch()
+        clearMapSearch()
         isInsertingCommittedText = true
         textClient.insertText(url, replacementRange: replacementRange)
         isInsertingCommittedText = false
@@ -4405,6 +4453,321 @@ final class InputController: IMKInputController {
         }
         if let sender, hadSearchText || !inputBuffer.isEmpty {
             // The document is left as it was before the search
+            clearCompositionForSystemPaste(in: sender)
+        }
+    }
+
+    // MARK: Map
+
+    /// Search text typed for the bookmark or the map panel, which is not
+    /// learned, predicted or converted live
+    private var isTypingPanelSearch: Bool {
+        bookmarkSearchSession.isSearching || mapSearchSession.isActive
+    }
+
+    private var mapPanel: MapPanelController { panelCoordinator.map }
+
+    /// The controller whose map panel the captured keys operate
+    private static weak var mapPanelController: InputController?
+
+    /// ⌥M opens the map; selected text becomes the search text and the
+    /// link replaces it. Nothing is opened under Secure Input
+    private func beginMapSearch(client sender: Any) -> Bool {
+        guard inputBuffer.isEmpty,
+              dictionaryRegistrationSession == nil,
+              !SecureInputDetector.isEnabled else {
+            NSSound.beep()
+            return true
+        }
+        let anchorFrame = inputLocation(for: sender)
+        guard let context = BookmarkInsertionContext(
+            client: sender,
+            anchorFrame: anchorFrame
+        ) else {
+            NSSound.beep()
+            return true
+        }
+        dismissNextInputCandidates(clearMarkedTextIn: sender)
+        hideConversionPanels()
+        emojiWindow.hide()
+        previewWindow.hide()
+        symbolTipsWindow.hide()
+        clearCalendarSelection()
+        clearTimeSelection()
+        finishSelectionBracketChoice()
+        finishInputHistory()
+        clearBookmarkSearch()
+        clearMapSearch()
+        if let owner = Self.mapPanelController, owner !== self {
+            owner.clearMapSearch()
+        }
+        guard PanelKeyCapture.map.begin() else {
+            NSSound.beep()
+            return true
+        }
+        Self.mapPanelController = self
+        mapInsertionContext = context
+        mapSearchSession.begin(query: context.selectedText ?? "")
+        mapPanel.onSelect = { [weak self] coordinate, name in
+            self?.selectMapPoint(coordinate, name: name)
+        }
+        mapPanel.onOutsideClick = { [weak self] in
+            guard let self, self.mapSearchSession.isActive else { return }
+            self.clearMapSearch(client: self.activeInputClient ?? (self.client() as Any?))
+        }
+        mapPanel.show(near: anchorFrame, avoiding: [])
+        showMapSearchText(in: sender)
+        updateMapSearchPresentation()
+        return true
+    }
+
+    /// Keys taken as hot keys reach here instead of the application, only
+    /// while the input target the map opened in is unchanged
+    static func handleMapPanelCommand(_ command: PanelKeyCommand) {
+        guard let controller = mapPanelController,
+              controller.mapSearchSession.isActive else {
+            PanelKeyCapture.map.end()
+            return
+        }
+        guard let client = controller.activeInputClient
+                ?? (controller.client() as Any?),
+              controller.mapInsertionContext?.matches(client) == true else {
+            controller.clearMapSearch()
+            return
+        }
+        controller.handleMapCommand(command, client: client)
+    }
+
+    private func isMapPanelKey(_ event: NSEvent) -> Bool {
+        [36, 76, 48, 51, 53, 123, 124, 125, 126].contains(event.keyCode)
+    }
+
+    /// Panel keys that were not taken as hot keys, with nothing converted
+    private func handleMapSearchEvent(_ event: NSEvent, client sender: Any) -> Bool {
+        switch event.keyCode {
+        case 53: handleMapCommand(.cancel, client: sender)
+        case 36, 76: handleMapCommand(.apply, client: sender)
+        case 48:
+            handleMapCommand(event.modifierFlags.contains(.shift) ? .backTab : .tab,
+                             client: sender)
+        case 125, 124: handleMapCommand(.next, client: sender)
+        case 123, 126: handleMapCommand(.previous, client: sender)
+        case 51: handleMapCommand(.deleteBackward, client: sender, isRepeat: event.isARepeat)
+        default: break
+        }
+        return true
+    }
+
+    /// Return searches the text, or inserts the point chosen; the arrows
+    /// and Tab go through the places found; Delete edits the text and, with
+    /// none left, closes the map as Esc does
+    private func handleMapCommand(
+        _ command: PanelKeyCommand,
+        client sender: Any,
+        isRepeat: Bool = false
+    ) {
+        switch command {
+        case .cancel:
+            clearMapSearch(client: sender)
+            return
+        case .apply:
+            switch mapSearchSession.returnAction {
+            case let .insert(coordinate):
+                insertMapLink(coordinate, client: sender)
+                return
+            case .search:
+                startMapSearch(client: sender)
+            case .none:
+                NSSound.beep()
+            }
+        case .previous, .backTab:
+            moveMapPlaceSelection(by: -1)
+        case .next, .tab:
+            moveMapPlaceSelection(by: 1)
+        case .deleteBackward:
+            if !mapSearchSession.query.isEmpty {
+                mapSearchSession.deleteBackward()
+                mapSearchStatus = nil
+                showMapSearchText(in: sender)
+            } else if !isRepeat {
+                clearMapSearch(client: sender)
+                return
+            }
+        }
+        updateMapSearchPresentation()
+    }
+
+    /// Sent to Apple's map service only here, on Return; results of a
+    /// search the text has moved on from are dropped
+    private func startMapSearch(client sender: Any) {
+        guard case let .search(text) = mapSearchSession.returnAction,
+              let id = mapSearchSession.beginSearch() else { return }
+        mapSearchStatus = "検索中…"
+        mapPanel.showPlaces([])
+        mapPanel.search(text) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.mapSearchSession.pendingSearch == id else { return }
+                switch result {
+                case let .success(places):
+                    guard self.mapSearchSession.acceptResults(places, for: id) else { return }
+                    self.mapPanel.showPlaces(places)
+                    if let first = places.first {
+                        self.selectMapPoint(first.coordinate, name: first.name)
+                        return
+                    }
+                    self.mapSearchStatus = "見つかりませんでした"
+                case .failure:
+                    self.mapSearchSession.failSearch(id)
+                    self.mapPanel.showPlaces([])
+                    self.mapSearchStatus = "検索できませんでした"
+                }
+                self.updateMapSearchPresentation()
+            }
+        }
+    }
+
+    private func selectMapPoint(_ coordinate: MapCoordinate, name: String?) {
+        guard mapSearchSession.isActive else { return }
+        mapSearchSession.select(coordinate, name: name?.isEmpty == false ? name : nil)
+        mapSearchStatus = nil
+        updateMapSearchPresentation()
+    }
+
+    private func moveMapPlaceSelection(by offset: Int) {
+        let places = mapSearchSession.places
+        guard !places.isEmpty else { return }
+        let current = places.firstIndex { $0.coordinate == mapSearchSession.selected }
+        let next = current.map { ($0 + offset + places.count) % places.count }
+            ?? (offset > 0 ? 0 : places.count - 1)
+        mapSearchSession.select(places[next].coordinate, name: places[next].name)
+        mapSearchStatus = nil
+    }
+
+    /// The Google Maps link of the point, as plain text, replaces the
+    /// search text, or the selection the map opened on when it is still
+    /// the same text
+    private func insertMapLink(_ coordinate: MapCoordinate, client sender: Any) {
+        guard let context = mapInsertionContext,
+              context.matches(sender),
+              let textClient = sender as? IMKTextInput else {
+            NSSound.beep()
+            return
+        }
+        let link = GoogleMapsURL.string(for: coordinate)
+        if context.replacesSelection {
+            guard context.stillSelects(sender) else {
+                clearMapSearch(client: sender)
+                NSSound.beep()
+                return
+            }
+            clearMapSearch(client: sender)
+            isInsertingCommittedText = true
+            textClient.insertText(link, replacementRange: context.selectedRange)
+            isInsertingCommittedText = false
+            return
+        }
+        let markedRange = textClient.markedRange()
+        let replacementRange = markedRange.location != NSNotFound
+            && markedRange.length > 0
+            ? markedRange
+            : NSRange(location: NSNotFound, length: 0)
+        clearMapSearch()
+        isInsertingCommittedText = true
+        textClient.insertText(link, replacementRange: replacementRange)
+        isInsertingCommittedText = false
+    }
+
+    /// The committed search text in the input position, as the bookmark
+    /// search shows it; on selected text nothing is put there
+    private func showMapSearchText(in sender: Any) {
+        if inputBuffer.isEmpty {
+            setMarkedText(mapSearchSession.query, in: sender)
+        } else {
+            updateMarkedText(in: sender)
+        }
+    }
+
+    /// After every key: what is being typed, the keys taken only while
+    /// nothing is converted, and the panel kept off the conversion panels
+    private func updateMapSearchPresentation() {
+        guard mapSearchSession.isActive, let context = mapInsertionContext else { return }
+        if mapSearchSession.composition != inputBuffer {
+            mapSearchSession.setComposition(inputBuffer)
+            if !inputBuffer.isEmpty { mapSearchStatus = nil }
+        }
+        let capturesKeys = inputBuffer.isEmpty
+        if capturesKeys, !PanelKeyCapture.map.isCapturing {
+            _ = PanelKeyCapture.map.begin()
+        } else if !capturesKeys, PanelKeyCapture.map.isCapturing {
+            PanelKeyCapture.map.end()
+        }
+        let status: String = mapSearchStatus
+            ?? mapSearchSession.selected.map {
+                mapSearchSession.selectedName ?? MapPanelController.label(for: $0)
+            }
+            ?? ""
+        mapPanel.update(
+            searchText: mapSearchSession.query + compositionAsTyped,
+            selection: mapSearchSession.selected,
+            status: status
+        )
+        mapPanel.place(
+            near: context.anchorFrame,
+            avoiding: [occupiedConversionFrame].compactMap { $0 }
+        )
+    }
+
+    private func discardMapSearchComposition(in sender: Any) {
+        cancelInputCandidateSearches()
+        cancelCandidateTranslation()
+        clearInputBuffer()
+        clearCandidateState(includingFuzzy: true)
+        hideConversionPanels()
+        previewWindow.hide()
+        showMapSearchText(in: sender)
+        updateMapSearchPresentation()
+    }
+
+    private func commitToMapSearch(_ value: String, client sender: Any) {
+        cancelInputCandidateSearches()
+        cancelCandidateTranslation()
+        clearInputBuffer()
+        reconversionOriginal = nil
+        clearCandidateState(includingFuzzy: true)
+        hideConversionPanels()
+        previewWindow.hide()
+        mapSearchSession.setComposition("")
+        mapSearchSession.appendToQuery(value)
+        mapSearchStatus = nil
+        showMapSearchText(in: sender)
+        updateMapSearchPresentation()
+    }
+
+    /// `client` removes the search text from the input position. Nothing
+    /// of the search, its places or the point is kept
+    private func clearMapSearch(client sender: Any? = nil) {
+        let wasActive = mapSearchSession.isActive || mapInsertionContext != nil
+        let hadSearchText = !mapSearchSession.searchText.isEmpty
+        let keptSelection = mapInsertionContext?.replacesSelection == true
+        mapSearchSession.reset()
+        mapInsertionContext = nil
+        mapSearchStatus = nil
+        if Self.mapPanelController === self || Self.mapPanelController == nil {
+            PanelKeyCapture.map.end()
+            Self.mapPanelController = nil
+        }
+        guard wasActive else { return }
+        mapPanel.onSelect = nil
+        mapPanel.onOutsideClick = nil
+        mapPanel.hide()
+        if keptSelection {
+            clearInputBuffer()
+            clearCandidateState(includingFuzzy: true)
+            cancelInputCandidateSearches()
+            hideConversionPanels()
+            return
+        }
+        if let sender, hadSearchText || !inputBuffer.isEmpty {
             clearCompositionForSystemPaste(in: sender)
         }
     }
@@ -4835,7 +5198,7 @@ final class InputController: IMKInputController {
         Self.featureSettings.isLiveConversionEnabled
             && skkComposition == nil
             && reconversionOriginal == nil
-            && !bookmarkSearchSession.isSearching
+            && !isTypingPanelSearch
             && !emojiWindow.isVisible
             && dictionaryRegistrationSession == nil
             && !inputBuffer.isEmpty
@@ -4853,7 +5216,7 @@ final class InputController: IMKInputController {
         Self.featureSettings.isLiveConversionEnabled
             && !isLiveAutoPreviewDeclined
             && reconversionOriginal == nil
-            && !bookmarkSearchSession.isSearching
+            && !isTypingPanelSearch
             && !emojiWindow.isVisible
             && dictionaryRegistrationSession == nil
             && LiveConversionInput.reachesAutoStart(inputBuffer)
@@ -6831,6 +7194,7 @@ final class InputController: IMKInputController {
                       self.dictionaryRegistrationSession == nil,
                       !self.emojiWindow.isVisible,
                       !self.bookmarkSearchSession.isActive,
+                      !self.mapSearchSession.isActive,
                       let client = self.activeInputClient as? IMKTextInput,
                       self.inputSession.accepts(
                         clickSnapshot,
@@ -6962,7 +7326,7 @@ final class InputController: IMKInputController {
         _ entry: UnselectedInputLearningEntry?
     ) {
         guard Self.diagnosticConfiguration.enables(.learning),
-              !bookmarkSearchSession.isSearching,
+              !isTypingPanelSearch,
               let entry else {
             return
         }
@@ -6992,8 +7356,8 @@ final class InputController: IMKInputController {
     }
 
     private func recordSelectedCandidate() {
-        // Bookmark search text is not learned
-        guard !bookmarkSearchSession.isSearching else { return }
+        // Search text of the bookmark and map panels is not learned
+        guard !isTypingPanelSearch else { return }
         guard
             let selectedCandidateIndex,
             currentCandidateModels.indices.contains(selectedCandidateIndex)
@@ -7049,7 +7413,7 @@ final class InputController: IMKInputController {
         inflectionBase: InflectionBaseIdentity? = nil
     ) {
         guard Self.diagnosticConfiguration.enables(.learning),
-              !bookmarkSearchSession.isSearching else { return }
+              !isTypingPanelSearch else { return }
         let learnedReading = reading ?? candidateSelectionReading
         if isLearnable, !learnedReading.isEmpty,
            UnselectedInputLearningPolicy.requiresRepeatedSelection(candidate) {
@@ -7167,7 +7531,10 @@ final class InputController: IMKInputController {
         }
 
         guard selectedCandidateIndex != nil else {
-            if bookmarkSearchSession.isSearching {
+            if mapSearchSession.isActive {
+                // Only what is being typed goes; the search stays
+                discardMapSearchComposition(in: sender)
+            } else if bookmarkSearchSession.isSearching {
                 // Only what is being typed goes; the search stays
                 discardBookmarkSearchComposition(in: sender)
             } else {
@@ -7325,6 +7692,10 @@ final class InputController: IMKInputController {
             commitToBookmarkSearch(value, client: sender)
             return
         }
+        if mapSearchSession.isActive {
+            commitToMapSearch(value, client: sender)
+            return
+        }
         trace("insertText.request", sender: sender, detail: "value=\(value)")
 
         let inputHistoryValue = historyValue ?? value
@@ -7458,6 +7829,7 @@ final class InputController: IMKInputController {
         finishSelectionBracketChoice()
         finishInputHistory()
         clearBookmarkSearch()
+        clearMapSearch()
         clearSessionTranslationCandidates()
         dismissInputSessionPanels(using: .inputBecameEmpty, traceSource: "all")
     }
@@ -7873,6 +8245,9 @@ final class InputController: IMKInputController {
         if bookmarkSearchSession.isSearching {
             return bookmarkSearchSession.query
         }
+        if mapSearchSession.isActive {
+            return mapSearchSession.query
+        }
         return ""
     }
 
@@ -7908,7 +8283,7 @@ final class InputController: IMKInputController {
     private var sequentialConversionSplit: SequentialConversionSplit? {
         guard dictionaryRegistrationSession == nil, skkComposition == nil,
               reconversionOriginal == nil, !emojiWindow.isVisible,
-              !bookmarkSearchSession.isSearching else {
+              !isTypingPanelSearch else {
             return nil
         }
         // Converted live as a whole, the composition is not split
@@ -7977,6 +8352,10 @@ final class InputController: IMKInputController {
         // marked text; its text is shown in the bookmark panel instead
         if bookmarkSearchSession.isActive,
            bookmarkInsertionContext?.replacesSelection == true {
+            return
+        }
+        if mapSearchSession.isActive,
+           mapInsertionContext?.replacesSelection == true {
             return
         }
         noteNavigation(

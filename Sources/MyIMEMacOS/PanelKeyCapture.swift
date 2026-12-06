@@ -63,6 +63,14 @@ final class PanelKeyCapture {
         handler: { InputController.handleBookmarkPanelCommand($0) }
     )
 
+    /// The map panel takes the same keys; Backspace edits its search text
+    static let map = PanelKeyCapture(
+        category: "map",
+        signature: 0x4D_59_4D_50,
+        keys: navigationKeys + [(kVK_Delete, 0, .deleteBackward)],
+        handler: { InputController.handleMapPanelCommand($0) }
+    )
+
     private let logger: Logger
     private let signature: OSType
     private let keys: [Key]
