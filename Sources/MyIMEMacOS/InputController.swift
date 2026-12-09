@@ -1888,6 +1888,7 @@ final class InputController: IMKInputController {
         }
         activeInputClient = sender
         inputSession.activate(sessionGeneration: activation.globalGeneration)
+        endInformationPanelWorkOnReturn()
         Self.activeController = self
         PasswordInputSourceRecoveryController.shared.refreshConfiguration()
         updateCandidateDeletionShortcutCapture()
@@ -1911,6 +1912,31 @@ final class InputController: IMKInputController {
             "activated client=\(self.lifecycleCoordinator.clientBundleIdentifier ?? "unknown", privacy: .public) pid=\(ProcessInfo.processInfo.processIdentifier, privacy: .public) build=\(build, privacy: .public) commit=\(commit, privacy: .public) controller=\(self.controllerID, privacy: .public) sessionGeneration=\(activation.globalGeneration, privacy: .public) bufferLength=\(self.inputBuffer.count, privacy: .public) resumed=\(resumesTransientDeactivation, privacy: .public) deactivationDuration=\(activation.deactivationDuration ?? -1, privacy: .public) appGeneration=\(self.lifecycleCoordinator.applicationGeneration ?? 0, privacy: .public)"
         )
         trace("activateServer", sender: sender)
+    }
+
+    /// Back in the input, work in the dictionary or external information
+    /// panel is over; panels left for input that has ended close now
+    private func endInformationPanelWorkOnReturn() {
+        let action = InformationPanelInteractionPolicy.activationAction(
+            isPresentingInformation: previewWindow.isVisible,
+            isInteractionActive: previewWindow.isInteractionActive,
+            hasComposition: !inputBuffer.isEmpty,
+            hasNextInputCandidates: nextInputCandidateCoordinator.hasCandidates,
+            hasPanelSearch: bookmarkSearchSession.isActive
+                || mapSearchSession.isActive
+        )
+        switch action {
+        case .keep:
+            return
+        case .finishInteraction:
+            previewWindow.finishInteraction()
+        case .dismiss:
+            candidateSearchCoordinator.cancel(.dictionaryDefinition)
+            previewWindow.hide()
+        }
+        Self.lifecycleLogger.notice(
+            "information panels on activation action=\(String(describing: action), privacy: .public) controller=\(self.controllerID, privacy: .public)"
+        )
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -8787,7 +8813,11 @@ final class InputController: IMKInputController {
         }
     }
 
-    private func showInputPreview(client sender: Any) {
+    private func showInputPreview(
+        client sender: Any,
+        file: StaticString = #fileID,
+        line: UInt = #line
+    ) {
         guard !hidesCandidatesForLivePreview else {
             previewWindow.hide()
             return
@@ -8823,7 +8853,9 @@ final class InputController: IMKInputController {
         showPreview(
             for: pageTitle,
             beside: previewAnchorFrame(base: baseAnchorFrame),
-            includeDefinitions: true
+            includeDefinitions: true,
+            file: file,
+            line: line
         )
     }
 
@@ -8839,7 +8871,11 @@ final class InputController: IMKInputController {
         symbolTipsWindow.show(tips, beside: anchorFrame)
     }
 
-    private func showPreview(for candidate: String) {
+    private func showPreview(
+        for candidate: String,
+        file: StaticString = #fileID,
+        line: UInt = #line
+    ) {
         guard !hidesCandidatesForLivePreview else {
             previewWindow.hide()
             symbolTipsWindow.hide()
@@ -8863,7 +8899,9 @@ final class InputController: IMKInputController {
         showPreview(
             for: candidateDisplayValue(candidate),
             beside: previewAnchorFrame(base: anchorFrame),
-            includeDefinitions: true
+            includeDefinitions: true,
+            file: file,
+            line: line
         )
     }
 
@@ -8892,8 +8930,25 @@ final class InputController: IMKInputController {
     private func showPreview(
         for candidate: String,
         beside anchorFrame: NSRect,
-        includeDefinitions: Bool
+        includeDefinitions: Bool,
+        file: StaticString = #fileID,
+        line: UInt = #line
     ) {
+        // Input that has ended, such as a word committed with Return, is
+        // not looked up again; a request now would open both panels with
+        // nothing to close them until the next key
+        guard InformationPanelInteractionPolicy.allowsPresentation(
+            hasComposition: !inputBuffer.isEmpty,
+            hasSelectedNextInputCandidate:
+                nextInputCandidateCoordinator.selectedIndex != nil
+        ) else {
+            Self.lifecycleLogger.notice(
+                "information panels not shown without input at=\(String(describing: file), privacy: .public):\(line, privacy: .public) controller=\(self.controllerID, privacy: .public) revision=\(self.inputRevision, privacy: .public)"
+            )
+            candidateSearchCoordinator.cancel(.dictionaryDefinition)
+            previewWindow.hide()
+            return
+        }
         let externalLookupEnabled = Self.featureSettings.isExternalInformationPanelEnabled
             && Self.diagnosticConfiguration.enables(
                 .externalInformationPanel
