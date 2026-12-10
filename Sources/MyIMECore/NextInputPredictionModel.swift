@@ -620,6 +620,105 @@ public struct NextInputPredictionModel: Codable, Sendable {
         removeSequenceCandidates(matching: candidate)
     }
 
+    /// Non-empty readings each token was committed with, from the
+    /// statistics that keep readings
+    public var tokenReadings: [String: Set<String>] {
+        var result: [String: Set<String>] = [:]
+        func add(_ tokens: [String], _ readings: [String?]) {
+            for (token, reading) in zip(tokens, readings) {
+                guard let reading, !reading.isEmpty else { continue }
+                result[token, default: []].insert(reading)
+            }
+        }
+        for context in sequenceContexts.values {
+            for stat in context.candidates.values {
+                add(stat.tokens, stat.readings ?? [])
+            }
+        }
+        for stat in learnedPhrases.values {
+            add(stat.tokens, stat.readings)
+        }
+        return result
+    }
+
+    /// Removes every statistic that has one of `texts` as a token, as a
+    /// follower or in its context, and returns the number removed
+    @discardableResult
+    public mutating func removeTokens(_ texts: Set<String>) -> Int {
+        guard !texts.isEmpty else { return 0 }
+        var removed = 0
+        for key in Array(contexts.keys) {
+            if texts.contains(key) {
+                removed += contexts.removeValue(forKey: key)?
+                    .candidates.count ?? 0
+                continue
+            }
+            guard var context = contexts[key] else { continue }
+            let before = context.candidates.count
+            context.candidates = context.candidates.filter {
+                !texts.contains($0.key)
+            }
+            removed += before - context.candidates.count
+            if context.candidates.isEmpty {
+                contexts.removeValue(forKey: key)
+            } else {
+                contexts[key] = context
+            }
+        }
+        for key in Array(sequenceContexts.keys) {
+            guard var context = sequenceContexts[key] else { continue }
+            if Self.tokens(fromKey: key).contains(where: texts.contains) {
+                removed += context.candidates.count
+                sequenceContexts.removeValue(forKey: key)
+                continue
+            }
+            let before = context.candidates.count
+            context.candidates = context.candidates.filter {
+                !$0.value.tokens.contains(where: texts.contains)
+            }
+            removed += before - context.candidates.count
+            if context.candidates.isEmpty {
+                sequenceContexts.removeValue(forKey: key)
+            } else {
+                sequenceContexts[key] = context
+            }
+        }
+        let phraseCount = learnedPhrases.count
+        learnedPhrases = learnedPhrases.filter {
+            !$0.value.tokens.contains(where: texts.contains)
+        }
+        removed += phraseCount - learnedPhrases.count
+        rebuildLearnedPhrasePrefixIndex()
+        if recentInputs.contains(where: texts.contains)
+            || lastInput.map(texts.contains) == true {
+            breakSequence()
+        }
+        return removed
+    }
+
+    /// Inverse of `key(for:)`; a malformed key gives no tokens
+    private static func tokens(fromKey key: String) -> [String] {
+        var tokens: [String] = []
+        var bytes = Substring(key).utf8[...]
+        while !bytes.isEmpty {
+            guard let colon = bytes.firstIndex(of: UInt8(ascii: ":")),
+                  let length = Int(String(decoding: bytes[..<colon], as: UTF8.self)),
+                  let end = bytes.index(
+                      bytes.index(after: colon),
+                      offsetBy: length,
+                      limitedBy: bytes.endIndex
+                  ) else {
+                return []
+            }
+            tokens.append(String(decoding: bytes[bytes.index(after: colon)..<end], as: UTF8.self))
+            bytes = bytes[end...]
+            if bytes.first == UInt8(ascii: "|") {
+                bytes = bytes.dropFirst()
+            }
+        }
+        return tokens
+    }
+
     public func isSuppressed(_ candidate: String, after value: String) -> Bool {
         guard Self.normalizedValue(value) != nil,
               let candidate = Self.normalizedValue(candidate) else {

@@ -8002,7 +8002,8 @@ final class InputController: IMKInputController {
                 learnsInput: nextInputPolicy.learnsInput,
                 preferredCandidates: structuralCandidates
                     + preferredNextInputCandidates,
-                breakPreviousSequence: beginsAfterLineBreak,
+                breakPreviousSequence: beginsAfterLineBreak
+                    || nextInputPolicy.breaksSequence,
                 offersCandidates: remainder.isEmpty,
                 client: sender
             )

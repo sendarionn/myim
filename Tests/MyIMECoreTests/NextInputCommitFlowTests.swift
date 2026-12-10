@@ -50,6 +50,59 @@ struct NextInputCommitFlowTests {
     }
 
     @Test
+    func dynamicDateTimeValueIsNotLearnedAsANextInput() {
+        let flow = CommitFlow()
+        for _ in 0..<NextInputPredictionModel.minimumDirectSequenceCount {
+            flow.commitInput("〜")
+            flow.commitInput(
+                "20261205",
+                reading: "kyou",
+                selectedCandidate: Self.dynamicDate("20261205")
+            )
+            flow.commitInput("は", reading: "ha")
+            flow.breakSequence()
+        }
+
+        flow.commitInput("〜")
+        #expect(!flow.coordinator.candidates.contains("20261205"))
+        #expect(!flow.coordinator.candidates.contains("は"))
+        #expect(flow.coordinator.learnedCompoundPredictions(
+            matchingPrefix: "kyou",
+            excluding: []
+        ).isEmpty)
+        flow.commitInput("20261205")
+        #expect(!flow.coordinator.candidates.contains("は"))
+    }
+
+    @Test
+    func dynamicValueMergedWithAStoredWordIsLearned() {
+        let policy = NextInputCommitPolicy.resolve(
+            committing: "20261205",
+            closingBracketTracker: ClosingBracketTracker(),
+            isGeneratedParticle: false,
+            selectedCandidate: Self.dynamicDate("20261205").mergingOrigins(
+                from: Candidate(storageText: "20261205", source: .userDictionary)
+            )
+        )
+
+        #expect(policy == NextInputCommitPolicy(
+            learnsInput: true,
+            updatesCandidates: true
+        ))
+    }
+
+    private static func dynamicDate(_ value: String) -> Candidate {
+        Candidate(
+            storageText: value,
+            source: .dateTime,
+            contextualMetadata: [
+                Candidate.dynamicPreferenceIDMetadataKey:
+                    "dynamic_date:kyou:YYYYMMDD"
+            ]
+        )
+    }
+
+    @Test
     func explicitlySelectedGeneratedParticleLearnsAndUpdatesCandidates() {
         let policy = NextInputCommitPolicy.resolve(
             committing: "に",
@@ -644,7 +697,7 @@ private final class CommitFlow {
                 learningSource: learningSource,
                 predictionEnabled: true,
                 learningEnabled: policy.learnsInput,
-                breakPreviousSequence: false,
+                breakPreviousSequence: policy.breaksSequence,
                 limit: 16
             ),
             dictionaryCandidates: [],

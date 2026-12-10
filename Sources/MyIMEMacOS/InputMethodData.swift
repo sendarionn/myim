@@ -258,16 +258,7 @@ enum InputMethodData {
         -> CandidateSelectionHistoryStore {
         let historyURL = candidateSelectionHistoryURL()
         if FileManager.default.fileExists(atPath: historyURL.path) {
-            let protectedEntries = Set(loadUserEntries().flatMap { entry in
-                entry.candidates.map {
-                    DynamicDateTimeHistoryMigration.ProtectedEntry(
-                        reading: entry.reading,
-                        candidate: DictionaryCandidateRepresentation.value(
-                            from: $0
-                        )
-                    )
-                }
-            })
+            let protectedEntries = dynamicDateTimeProtectedEntries()
             do {
                 if let report = try DynamicDateTimeHistoryMigrationRunner
                     .migrateIfNeeded(
@@ -333,8 +324,50 @@ enum InputMethodData {
         userDataURL(fileName: "unselected-input-learning.json")
     }
 
+    /// Words registered in the user dictionary are kept by the dynamic
+    /// date and time migrations even when they look generated
+    private static func dynamicDateTimeProtectedEntries()
+        -> Set<DynamicDateTimeHistoryMigration.ProtectedEntry> {
+        Set(loadUserEntries().flatMap { entry in
+            entry.candidates.map {
+                DynamicDateTimeHistoryMigration.ProtectedEntry(
+                    reading: entry.reading,
+                    candidate: DictionaryCandidateRepresentation.value(
+                        from: $0
+                    )
+                )
+            }
+        })
+    }
+
     static func loadNextInputPredictionModel()
         -> NextInputPredictionModel {
+        do {
+            if let report = try DynamicDateTimeNextInputMigrationRunner
+                .migrateIfNeeded(
+                    modelURL: nextInputPredictionModelURL(),
+                    backupURL: userDataURL(
+                        fileName: "next-input-model.dynamic-date-migration-v1.backup.json"
+                    ),
+                    markerURL: userDataURL(
+                        fileName: "dynamic-date-next-input-migration-v1.json"
+                    ),
+                    protecting: dynamicDateTimeProtectedEntries()
+                ) {
+                NSLog(
+                    "次入力の動的日時移行: values=%d statistics=%d protected=%d otherReading=%d",
+                    report.removedValueCount,
+                    report.removedStatisticCount,
+                    report.retainedProtectedCount,
+                    report.retainedOtherReadingCount
+                )
+            }
+        } catch {
+            NSLog(
+                "次入力の動的日時移行に失敗: %@",
+                error.localizedDescription
+            )
+        }
         var model = loadUserData(
             from: nextInputPredictionModelURL(),
             empty: NextInputPredictionModel()

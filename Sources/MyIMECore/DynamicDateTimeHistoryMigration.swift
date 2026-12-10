@@ -45,13 +45,13 @@ public enum DynamicDateTimeHistoryMigration {
         public let report: Report
     }
 
-    private static let dateReadings: Set<String> = [
+    static let dateReadings: Set<String> = [
         "ototoi", "sakujitu", "kinou", "kyou", "asu", "ashita", "asatte"
     ]
-    private static let timeReadings: Set<String> = [
+    static let timeReadings: Set<String> = [
         "ima", "jikoku", "genzaijikoku"
     ]
-    private static let dateTimeReadings: Set<String> = [
+    static let dateTimeReadings: Set<String> = [
         "nichiji", "genzainichiji"
     ]
 
@@ -111,7 +111,7 @@ public enum DynamicDateTimeHistoryMigration {
         )
     }
 
-    private static func preferenceID(
+    static func preferenceID(
         _ candidate: String,
         reading: String
     ) -> String? {
