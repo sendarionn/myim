@@ -1,7 +1,7 @@
 import Foundation
 
 public enum DynamicDateTimeHistoryMigration {
-    public static let version = 2
+    public static let version = 3
 
     public struct ProtectedEntry: Hashable, Sendable {
         public let reading: String
@@ -61,7 +61,6 @@ public enum DynamicDateTimeHistoryMigration {
         protecting protectedEntries: Set<ProtectedEntry> = []
     ) -> Result {
         var migrated = history
-        let preferenceSource = legacyHistory ?? history
         var examined = 0
         var removedAssociations = 0
         var protectedCount = 0
@@ -69,8 +68,14 @@ public enum DynamicDateTimeHistoryMigration {
         var removedCandidates = Set<String>()
         var migratedPreferences = Set<String>()
 
-        for reading in (dateReadings.union(timeReadings).union(dateTimeReadings)).sorted() {
-            let candidates = preferenceSource.recordedCandidates(for: reading)
+        // Values learned after the earlier backup are only in the history
+        // in use, so both are examined
+        let readings = history.recordedReadings
+            .union(legacyHistory?.recordedReadings ?? [])
+            .filter(isDynamicReading)
+        for reading in readings.sorted() {
+            let candidates = history.recordedCandidates(for: reading)
+                .union(legacyHistory?.recordedCandidates(for: reading) ?? [])
             examined += candidates.count
             for candidate in candidates {
                 guard let preferenceID = preferenceID(
@@ -87,7 +92,11 @@ public enum DynamicDateTimeHistoryMigration {
                     protectedCount += 1
                     continue
                 }
-                if let rank = preferenceSource.ranks[candidate] {
+                // A format chosen after the value keeps its later rank
+                if let rank = [
+                    legacyHistory?.ranks[candidate],
+                    history.ranks[candidate]
+                ].compactMap({ $0 }).max() {
                     migrated.preserveRank(rank, for: preferenceID)
                     migratedPreferences.insert(preferenceID)
                 }
@@ -111,10 +120,27 @@ public enum DynamicDateTimeHistoryMigration {
         )
     }
 
+    /// Readings whose candidates are generated from the current time
+    static func isDynamicReading(_ reading: String) -> Bool {
+        let reading = reading.lowercased()
+        return dateReadings.contains(reading)
+            || timeReadings.contains(reading)
+            || dateTimeReadings.contains(reading)
+            || zodiacMode(of: reading) != nil
+    }
+
+    /// The fixed ID a value generated for the reading is learned as, or nil
+    /// when the value is not one of the generated formats
     static func preferenceID(
         _ candidate: String,
         reading: String
     ) -> String? {
+        let reading = reading.lowercased()
+        if let mode = zodiacMode(of: reading) {
+            return zodiacFormat(of: candidate).map {
+                "dynamic_eto:\(mode):\($0)"
+            }
+        }
         if dateReadings.contains(reading) {
             return dateFormat(of: candidate).map {
                 "dynamic_date:\(reading):\($0)"
@@ -130,6 +156,29 @@ public enum DynamicDateTimeHistoryMigration {
                 "dynamic_datetime:\(reading):\($0)"
             }
         }
+        return nil
+    }
+
+    /// The zodiac of the current year for `eto`, and of the year typed
+    /// after it for `eto2027`, as `eto.js` generates them
+    private static func zodiacMode(of reading: String) -> String? {
+        if reading == "eto" { return "current" }
+        guard reading.count == 7, reading.hasPrefix("eto"),
+              reading.dropFirst(3).allSatisfy({ ("0"..."9").contains($0) })
+        else { return nil }
+        return "year"
+    }
+
+    static let zodiacKanji: Set<String> = [
+        "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"
+    ]
+    static let zodiacEmoji: Set<String> = [
+        "🐭", "🐂", "🐯", "🐰", "🐉", "🐍", "🐴", "🐑", "🐒", "🐓", "🐕", "🐗"
+    ]
+
+    private static func zodiacFormat(of value: String) -> String? {
+        if zodiacKanji.contains(value) { return "kanji" }
+        if zodiacEmoji.contains(value) { return "emoji" }
         return nil
     }
 

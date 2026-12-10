@@ -51,6 +51,33 @@ struct DynamicDateTimeNextInputMigrationTests {
     }
 
     @Test
+    func removesZodiacOfAYearButKeepsTheFixedZodiacReadings() {
+        var model = NextInputPredictionModel()
+        for _ in 0..<2 {
+            model.record(learningTokens: [.init(text: "今年は", reading: "kotoshiha")])
+            model.record(learningTokens: [.init(text: "午", reading: "eto")])
+            model.breakSequence()
+            model.record(learningTokens: [.init(text: "来年は", reading: "rainenha")])
+            model.record(learningTokens: [.init(text: "🐑", reading: "eto2027")])
+            model.breakSequence()
+            model.record(learningTokens: [.init(text: "干支", reading: "eto")])
+            model.record(learningTokens: [.init(text: "の", reading: "no")])
+            model.breakSequence()
+            model.record(learningTokens: [.init(text: "子", reading: "ne")])
+            model.record(learningTokens: [.init(text: "年", reading: "toshi")])
+            model.breakSequence()
+        }
+
+        let report = DynamicDateTimeNextInputMigration.migrate(&model)
+
+        #expect(report.removedValueCount == 2)
+        #expect(!model.candidates(after: "今年は").contains("午"))
+        #expect(!model.candidates(after: "来年は").contains("🐑"))
+        #expect(model.candidates(after: "干支").contains("の"))
+        #expect(model.candidates(after: "子").contains("年"))
+    }
+
+    @Test
     func repeatedMigrationChangesNothing() throws {
         var model = Self.contaminatedModel()
         _ = DynamicDateTimeNextInputMigration.migrate(&model)

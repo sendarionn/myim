@@ -1,14 +1,15 @@
 import Foundation
 
-/// Removes date and time values that were generated from the current time
-/// and learned as next-input words before such values were excluded
+/// Removes date, time, and zodiac values that were generated from the
+/// current time and learned as next-input words before such values were
+/// excluded
 ///
-/// A value is removed only when it was committed with a date or time
-/// reading, has one of the generated formats for that reading, and is not
+/// A value is removed only when it was committed with a date, time, or
+/// `eto` reading, has one of the generated formats for that reading, and is not
 /// registered in the user dictionary for that reading. A value also
 /// committed with another reading, or with no reading kept, is left alone
 public enum DynamicDateTimeNextInputMigration {
-    public static let version = 1
+    public static let version = 2
 
     public struct Report: Codable, Equatable, Sendable {
         public let version: Int
@@ -35,20 +36,15 @@ public enum DynamicDateTimeNextInputMigration {
         _ model: inout NextInputPredictionModel,
         protecting protectedEntries: Set<DynamicDateTimeHistoryMigration.ProtectedEntry> = []
     ) -> Report {
-        let dynamicReadings = DynamicDateTimeHistoryMigration.dateReadings
-            .union(DynamicDateTimeHistoryMigration.timeReadings)
-            .union(DynamicDateTimeHistoryMigration.dateTimeReadings)
         var removable = Set<String>()
         var protectedCount = 0
         var otherReadingCount = 0
         for (text, readings) in model.tokenReadings {
             let generatedReadings = readings.filter { reading in
-                let reading = reading.lowercased()
-                return dynamicReadings.contains(reading)
-                    && DynamicDateTimeHistoryMigration.preferenceID(
-                        text,
-                        reading: reading
-                    ) != nil
+                DynamicDateTimeHistoryMigration.preferenceID(
+                    text,
+                    reading: reading
+                ) != nil
             }
             guard !generatedReadings.isEmpty else { continue }
             if generatedReadings.contains(where: {

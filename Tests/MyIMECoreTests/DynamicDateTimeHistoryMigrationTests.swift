@@ -38,6 +38,69 @@ struct DynamicDateTimeHistoryMigrationTests {
         #expect(result.report.unclassifiedAssociationCount == 2)
     }
 
+    /// The zodiac of the current or a given year is generated like a date;
+    /// the fixed zodiac readings such as `uma` are words of their own
+    @Test
+    func movesZodiacOfAYearToItsFormatOnly() {
+        var history = CandidateSelectionHistory()
+        history.record("午", reading: "eto")
+        history.record("🐴", reading: "eto")
+        history.record("未", reading: "eto2027")
+        history.record("干支", reading: "eto")
+        history.record("十二支", reading: "eto")
+        history.record("午", reading: "uma")
+
+        let result = DynamicDateTimeHistoryMigration.migrate(history)
+
+        #expect(result.history.ranks(for: "eto")["午"] == nil)
+        #expect(result.history.ranks(for: "eto")["🐴"] == nil)
+        #expect(result.history.ranks(for: "eto2027")["未"] == nil)
+        #expect(result.history.ranks(for: "eto")["干支"] != nil)
+        #expect(result.history.ranks(for: "eto")["十二支"] != nil)
+        #expect(result.history.ranks(for: "uma")["午"] != nil)
+        #expect(result.history.ranks["dynamic_eto:current:kanji"] != nil)
+        #expect(result.history.ranks["dynamic_eto:current:emoji"] != nil)
+        #expect(result.history.ranks["dynamic_eto:year:kanji"] != nil)
+        #expect(result.report.removedAssociationCount == 3)
+    }
+
+    @Test
+    func keepsAFormatChosenAfterTheMislearnedValue() {
+        var history = CandidateSelectionHistory()
+        history.record("🐴", reading: "eto")
+        history.record("dynamic_eto:current:emoji", readings: [])
+        history.record("午", reading: "eto")
+        history.record("dynamic_eto:current:kanji", readings: [])
+        let chosenLast = history.ranks["dynamic_eto:current:kanji"]
+
+        let result = DynamicDateTimeHistoryMigration.migrate(history)
+
+        #expect(result.history.ranks["dynamic_eto:current:kanji"] == chosenLast)
+        #expect(
+            result.history.ranks["dynamic_eto:current:kanji"]!
+                > result.history.ranks["dynamic_eto:current:emoji"]!
+        )
+    }
+
+    /// The backup taken before the dates were removed has no zodiac values
+    /// learned since, so both it and the history in use are examined
+    @Test
+    func examinesValuesLearnedAfterTheEarlierBackup() {
+        var legacy = CandidateSelectionHistory()
+        legacy.record("20261012", reading: "kyou")
+        var history = CandidateSelectionHistory()
+        history.record("午", reading: "eto")
+
+        let result = DynamicDateTimeHistoryMigration.migrate(
+            history,
+            recoveringPreferencesFrom: legacy
+        )
+
+        #expect(result.history.ranks(for: "eto")["午"] == nil)
+        #expect(result.history.ranks["dynamic_eto:current:kanji"] != nil)
+        #expect(result.history.ranks["dynamic_date:kyou:YYYYMMDD"] != nil)
+    }
+
     @Test
     func protectsExplicitUserDictionaryEntries() {
         var history = CandidateSelectionHistory()

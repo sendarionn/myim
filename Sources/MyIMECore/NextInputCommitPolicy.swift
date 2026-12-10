@@ -17,10 +17,14 @@ public struct NextInputCommitPolicy: Equatable, Sendable {
 
     /// Resolve before the committed value is consumed by the tracker so
     /// a structural closing bracket is recognised as the pending closing
+    ///
+    /// - Parameter isGeneratedValue: The value is a date or time format
+    ///   made in the calendar or time panel, learned only as its format
     public static func resolve(
         committing value: String,
         closingBracketTracker: ClosingBracketTracker,
         isGeneratedParticle: Bool,
+        isGeneratedValue: Bool = false,
         selectedCandidate: Candidate? = nil
     ) -> Self {
         let wasExplicitlySelected = selectedCandidate.map {
@@ -30,9 +34,13 @@ public struct NextInputCommitPolicy: Equatable, Sendable {
         } ?? false
         let acceptsGeneratedParticle = !isGeneratedParticle
             || wasExplicitlySelected
-        let isDynamicValue = selectedCandidate.map {
-            ($0.storageText == value || $0.commitText == value)
-                && !$0.allowsSelectionHistory
+        // The generated value may be committed with a space, a conversion
+        // suffix, or the rest of the composition after it
+        let isDynamicValue = isGeneratedValue || selectedCandidate.map {
+            !$0.allowsSelectionHistory
+                && !$0.storageText.isEmpty
+                && (value.hasPrefix($0.commitText)
+                    || value.hasPrefix($0.storageText))
         } ?? false
         return Self(
             learnsInput: !isDynamicValue

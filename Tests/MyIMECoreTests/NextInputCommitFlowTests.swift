@@ -74,6 +74,63 @@ struct NextInputCommitFlowTests {
         #expect(!flow.coordinator.candidates.contains("は"))
     }
 
+    /// Space, a conversion suffix, or the rest of the composition can be
+    /// committed with the generated value in one text
+    @Test
+    func dynamicValueCommittedWithFollowingTextIsNotLearned() {
+        let flow = CommitFlow()
+        for _ in 0..<NextInputPredictionModel.minimumDirectSequenceCount {
+            flow.commitInput("〜")
+            flow.commitInput(
+                "20261205 ",
+                reading: "kyou",
+                selectedCandidate: Self.dynamicDate("20261205")
+            )
+            flow.commitInput("は", reading: "ha")
+            flow.breakSequence()
+        }
+
+        flow.commitInput("〜")
+        #expect(!flow.coordinator.candidates.contains("20261205 "))
+        #expect(!flow.coordinator.candidates.contains("は"))
+        flow.commitInput("20261205 ")
+        #expect(!flow.coordinator.candidates.contains("は"))
+    }
+
+    /// Dates and times chosen in the calendar and time panels are formats
+    /// made for the chosen day and time, not words
+    @Test
+    func valueGeneratedInAPanelIsNotLearned() {
+        let flow = CommitFlow()
+        for _ in 0..<NextInputPredictionModel.minimumDirectSequenceCount {
+            flow.commitInput("〜")
+            flow.commitInput("12/10(木)", isGeneratedValue: true)
+            flow.commitInput("は", reading: "ha")
+            flow.breakSequence()
+        }
+
+        flow.commitInput("〜")
+        #expect(!flow.coordinator.candidates.contains("12/10(木)"))
+        flow.commitInput("12/10(木)")
+        #expect(!flow.coordinator.candidates.contains("は"))
+    }
+
+    @Test
+    func ordinaryCandidateBeginningLikeADynamicValueIsLearned() {
+        let policy = NextInputCommitPolicy.resolve(
+            committing: "午後",
+            closingBracketTracker: ClosingBracketTracker(),
+            isGeneratedParticle: false,
+            selectedCandidate: Candidate(
+                storageText: "午後",
+                source: .basicDictionary
+            )
+        )
+
+        #expect(policy.learnsInput)
+        #expect(!policy.breaksSequence)
+    }
+
     @Test
     func dynamicValueMergedWithAStoredWordIsLearned() {
         let policy = NextInputCommitPolicy.resolve(
@@ -662,12 +719,14 @@ private final class CommitFlow {
         reading: String? = nil,
         learningSource: NextInputLearningSource = .directInput,
         isGeneratedParticle: Bool = false,
+        isGeneratedValue: Bool = false,
         selectedCandidate: Candidate? = nil
     ) {
         let policy = NextInputCommitPolicy.resolve(
             committing: value,
             closingBracketTracker: tracker,
             isGeneratedParticle: isGeneratedParticle,
+            isGeneratedValue: isGeneratedValue,
             selectedCandidate: selectedCandidate
         )
         text += value

@@ -119,6 +119,11 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         }
     }
 
+    /// Readings that have candidates recorded under them
+    public var recordedReadings: Set<String> {
+        Set(statsByReading.keys)
+    }
+
     public func recordedCandidates(for reading: String) -> Set<String> {
         guard let stats = statsByReading[reading.lowercased()] else { return [] }
         return Set(stats.keys)

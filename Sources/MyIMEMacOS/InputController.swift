@@ -3693,7 +3693,7 @@ final class InputController: IMKInputController {
                 let candidate = orderedCandidates[selectedIndex]
                 self.recordCalendarFormatSelection(candidate)
                 self.clearCalendarSelection()
-                self.commit(candidate.value, to: sender)
+                self.commit(candidate.value, to: sender, isGeneratedValue: true)
             },
             retainQueryAfterCompletion: false
         )
@@ -3751,7 +3751,7 @@ final class InputController: IMKInputController {
             let candidate = candidates[index]
             recordCalendarFormatSelection(candidate)
             clearCalendarSelection()
-            commit(candidate.value, to: sender)
+            commit(candidate.value, to: sender, isGeneratedValue: true)
         case 53:
             // Esc while a range's formats load goes back to the calendar
             if calendarSelectionSession.range != nil {
@@ -3953,7 +3953,7 @@ final class InputController: IMKInputController {
                 let candidate = ordered[selectedIndex]
                 self.recordTimeFormatSelection(candidate)
                 self.clearTimeSelection()
-                self.commit(candidate.value, to: sender)
+                self.commit(candidate.value, to: sender, isGeneratedValue: true)
             },
             retainQueryAfterCompletion: false
         )
@@ -3994,7 +3994,7 @@ final class InputController: IMKInputController {
             let candidate = candidates[index]
             recordTimeFormatSelection(candidate)
             clearTimeSelection()
-            commit(candidate.value, to: sender)
+            commit(candidate.value, to: sender, isGeneratedValue: true)
         case 53:
             // Esc while the formats load or are shown goes back to the rail
             DispatchQueue.main.async { [weak self] in
@@ -7060,7 +7060,15 @@ final class InputController: IMKInputController {
               let url = try? template.url(for: candidate) else {
             return false
         }
-        recordCandidateSelection(candidate)
+        // A generated date or time is learned only as its format
+        if let model = currentCandidateModels.indices.contains(
+            selectedCandidateIndex
+        ) ? currentCandidateModels[selectedCandidateIndex] : nil,
+           !model.allowsSelectionHistory {
+            recordCandidateSelectionForCurrentInput(model)
+        } else {
+            recordCandidateSelection(candidate)
+        }
         commit(candidateValueForCommit(candidate), to: sender)
         NSWorkspace.shared.open(url)
         return true
@@ -7895,7 +7903,8 @@ final class InputController: IMKInputController {
         historyReading: String? = nil,
         historyLearningSource: NextInputLearningSource = .directInput,
         preferredNextInputCandidates: [String] = [],
-        recordsInputHistory: Bool = true
+        recordsInputHistory: Bool = true,
+        isGeneratedValue: Bool = false
     ) {
         guard let textClient = sender as? IMKTextInput else {
             return
@@ -7929,6 +7938,7 @@ final class InputController: IMKInputController {
             isGeneratedParticle: isGeneratedParticleCandidate(
                 inputHistoryValue
             ),
+            isGeneratedValue: isGeneratedValue,
             selectedCandidate: candidateSession.selectedCandidate
         )
 

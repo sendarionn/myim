@@ -264,10 +264,10 @@ enum InputMethodData {
                     .migrateIfNeeded(
                         historyURL: historyURL,
                         backupURL: userDataURL(
-                            fileName: "candidate-selection-history.dynamic-date-migration-v2.backup.json"
+                            fileName: "candidate-selection-history.dynamic-generated-migration-v3.backup.json"
                         ),
                         markerURL: userDataURL(
-                            fileName: "dynamic-date-history-migration-v2.json"
+                            fileName: "dynamic-generated-history-migration-v3.json"
                         ),
                         legacySourceURL: userDataURL(
                             fileName: "candidate-selection-history.dynamic-date-migration-v1.backup.json"
@@ -275,7 +275,7 @@ enum InputMethodData {
                         protecting: protectedEntries
                     ) {
                     NSLog(
-                        "動的日時履歴の移行: removed=%d candidates=%d preferences=%d protected=%d unclassified=%d",
+                        "動的生成候補の履歴移行: removed=%d candidates=%d preferences=%d protected=%d unclassified=%d",
                         report.removedAssociationCount,
                         report.removedCandidateCount,
                         report.migratedPreferenceCount,
@@ -285,7 +285,7 @@ enum InputMethodData {
                 }
             } catch {
                 NSLog(
-                    "動的日時履歴の移行に失敗: %@",
+                    "動的生成候補の履歴移行に失敗: %@",
                     error.localizedDescription
                 )
             }
@@ -347,15 +347,15 @@ enum InputMethodData {
                 .migrateIfNeeded(
                     modelURL: nextInputPredictionModelURL(),
                     backupURL: userDataURL(
-                        fileName: "next-input-model.dynamic-date-migration-v1.backup.json"
+                        fileName: "next-input-model.dynamic-generated-migration-v2.backup.json"
                     ),
                     markerURL: userDataURL(
-                        fileName: "dynamic-date-next-input-migration-v1.json"
+                        fileName: "dynamic-generated-next-input-migration-v2.json"
                     ),
                     protecting: dynamicDateTimeProtectedEntries()
                 ) {
                 NSLog(
-                    "次入力の動的日時移行: values=%d statistics=%d protected=%d otherReading=%d",
+                    "次入力の動的生成候補移行: values=%d statistics=%d protected=%d otherReading=%d",
                     report.removedValueCount,
                     report.removedStatisticCount,
                     report.retainedProtectedCount,
@@ -364,7 +364,7 @@ enum InputMethodData {
             }
         } catch {
             NSLog(
-                "次入力の動的日時移行に失敗: %@",
+                "次入力の動的生成候補移行に失敗: %@",
                 error.localizedDescription
             )
         }
