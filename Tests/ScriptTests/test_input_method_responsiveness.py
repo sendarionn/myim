@@ -301,3 +301,33 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
         event = self.body("private func handleBookmarkSearchEvent(")
         self.assertIn("isRepeat: event.isARepeat", event)
 
+
+
+class UnselectedCommitRankingTests(unittest.TestCase):
+    """A commit without a chosen candidate is ranked once, in each of the
+    paths that learn it, and the registration does not rank it again"""
+
+    def setUp(self):
+        self.controller = (SOURCES / "InputController.swift").read_text(
+            encoding="utf-8"
+        )
+
+    def body(self, signature):
+        start = self.controller.index(signature)
+        end = self.controller.index("\n    }\n", start)
+        return self.controller[start:end]
+
+    def test_each_learning_path_ranks_the_commit_once(self):
+        for signature in [
+            "private func commitFirstCandidateOrInput(",
+            "private func handleSpace(",
+            "private func commitCurrentCompositionFromSystem(",
+        ]:
+            body = self.body(signature)
+            self.assertEqual(body.count("recordUnselectedCommit("), 1, signature)
+            self.assertEqual(body.count("learnUnselectedInput("), 1, signature)
+        self.assertEqual(self.controller.count("recordUnselectedCommit("), 4)
+
+    def test_registration_records_no_history(self):
+        body = self.body("private func learnUnselectedInput(")
+        self.assertNotIn("candidateSelectionHistoryStore", body)

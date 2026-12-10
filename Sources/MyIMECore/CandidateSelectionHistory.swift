@@ -160,8 +160,15 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         ranks(for: [reading])
     }
 
+    /// Every commit ranks the candidates already offered, from the first;
+    /// see `candidates(for:)` for what is offered from the history itself
     public func ranks(for readings: [String]) -> [String: Int] {
-        let combinedStats = establishedStats(for: readings)
+        Self.renumbered(recordedStats(for: readings))
+    }
+
+    private static func renumbered(
+        _ combinedStats: [String: Stat]
+    ) -> [String: Int] {
         guard !combinedStats.isEmpty else {
             return [:]
         }
@@ -180,7 +187,7 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
     /// them per reading, so ordinary candidates and stable preference IDs
     /// can be compared on the same recency scale
     public func lastUsedRanks(for readings: [String]) -> [String: Int] {
-        establishedStats(for: readings).mapValues(\.lastUsed)
+        recordedStats(for: readings).mapValues(\.lastUsed)
     }
 
     /// What the readings learned, on the sequence all choices share, with
@@ -200,8 +207,13 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         )
     }
 
+    /// Candidates offered from the history alone, once established
     public func candidates(for readings: [String]) -> [String] {
-        ranks(for: readings).sorted {
+        Self.renumbered(
+            recordedStats(for: readings).filter {
+                Self.isEstablished($0.key, count: $0.value.count)
+            }
+        ).sorted {
             if $0.value != $1.value { return $0.value > $1.value }
             return $0.key < $1.key
         }.map(\.key)
@@ -231,7 +243,8 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
 
     /// Alphanumerics and kana alone are also typed as they are, so one
     /// commit does not show the intent to reuse them; like their
-    /// dictionary registration, they are learned from the second commit
+    /// dictionary registration, they are offered from the history and
+    /// completed from the second commit, though ranked from the first
     private static func isEstablished(_ candidate: String, count: Int) -> Bool {
         count >= 2
             || !UnselectedInputLearningPolicy.requiresRepeatedConfirmation(
@@ -239,7 +252,7 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
             )
     }
 
-    private func establishedStats(
+    private func recordedStats(
         for readings: [String]
     ) -> [String: Stat] {
         var combinedStats: [String: Stat] = [:]
@@ -255,9 +268,7 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
                 }
             }
         }
-        return combinedStats.filter {
-            Self.isEstablished($0.key, count: $0.value.count)
-        }
+        return combinedStats
     }
 
     private static func compacted(

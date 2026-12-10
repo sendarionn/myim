@@ -1850,7 +1850,12 @@ final class InputController: IMKInputController {
         if let selectedCandidate = plan.selectedCandidate {
             recordCandidateSelectionForCurrentInput(selectedCandidate)
         }
+        let unselectedReading = candidateSelectionReading
         commit(plan.committedText, to: sender)
+        recordUnselectedCommit(
+            plan.unselectedInputLearningEntry,
+            reading: unselectedReading
+        )
         learnUnselectedInput(plan.unselectedInputLearningEntry)
     }
 
@@ -2519,6 +2524,7 @@ final class InputController: IMKInputController {
             selectedValue: selectedCandidateValue
         )
         let committedValue = step.text + (step.remainder.isEmpty ? space : "")
+        let unselectedReading = candidateSelectionReading
         recordSelectedCandidate()
         // Punctuation after the text takes the place of the space
         commit(
@@ -2526,6 +2532,10 @@ final class InputController: IMKInputController {
             to: sender,
             remainder: step.remainder,
             historyValue: committedValue
+        )
+        recordUnselectedCommit(
+            unselectedInputLearningEntry,
+            reading: unselectedReading
         )
         learnUnselectedInput(unselectedInputLearningEntry)
         return true
@@ -7532,6 +7542,7 @@ final class InputController: IMKInputController {
             hasSelectedCandidate: selectedCandidateValue != nil
         )
         let punctuation = step.remainder
+        let unselectedReading = candidateSelectionReading
         recordSelectedCandidate()
         commit(
             step.text,
@@ -7540,8 +7551,28 @@ final class InputController: IMKInputController {
             historyValue: historyValue,
             preferredNextInputCandidates: calculatorNextInputCandidates
         )
+        recordUnselectedCommit(
+            unselectedInputLearningEntry,
+            reading: unselectedReading
+        )
         learnUnselectedInput(unselectedInputLearningEntry)
         return true
+    }
+
+    /// Text committed as typed ranks like a chosen candidate from its first
+    /// commit, whether registered or not; once per commit, as the
+    /// registration in `learnUnselectedInput` records no history
+    private func recordUnselectedCommit(
+        _ entry: UnselectedInputLearningEntry?,
+        reading: String
+    ) {
+        guard let entry,
+              Self.diagnosticConfiguration.enables(.learning),
+              !isTypingPanelSearch else { return }
+        candidateSelectionHistoryStore.record(
+            entry.candidate,
+            readings: CandidateSelectionReading.historyReadings(for: reading)
+        )
     }
 
     private func learnUnselectedInput(

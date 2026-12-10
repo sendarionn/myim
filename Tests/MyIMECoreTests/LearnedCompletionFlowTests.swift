@@ -85,16 +85,19 @@ struct LearnedCompletionFlowTests {
         let typing = try Typing()
         let before = typing.candidates(for: "sokokara")
 
+        // One commit ranks it first among the candidates already shown,
+        // but it is completed from a partial reading only after the second
         try typing.commit("そこから", typed: "sokokara")
-        #expect(typing.candidates(for: "sokokara") == before)
+        #expect(typing.candidates(for: "sokokara").first == "そこから")
         #expect(!typing.candidates(for: "sokoka").contains("そこから"))
         try typing.commit("そこから", typed: "sokokara")
         #expect(typing.candidates(for: "sokoka").contains("そこから"))
 
         // ⌘X removes the history, and with it the first commit
         typing.store.remove(["そこから"])
-        try typing.commit("そこから", typed: "sokokara")
         #expect(typing.candidates(for: "sokokara") == before)
+        try typing.commit("そこから", typed: "sokokara")
+        #expect(typing.candidates(for: "sokokara").first == "そこから")
         #expect(!typing.candidates(for: "sokoka").contains("そこから"))
         try typing.restart()
         try typing.commit("そこから", typed: "sokokara")

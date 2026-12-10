@@ -124,7 +124,7 @@ struct StandardConversionCandidateSourceTests {
     }
 
     @Test
-    func requiresTwoSelectionsToPromoteAnEnglishCandidate() {
+    func oneSelectionPromotesAnEnglishCandidate() {
         var history = CandidateSelectionHistory()
         let source = makeSource(basicEntries: [
             DictionaryEntry(reading: "geemu", candidates: ["遊戯"])
@@ -135,9 +135,7 @@ struct StandardConversionCandidateSourceTests {
                 selectionHistory: history
             )).map(\.storageText)
         }
-        let original = generate()
-        history.record("game", reading: "geemu")
-        #expect(generate() == original)
+        #expect(generate().first != "game")
         history.record("game", reading: "geemu")
         #expect(generate().first == "game")
     }
@@ -928,7 +926,8 @@ struct StandardConversionCandidateSourceTests {
             conversionReading: input,
             selectionHistory: history
         ))
-        #expect(afterOneSelection.first?.storageText == exact)
+        // Ranked from the first selection, as the candidate is offered
+        #expect(afterOneSelection.first?.storageText == generated)
 
         history.record(generated, reading: input)
         let learned = source.candidates(for: .init(

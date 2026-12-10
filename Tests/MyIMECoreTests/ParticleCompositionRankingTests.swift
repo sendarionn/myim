@@ -90,9 +90,8 @@ struct ParticleCompositionRankingTests {
     }
 
     @Test
-    func kanaBaseCountsFromItsSecondSelection() {
+    func kanaBaseCountsFromItsFirstSelection() {
         var history = CandidateSelectionHistory()
-        history.record("わたし", reading: "watashi")
         #expect(compositions("watashiha", history).first == "私は")
 
         history.record("わたし", reading: "watashi")

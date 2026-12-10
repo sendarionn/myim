@@ -534,12 +534,11 @@ struct BundledFuzzyCandidateTests {
     }
 
     /// Choosing して in the second panel records it for `shite` too, as
-    /// InputController does, so the first panel puts it first once chosen
-    /// twice as kana always needs, also after the history is saved and read
+    /// InputController does, so the first panel puts it first from the
+    /// first choice, also after the history is saved and read
     @Test
     func secondPanelChoiceReachesTheFirstPanel() throws {
         var history = CandidateSelectionHistory()
-        history.record("して", readings: ["ahite", "shite"])
         #expect(try firstPanel("shite", history: history) != "して")
 
         history.record("して", readings: ["ahite", "shite"])
