@@ -34,6 +34,24 @@ struct SelectionBracketTests {
         #expect(wrapped.string.dropFirst().dropLast() == Substring(text))
     }
 
+    /// Google Docs gives input methods a single space in place of the
+    /// text selected in the document, and inserts whatever replaces it
+    /// before the selection; a selection of white space alone is not
+    /// wrapped, so nothing is inserted there
+    @Test(arguments: [" ", "\u{3000}", "\n", " \t "])
+    func whiteSpaceAloneIsNotWrapped(text: String) {
+        #expect(!SelectionBracketWrapper.canWrap(text))
+        #expect(SelectionBracketWrapper.wrapped(
+            NSAttributedString(string: text),
+            in: .standard
+        ) == nil)
+    }
+
+    @Test(arguments: [" 文章 ", "a", "1行目\n2行目", "\u{3000}前"])
+    func textWithAnythingButWhiteSpaceIsWrapped(text: String) {
+        #expect(SelectionBracketWrapper.canWrap(text))
+    }
+
     @Test
     func everyPairOpensAndClosesInOrder() {
         let pairs = SelectionBracketPair.all.map { ($0.opening, $0.closing) }

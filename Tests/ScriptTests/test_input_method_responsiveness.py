@@ -74,6 +74,17 @@ class SelectionBracketKeyCaptureTests(unittest.TestCase):
         start = self.controller.index(signature)
         return self.controller[start:self.controller.index("\n    }\n", start)]
 
+    def test_white_space_selection_opens_no_panel(self):
+        # Google Docs reports any selection as a single space; the panel
+        # must not open, so nothing is inserted and no bracket is remembered
+        selection = self.body("private func bracketableSelection(")
+        self.assertIn("SelectionBracketWrapper.canWrap(text.string)", selection)
+        begin = self.body("private func beginSelectionBracketChoice(")
+        self.assertLess(
+            begin.index("bracketableSelection(in: sender)"),
+            begin.index("selectionBracketChoice = SelectionBracketChoice("),
+        )
+
     def test_one_shortcut_opens_the_panel(self):
         shortcuts = (SOURCES / "MyIMFeatureShortcut.swift").read_text(
             encoding="utf-8"

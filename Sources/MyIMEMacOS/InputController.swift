@@ -2831,7 +2831,8 @@ final class InputController: IMKInputController {
     }
 
     /// The selected range and text when nothing is being composed; the
-    /// document is left alone otherwise
+    /// document is left alone otherwise, and when the selection is white
+    /// space alone, as Google Docs reports any selection
     private func bracketableSelection(
         in sender: Any
     ) -> (range: NSRange, text: NSAttributedString)? {
@@ -2841,7 +2842,7 @@ final class InputController: IMKInputController {
         let range = textClient.selectedRange()
         guard range.location != NSNotFound, range.length > 0,
               let text = textClient.attributedSubstring(from: range),
-              text.length > 0 else {
+              SelectionBracketWrapper.canWrap(text.string) else {
             return nil
         }
         return (range, text)

@@ -87,6 +87,14 @@ public enum SelectionBracketWrapper {
         length: NSNotFound
     )
 
+    /// Whether a selection is worth wrapping: one of white space alone is
+    /// not, which is also what Google Docs gives input methods in place of
+    /// the text selected in the document. Docs inserts what replaces it
+    /// before the selection, so wrapping it only adds stray brackets there
+    public static func canWrap(_ text: String) -> Bool {
+        !text.isEmpty && !text.allSatisfy(\.isWhitespace)
+    }
+
     /// The collapsed selection expected after replacing `selectedRange`
     /// with a wrapped string of `wrappedLength` UTF-16 code units
     public static func expectedCaretRange(
@@ -106,7 +114,7 @@ public enum SelectionBracketWrapper {
         _ selection: NSAttributedString,
         in pair: SelectionBracketPair
     ) -> NSAttributedString? {
-        guard selection.length > 0 else { return nil }
+        guard canWrap(selection.string) else { return nil }
         let result = NSMutableAttributedString(
             string: pair.opening,
             attributes: selection.attributes(at: 0, effectiveRange: nil)
