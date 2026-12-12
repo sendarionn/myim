@@ -147,6 +147,8 @@ final class InputController: IMKInputController {
     private var selectionBracketChoice: SelectionBracketChoice?
     /// The entry selected in the input history panel, while it is shown
     private var inputHistorySelection: Int?
+    /// The inputs offered for the reconverted text before converting it
+    private var reconversionReadingChoice: ReconversionReadingChoice?
     private var fuzzyCandidateSession = FuzzyCandidateSession()
     private let userDictionaryStore: UserDictionaryStore
     /// The dictionary file as last read, so typing does not read it again
@@ -533,6 +535,10 @@ final class InputController: IMKInputController {
 
         if FunctionKeyEventPolicy.shouldIgnore(keyCode: event.keyCode) {
             return true
+        }
+
+        if reconversionReadingChoice != nil {
+            return handleReconversionReadingKey(event, client: sender)
         }
 
         if isEmojiShortcut(event) {
@@ -1794,7 +1800,7 @@ final class InputController: IMKInputController {
         }
 
         if lifecycleCoordinator.consumeSystemCommitSuppression(
-            hasComposition: !inputBuffer.isEmpty
+            hasComposition: hasMarkedComposition
         ) {
             Self.lifecycleLogger.notice(
                 "suppressed transient system commit bufferLength=\(self.inputBuffer.count, privacy: .public)"
@@ -1884,7 +1890,7 @@ final class InputController: IMKInputController {
         let now = ProcessInfo.processInfo.systemUptime
         let activation = lifecycleCoordinator.activate(
             now: now,
-            hasComposition: !inputBuffer.isEmpty
+            hasComposition: hasMarkedComposition
         )
         let resumesTransientDeactivation = activation
             .resumesTransientDeactivation
@@ -1956,7 +1962,7 @@ final class InputController: IMKInputController {
         clearBookmarkSearch()
         clearMapSearch()
         let deactivation = lifecycleCoordinator.beginDeactivation(
-            hasComposition: !inputBuffer.isEmpty
+            hasComposition: hasMarkedComposition
         )
         CandidateDeletionGlobalHotKey.shared.deactivate()
         EmojiGlobalHotKey.shared.deactivate()
@@ -2070,7 +2076,8 @@ final class InputController: IMKInputController {
         commitsComposition: Bool,
         closesController: Bool
     ) {
-        if commitsComposition, !inputBuffer.isEmpty {
+        // The text marked while its input is chosen is put back too
+        if commitsComposition, hasMarkedComposition {
             if reconversionOriginal != nil {
                 restoreReconversionOriginal(client: sender as Any)
             } else {
@@ -2683,13 +2690,29 @@ final class InputController: IMKInputController {
 
     private func beginReconversionIfPossible(client sender: Any) -> Bool {
         guard let candidate = selectedText(from: sender) else { return false }
-        let readings = reconversionReadings(for: candidate)
-        guard let reading = readings.first else { return false }
+        let start = ReconversionReadingChoice.start(
+            readings: reconversionReadings(for: candidate)
+        )
+        guard start != .none else { return false }
 
         // Next input candidates shown before do not stay over the
         // reconversion
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         reconversionOriginal = candidate
+        switch start {
+        case .none:
+            return false
+        case let .reconvert(reading):
+            return reconvert(reading: reading, client: sender)
+        case let .choose(choice):
+            beginReconversionReadingChoice(choice, original: candidate, client: sender)
+            return true
+        }
+    }
+
+    /// Converts the input chosen for the reconverted text, which stays
+    /// marked in place of the selection until a candidate is committed
+    private func reconvert(reading: String, client sender: Any) -> Bool {
         replaceInputBuffer(reading, cursorPosition: reading.count)
         selectedCandidateIndex = nil
         setMarkedText(reading, in: sender, selectionOffset: inputCursor)
@@ -2703,6 +2726,97 @@ final class InputController: IMKInputController {
 
     private func reconversionReadings(for candidate: String) -> [String] {
         dictionaryRuntime.readings(for: candidate)
+    }
+
+    // MARK: Reconversion input choice
+
+    /// Text is marked in the document: what is typed, or the reconverted
+    /// text while its input is chosen
+    private var hasMarkedComposition: Bool {
+        !inputBuffer.isEmpty || reconversionReadingChoice != nil
+    }
+
+    /// The selected text is marked as it is, so Esc, focus moving away and
+    /// the end of the session put it back as any reconversion does, and
+    /// the typed inputs are offered in the candidate panel; nothing is
+    /// converted or learned until one is chosen
+    private func beginReconversionReadingChoice(
+        _ choice: ReconversionReadingChoice,
+        original: String,
+        client sender: Any
+    ) {
+        reconversionReadingChoice = choice
+        setMarkedText(original, in: sender, selectionOffset: original.count)
+        // A click chooses the input clicked
+        primaryCandidatePanel.onSelectionChanged = { [weak self] item in
+            guard let self, let item,
+                  self.reconversionReadingChoice?.select(item) == true,
+                  let client = self.activeInputClient ?? (self.client() as Any?)
+            else { return }
+            self.applyReconversionReadingChoice(client: client)
+        }
+        showReconversionReadingChoice(client: sender)
+    }
+
+    private func showReconversionReadingChoice(client sender: Any) {
+        guard let choice = reconversionReadingChoice else { return }
+        let pageRange = LinearCandidateNavigator.pageRange(
+            containing: choice.selectedIndex,
+            pageSize: Self.maximumCandidateCount,
+            candidateCount: choice.readings.count
+        )
+        primaryCandidatePanel.show(
+            candidates: Array(choice.readings[pageRange]),
+            selectedIndex: choice.selectedIndex - pageRange.lowerBound,
+            near: inputLocation(for: sender)
+        )
+    }
+
+    /// Only the keys choosing an input act; Esc puts the text back, and a
+    /// shortcut of the application does so before the application acts
+    private func handleReconversionReadingKey(
+        _ event: NSEvent,
+        client sender: Any
+    ) -> Bool {
+        if event.modifierFlags.contains(.command) {
+            restoreReconversionOriginal(client: sender)
+            return false
+        }
+        let shift = event.modifierFlags.contains(.shift)
+        switch event.keyCode {
+        case 48:
+            reconversionReadingChoice?.move(by: shift ? -1 : 1)
+        case 124, 125:
+            reconversionReadingChoice?.move(by: 1)
+        case 123, 126:
+            reconversionReadingChoice?.move(by: -1)
+        case 36, 76:
+            applyReconversionReadingChoice(client: sender)
+            return true
+        case 53:
+            restoreReconversionOriginal(client: sender)
+            return true
+        default:
+            return true
+        }
+        showReconversionReadingChoice(client: sender)
+        return true
+    }
+
+    private func applyReconversionReadingChoice(client sender: Any) {
+        guard let reading = reconversionReadingChoice?.selectedReading else {
+            return
+        }
+        finishReconversionReadingChoice()
+        _ = reconvert(reading: reading, client: sender)
+    }
+
+    /// Ends the choice however the reconversion goes on or ends
+    private func finishReconversionReadingChoice() {
+        guard reconversionReadingChoice != nil else { return }
+        reconversionReadingChoice = nil
+        primaryCandidatePanel.onSelectionChanged = nil
+        primaryCandidatePanel.hide()
     }
 
     private func selectedText(from sender: Any) -> String? {
@@ -7275,6 +7389,7 @@ final class InputController: IMKInputController {
         )
         clearInputBuffer()
         reconversionOriginal = nil
+        finishReconversionReadingChoice()
         dictionaryRegistrationSession = nil
         clearCandidateState(includingFuzzy: true)
         cancelInputCandidateSearches()
@@ -8011,6 +8126,7 @@ final class InputController: IMKInputController {
         let isReconversion = reconversionOriginal != nil
             || candidateSession.selectedCandidate?.hasSource(.liveConversion) == true
         reconversionOriginal = nil
+        finishReconversionReadingChoice()
         dictionaryRegistrationSession = nil
         clearCandidateState(includingFuzzy: true)
         hideConversionPanels()
@@ -8082,6 +8198,7 @@ final class InputController: IMKInputController {
     /// empty composition, such as the bookmark search, and then every
     /// input panel as an emptied composition does
     private func resetTransientInteractionState() {
+        finishReconversionReadingChoice()
         finishSelectionBracketChoice()
         finishInputHistory()
         clearBookmarkSearch()
