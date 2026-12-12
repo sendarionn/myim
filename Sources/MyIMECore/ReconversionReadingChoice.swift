@@ -19,15 +19,31 @@ public struct ReconversionReadingChoice: Equatable, Sendable {
     }
 
     /// The same input found in several dictionaries is offered once, in
-    /// the order the dictionaries were looked up
+    /// the order the dictionaries were looked up; kana readings, as
+    /// imported SKK dictionaries key words, are offered as their romaji
     public static func start(readings: [String]) -> Start {
         var seen = Set<String>()
-        let unique = readings.filter { !$0.isEmpty && seen.insert($0).inserted }
+        let unique = readings.compactMap(typedInput(from:)).filter {
+            seen.insert($0).inserted
+        }
         switch unique.count {
         case 0: return .none
         case 1: return .reconvert(unique[0])
         default: return .choose(Self(readings: unique))
         }
+    }
+
+    /// The romaji typed for a reading: a romaji reading as it is, and a
+    /// kana one only as romaji that myim reads back as the same kana, which
+    /// finds the kana-keyed entry too, or nil
+    private static func typedInput(from reading: String) -> String? {
+        guard !reading.isEmpty else { return nil }
+        if reading.allSatisfy(\.isASCII) { return reading }
+        guard let romaji = KanaReadingDictionaryKey.value(from: reading),
+              RomajiConverter().hiragana(from: romaji) == reading else {
+            return nil
+        }
+        return romaji
     }
 
     public var selectedReading: String {
