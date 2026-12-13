@@ -342,3 +342,99 @@ class UnselectedCommitRankingTests(unittest.TestCase):
     def test_registration_records_no_history(self):
         body = self.body("private func learnUnselectedInput(")
         self.assertNotIn("candidateSelectionHistoryStore", body)
+
+
+class SelectionBracketClipboardRouteTests(unittest.TestCase):
+    """The copy and paste route runs only where the input method cannot
+    read the selection, keeps the route chosen, and gives the clipboard back"""
+
+    def setUp(self):
+        self.controller = (SOURCES / "InputController.swift").read_text(
+            encoding="utf-8"
+        )
+        self.route = (SOURCES / "SelectionBracketClipboardRoute.swift").read_text(
+            encoding="utf-8"
+        )
+
+    def body(self, source, signature):
+        start = source.index(signature)
+        return source[start:source.index("\n    }\n", start)]
+
+    def test_route_is_tried_only_without_a_readable_selection(self):
+        begin = self.body(self.controller, "private func beginSelectionBracketChoice(")
+        guard = begin.index("guard let selection = bracketableSelection(in: sender) else {")
+        fallback = begin.index("beginSelectionBracketClipboardChoice(client: sender)")
+        self.assertLess(guard, fallback)
+        self.assertLess(fallback, begin.index("return\n", fallback) + 10)
+        start = self.body(self.controller, "private func beginSelectionBracketClipboardChoice(")
+        for condition in ["inputBuffer.isEmpty", "dictionaryRegistrationSession == nil",
+                          "!SecureInputDetector.isEnabled",
+                          "SelectionBracketClipboardRoute.readiness("]:
+            self.assertIn(condition, start)
+        self.assertNotIn("bundleIdentifier ==", start)
+
+    def test_selection_is_checked_with_accessibility_before_it_is_wrapped(self):
+        # Google Docs gives the input method the text copied last or the
+        # text without its formatting; the panel for it opens only once the
+        # selection agrees with the one accessibility reads
+        begin = self.body(self.controller, "private func beginSelectionBracketChoice(")
+        check = begin.index("checkSelectionBracketSelection(selection.text.string, client: sender)")
+        self.assertLess(begin.index("guard let checkedText else {"), check)
+        self.assertLess(check, begin.index("guard checkedText == selection.text.string else {"))
+        self.assertLess(check, begin.index("selectionBracketChoice = SelectionBracketChoice("))
+        checking = self.body(self.controller, "private func checkSelectionBracketSelection(")
+        # Checked whether or not the clipboard route may be used, so a
+        # different selection is not wrapped as given either way
+        self.assertNotIn("readiness", checking)
+        self.assertIn("isCopyingSelectionForBrackets = true", checking)
+        differs = checking.index("if differs {")
+        self.assertLess(differs, checking.index("self.beginSelectionBracketClipboardChoice(client: client)"))
+        self.assertIn("beginSelectionBracketChoice(client: client, checkedText: text)", checking)
+        self.assertNotIn("bundleIdentifier ==", checking)
+        monitor = (SOURCES / "AccessibilityFocusMonitor.swift").read_text(encoding="utf-8")
+        self.assertIn("let readsSelection = kind != .secureText && kind != .unavailable", monitor)
+
+    def test_route_chosen_at_the_start_is_kept(self):
+        command = self.body(self.controller, "private func handleSelectionBracketCommand(\n")
+        taken = command.index("let clipboardRoute = selectionBracketClipboard")
+        finished = command.index("finishSelectionBracketChoice()", taken)
+        self.assertLess(taken, finished)
+        self.assertIn("if let clipboardRoute {", command)
+        self.assertIn("} else if wrapSelection(", command)
+
+    def test_every_close_ends_the_copy(self):
+        finish = self.body(self.controller, "private func finishSelectionBracketChoice()")
+        self.assertIn("selectionBracketClipboardGeneration &+= 1", finish)
+        self.assertIn("selectionBracketClipboard?.cancel()", finish)
+        self.assertIn("isCopyingSelectionForBrackets", self.body(
+            self.controller, "private func handleUnmeasured("))
+
+    def test_bracket_is_remembered_only_after_the_paste_was_read(self):
+        apply = self.body(self.controller, "private func applySelectionBracketClipboard(")
+        success = apply.index("case .success:")
+        self.assertLess(success, apply.index("SelectionBracketPreference().remember(pair)"))
+        self.assertLess(apply.index("SelectionBracketPreference().remember(pair)"),
+                        apply.index("case let .failure"))
+
+    def test_paste_follows_the_same_selection_in_the_same_place(self):
+        paste = self.body(self.route, "    private func paste(")
+        self.assertLess(paste.index("copy.plainText == copiedText"),
+                        paste.index("postCommand(keyCode: 9"))
+        self.assertLess(paste.index("verifyTarget"), paste.index("postCommand(keyCode: 9"))
+        self.assertLess(paste.index("provider.isArmed = true"),
+                        paste.index("postCommand(keyCode: 9"))
+
+    def test_clipboard_is_given_back_only_while_it_is_still_ours(self):
+        self.assertIn("guard pasteboard.changeCount == changeCount else {", self.route)
+        self.assertIn("copy.restore(to: pasteboard, ifStill: written)", self.route)
+        # Waiting never holds up the main thread
+        self.assertNotIn("Thread.sleep", self.route)
+        self.assertNotIn("usleep", self.route)
+
+    def test_copied_text_is_not_logged_or_saved(self):
+        for line in self.route.splitlines():
+            if "logger." in line or ".notice(" in line:
+                self.assertNotIn("plainText", line)
+                self.assertNotIn("html", line)
+        self.assertNotIn("UserDefaults", self.route)
+        self.assertNotIn("write(to:", self.route)

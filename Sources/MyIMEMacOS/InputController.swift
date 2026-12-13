@@ -145,6 +145,13 @@ final class InputController: IMKInputController {
     private static let mapSearchDelay: TimeInterval = 0.5
     /// Choosing the brackets put around the selection with ⌥⇧Q
     private var selectionBracketChoice: SelectionBracketChoice?
+    /// The copy and paste route of the bracket panel shown, for an
+    /// application that does not give the selected text
+    private var selectionBracketClipboard: SelectionBracketClipboardRoute?
+    /// Counts the starts of the copy and paste route, so the copy of one
+    /// that was ended since does not open the panel
+    private var selectionBracketClipboardGeneration: UInt = 0
+    private var isCopyingSelectionForBrackets = false
     /// The entry selected in the input history panel, while it is shown
     private var inputHistorySelection: Int?
     /// The inputs offered for the reconverted text before converting it
@@ -514,6 +521,12 @@ final class InputController: IMKInputController {
 
         guard event.type == .keyDown else {
             return false
+        }
+        // A key typed while the selection is copied for brackets ends it;
+        // the ⌘C and ⌘V sent for it are left to the application
+        if isCopyingSelectionForBrackets,
+           !Self.isClipboardCommand(event) {
+            finishSelectionBracketChoice()
         }
         trace(
             "keyDown",
@@ -1453,6 +1466,8 @@ final class InputController: IMKInputController {
             passwordInputSourceRecoveryNeedsPermission:
                 PasswordInputSourceRecoveryController.shared.status
                     == .accessibilityPermissionRequired,
+            selectionBracketClipboard:
+                Self.featureSettings.selectionBracketClipboardConsent == true,
             externalInformationPanel: Self.featureSettings.isExternalInformationPanelEnabled,
             systemDictionaryPreview: Self.featureSettings.isSystemDictionaryPreviewEnabled,
             webSearch: Self.featureSettings.isWebSearchEnabled,
@@ -1488,6 +1503,9 @@ final class InputController: IMKInputController {
             ),
             requestAccessibilityPermission: #selector(
                 requestPasswordRecoveryAccessibilityPermission(_:)
+            ),
+            toggleSelectionBracketClipboard: #selector(
+                toggleSelectionBracketClipboard(_:)
             ),
             clearNextInputHistory: #selector(clearNextInputPredictionHistory(_:)),
             clearInputHistory: #selector(clearInputHistory(_:)),
@@ -2165,6 +2183,21 @@ final class InputController: IMKInputController {
         PasswordInputSourceRecoveryController.shared.refreshConfiguration(
             promptForAuthorization: enabled
         )
+        refreshSettingsWindow()
+    }
+
+    /// Turned on here, the copy and paste route asks the system for the
+    /// permissions it needs
+    @objc
+    private func toggleSelectionBracketClipboard(_ sender: Any?) {
+        let enabled = checkboxValue(
+            sender,
+            current: Self.featureSettings.selectionBracketClipboardConsent == true
+        )
+        Self.featureSettings.selectionBracketClipboardConsent = enabled
+        if enabled {
+            SelectionBracketClipboardRoute.requestPermissions()
+        }
         refreshSettingsWindow()
     }
 
@@ -2892,6 +2925,11 @@ final class InputController: IMKInputController {
         return true
     }
 
+    private static func isClipboardCommand(_ event: NSEvent) -> Bool {
+        (event.keyCode == 8 || event.keyCode == 9)
+            && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+    }
+
     private static var frontmostApplicationIdentifier: String? {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     }
@@ -2899,11 +2937,23 @@ final class InputController: IMKInputController {
     /// The controller whose bracket panel the captured keys operate
     private static weak var selectionBracketController: InputController?
 
-    private func beginSelectionBracketChoice(client sender: Any) {
+    private func beginSelectionBracketChoice(
+        client sender: Any,
+        checkedText: String? = nil
+    ) {
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         finishSelectionBracketChoice()
         finishInputHistory()
         guard let selection = bracketableSelection(in: sender) else {
+            beginSelectionBracketClipboardChoice(client: sender)
+            return
+        }
+        guard let checkedText else {
+            checkSelectionBracketSelection(selection.text.string, client: sender)
+            return
+        }
+        // The selection changed while it was checked
+        guard checkedText == selection.text.string else {
             NSSound.beep()
             return
         }
@@ -2925,6 +2975,148 @@ final class InputController: IMKInputController {
         )
         Self.selectionBracketController = self
         showSelectionBracketChoice(client: sender)
+    }
+
+    /// An application can give the input method a selection other than the
+    /// one shown: Google Docs gives the text copied last, or the text
+    /// without its formatting. The selection is first compared with the one
+    /// accessibility reads; a different one is never wrapped as given but
+    /// left to the clipboard route, which asks for its use and permissions
+    /// when they are missing. Without the accessibility permission nothing
+    /// can be compared, and the selection is wrapped as given
+    private func checkSelectionBracketSelection(_ text: String, client sender: Any) {
+        guard !SecureInputDetector.isEnabled,
+              let application = NSWorkspace.shared.frontmostApplication,
+              application.processIdentifier
+                != ProcessInfo.processInfo.processIdentifier else {
+            beginSelectionBracketChoice(client: sender, checkedText: text)
+            return
+        }
+        selectionBracketClipboardGeneration &+= 1
+        let generation = selectionBracketClipboardGeneration
+        // A key typed meanwhile ends the check, as it ends the copy
+        isCopyingSelectionForBrackets = true
+        SelectionBracketClipboardRoute.selectionDiffers(
+            from: text,
+            processIdentifier: application.processIdentifier
+        ) { [weak self] differs in
+            guard let self,
+                  self.selectionBracketClipboardGeneration == generation else {
+                return
+            }
+            self.isCopyingSelectionForBrackets = false
+            let client = self.activeInputClient ?? sender
+            if differs {
+                Self.lifecycleLogger.notice(
+                    "selection bracket selection differs from accessibility"
+                )
+                self.beginSelectionBracketClipboardChoice(client: client)
+            } else {
+                self.beginSelectionBracketChoice(client: client, checkedText: text)
+            }
+        }
+    }
+
+    /// Closes the panels that take the same keys, and takes the keys, as
+    /// the panel opened from a selection read from the application does
+    private func prepareSelectionBracketPanel(client sender: Any) -> Bool {
+        if emojiWindow.isVisible {
+            toggleEmojiWindow(client: sender)
+        }
+        clearBookmarkSearch()
+        clearMapSearch()
+        return PanelKeyCapture.selectionBracket.begin()
+    }
+
+    /// For an application that does not give the selected text, such as
+    /// Google Docs, copies the selection to check it and opens the same
+    /// panel. Nothing is typed, the input method can type into the
+    /// application, and the use and permissions of the route are settled
+    private func beginSelectionBracketClipboardChoice(client sender: Any) {
+        guard inputBuffer.isEmpty,
+              dictionaryRegistrationSession == nil,
+              sender is IMKTextInput,
+              !SecureInputDetector.isEnabled,
+              let application = NSWorkspace.shared.frontmostApplication,
+              application.processIdentifier
+                != ProcessInfo.processInfo.processIdentifier else {
+            NSSound.beep()
+            return
+        }
+        let readiness = SelectionBracketClipboardRoute.readiness(
+            settings: Self.featureSettings
+        )
+        guard readiness == .ready else {
+            // Shown once the key has been handled
+            DispatchQueue.main.async {
+                SelectionBracketClipboardRoute.explain(
+                    readiness,
+                    settings: Self.featureSettings
+                )
+            }
+            return
+        }
+        selectionBracketClipboardGeneration &+= 1
+        let generation = selectionBracketClipboardGeneration
+        isCopyingSelectionForBrackets = true
+        SelectionBracketClipboardRoute.begin(
+            processIdentifier: application.processIdentifier,
+            isCurrent: { [weak self] in
+                self?.selectionBracketClipboardGeneration == generation
+            }
+        ) { [weak self] result in
+            guard let self,
+                  self.selectionBracketClipboardGeneration == generation else {
+                if case let .success(route) = result { route.cancel() }
+                return
+            }
+            self.isCopyingSelectionForBrackets = false
+            switch result {
+            case let .failure(failure):
+                Self.lifecycleLogger.notice(
+                    "selection bracket clipboard not started reason=\(String(describing: failure), privacy: .public)"
+                )
+                NSSound.beep()
+            case let .success(route):
+                let client = self.activeInputClient ?? sender
+                guard self.prepareSelectionBracketPanel(client: client) else {
+                    route.cancel()
+                    NSSound.beep()
+                    return
+                }
+                self.selectionBracketChoice = SelectionBracketChoice(
+                    applicationIdentifier: application.bundleIdentifier,
+                    selectedRange: NSRange(location: NSNotFound, length: 0),
+                    selectedText: "",
+                    pairs: SelectionBracketPreference().orderedPairs
+                )
+                self.selectionBracketClipboard = route
+                route.onCancelledByClick = { [weak self] in
+                    self?.finishSelectionBracketChoice()
+                }
+                Self.selectionBracketController = self
+                self.showSelectionBracketChoice(client: client)
+            }
+        }
+    }
+
+    /// Pastes the selection back in brackets; the bracket is remembered
+    /// only once the application has read what was pasted
+    private func applySelectionBracketClipboard(
+        _ route: SelectionBracketClipboardRoute,
+        pair: SelectionBracketPair
+    ) {
+        route.apply(pair) { result in
+            switch result {
+            case .success:
+                SelectionBracketPreference().remember(pair)
+            case let .failure(failure):
+                Self.lifecycleLogger.notice(
+                    "selection bracket clipboard not applied reason=\(String(describing: failure), privacy: .public)"
+                )
+                NSSound.beep()
+            }
+        }
     }
 
     /// A page of the candidates' rows holding the selected pair
@@ -2973,8 +3165,14 @@ final class InputController: IMKInputController {
             selectionBracketChoice = choice
             showSelectionBracketChoice(client: sender)
         case let .apply(pair):
+            // The route chosen at the start is kept to the end: one that
+            // inserts through the input method never pastes
+            let clipboardRoute = selectionBracketClipboard
+            selectionBracketClipboard = nil
             finishSelectionBracketChoice()
-            if wrapSelection(for: choice, in: pair, client: sender) {
+            if let clipboardRoute {
+                applySelectionBracketClipboard(clipboardRoute, pair: pair)
+            } else if wrapSelection(for: choice, in: pair, client: sender) {
                 SelectionBracketPreference().remember(pair)
             } else {
                 NSSound.beep()
@@ -3006,6 +3204,11 @@ final class InputController: IMKInputController {
 
     /// Every way the panel closes releases the captured keys
     private func finishSelectionBracketChoice() {
+        // A copy still under way, or the route of the panel, ends too
+        selectionBracketClipboardGeneration &+= 1
+        isCopyingSelectionForBrackets = false
+        selectionBracketClipboard?.cancel()
+        selectionBracketClipboard = nil
         PanelKeyCapture.selectionBracket.end()
         if Self.selectionBracketController === self {
             Self.selectionBracketController = nil

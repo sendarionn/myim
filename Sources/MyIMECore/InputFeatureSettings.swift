@@ -22,6 +22,7 @@ public struct InputFeatureSettings {
         static let passwordInputSourceRecovery =
             "PasswordInputSourceRecoveryEnabled"
         static let disabledImportedDictionaries = "DisabledImportedDictionaries"
+        static let selectionBracketClipboard = "SelectionBracketClipboardEnabled"
     }
 
     private let defaults: UserDefaults
@@ -100,6 +101,25 @@ public struct InputFeatureSettings {
         get { flag(Key.passwordInputSourceRecovery, default: true) }
         nonmutating set {
             setFlag(Key.passwordInputSourceRecovery, newValue)
+        }
+    }
+
+    /// Whether brackets are put around selections the application does not
+    /// give the input method by copying and pasting them; nil until asked
+    /// the first time it would be used
+    public var selectionBracketClipboardConsent: Bool? {
+        get {
+            guard defaults.object(forKey: Key.selectionBracketClipboard) != nil else {
+                return nil
+            }
+            return defaults.bool(forKey: Key.selectionBracketClipboard)
+        }
+        nonmutating set {
+            if let newValue {
+                setFlag(Key.selectionBracketClipboard, newValue)
+            } else {
+                defaults.removeObject(forKey: Key.selectionBracketClipboard)
+            }
         }
     }
 

@@ -92,6 +92,47 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         }
     }
 
+    /// The element focused in the application and its selected text, read
+    /// once on the worker thread; nil when it cannot be read. Compared later with `CFEqual`,
+    /// which asks the application nothing
+    func focusedElement(
+        processIdentifier: pid_t,
+        completion: @escaping @Sendable (FocusedElement?) -> Void
+    ) {
+        perform {
+            let application = AXUIElementCreateApplication(processIdentifier)
+            var value: CFTypeRef?
+            let element: FocusedElement?
+            if AXUIElementCopyAttributeValue(
+                application,
+                kAXFocusedUIElementAttribute as CFString,
+                &value
+            ) == .success, let value,
+               CFGetTypeID(value) == AXUIElementGetTypeID() {
+                let focused = value as! AXUIElement
+                let kind = PasswordInputFocusClassifier.classify(
+                    role: Self.stringAttribute(kAXRoleAttribute as CFString, from: focused),
+                    subrole: Self.stringAttribute(kAXSubroleAttribute as CFString, from: focused)
+                )
+                // The selected text of a password field is never read
+                let readsSelection = kind != .secureText && kind != .unavailable
+                element = FocusedElement(
+                    element: focused,
+                    kind: kind,
+                    selectedText: readsSelection
+                        ? Self.stringAttribute(
+                            kAXSelectedTextAttribute as CFString,
+                            from: focused
+                        )
+                        : nil
+                )
+            } else {
+                element = nil
+            }
+            DispatchQueue.main.async { completion(element) }
+        }
+    }
+
     func stop(generation: UInt) {
         perform { [self] in
             self.generation = generation
@@ -197,5 +238,25 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
             .fromOpaque(context)
             .takeUnretainedValue()
             .scheduleRefresh()
+    }
+}
+
+/// A focused element read by the monitor, kept to tell whether the focus
+/// has moved since
+final class FocusedElement: @unchecked Sendable {
+    let element: AXUIElement
+    let kind: PasswordInputFocusKind
+    /// The selection as the application tells accessibility, kept only in
+    /// memory; nil when it cannot be read or the field is a password field
+    let selectedText: String?
+
+    init(element: AXUIElement, kind: PasswordInputFocusKind, selectedText: String?) {
+        self.element = element
+        self.kind = kind
+        self.selectedText = selectedText
+    }
+
+    func isSame(as other: FocusedElement) -> Bool {
+        CFEqual(element, other.element)
     }
 }
