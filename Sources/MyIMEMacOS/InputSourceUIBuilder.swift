@@ -100,6 +100,7 @@ enum SettingsWindowBuilder {
         let prepareTranslationLanguages: Selector
         let toggleTranslationLanguage: Selector
         let toggleNextInputPrediction: Selector
+        let configureNextInputExclusionURLs: Selector
         let toggleFuzzyCandidates: Selector
         let toggleDateTimeCandidates: Selector
         let toggleLiveConversion: Selector
@@ -159,6 +160,9 @@ enum SettingsWindowBuilder {
             ("次入力候補を表示", actions.toggleNextInputPrediction, states.nextInputPrediction),
             ("曖昧候補を表示", actions.toggleFuzzyCandidates, states.fuzzyCandidates),
             ("日時候補を表示", actions.toggleDateTimeCandidates, states.dateTimeCandidates),
+        ], target: target, to: stack)
+        addButtons([
+            ("次入力候補を無効にするURL", actions.configureNextInputExclusionURLs)
         ], target: target, to: stack)
         addSection("入力方式", to: stack)
         addCheckboxes([

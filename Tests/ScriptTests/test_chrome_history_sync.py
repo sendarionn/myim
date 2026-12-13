@@ -30,7 +30,34 @@ const history = {
     return config.historyItems || []
   }
 }
+// Tabs and windows of this profile, changed by steps; reports put
+// together while a step changes them see the state of when they asked
+const tabState = Object.assign({
+  focusedWindow: { id: 1, focused: true },
+  tabs: { 1: { url: "https://a.example/x?q=1#f", active: true } },
+  delays: []
+}, config.tabState || {})
+const ports = []
+const realTimeout = setTimeout
 const chrome = {
+  tabs: {
+    onActivated: event("tabActivated"),
+    onUpdated: event("tabUpdated"),
+    async query(query) {
+      const tab = tabState.tabs[query.windowId]
+      return tab ? [tab] : []
+    }
+  },
+  windows: {
+    onFocusChanged: event("focusChanged"),
+    onRemoved: event("windowRemoved"),
+    async getLastFocused() {
+      const snapshot = JSON.parse(JSON.stringify(tabState.focusedWindow))
+      const delay = tabState.delays.shift() || 0
+      if (delay) await new Promise((resolve) => realTimeout(resolve, delay))
+      return snapshot
+    }
+  },
   storage: { local: {
     async get(keys) {
       const list = Array.isArray(keys) ? keys : [keys]
@@ -42,8 +69,11 @@ const chrome = {
     async remove(key) { delete storage[key] }
   } },
   permissions: {
-    async contains() { return config.granted },
-    onAdded: event("permissionAdded")
+    async contains(query) {
+      return (query.permissions || []).includes("tabs") ? Boolean(config.tabsGranted) : config.granted
+    },
+    onAdded: event("permissionAdded"),
+    onRemoved: event("permissionRemoved")
   },
   history: config.granted ? history : undefined,
   bookmarks: {
@@ -65,6 +95,19 @@ const chrome = {
       const count = (message.entries || message.bookmarks || []).length
       return { ok: true, count }
     },
+    connectNative(name) {
+      if (config.connectFails) throw new Error("connect failed")
+      const disconnectListeners = []
+      const port = {
+        name, posted: [], disconnected: false,
+        postMessage(message) { port.posted.push(message) },
+        disconnect() { port.disconnected = true },
+        onDisconnect: { addListener(fn) { disconnectListeners.push(fn) } },
+        hostClosed() { for (const fn of disconnectListeners) fn() }
+      }
+      ports.push(port)
+      return port
+    },
     onInstalled: event("installed"),
     onStartup: event("startup"),
     onMessage: event("message")
@@ -81,7 +124,7 @@ if (config.firefox) {
 }
 const sandbox = {
   chrome, browser: config.firefox ? chrome : undefined,
-  crypto: require("crypto").webcrypto, console, Date, Math, Number, Array, Map, String,
+  crypto: require("crypto").webcrypto, console, Date, Math, Number, Array, Map, String, URL,
   setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id },
   clearTimeout: (id) => timers.delete(id)
 }
@@ -108,26 +151,40 @@ async function message(request) {
   })
 }
 ;(async () => {
+  // What the script does as it loads ends first
+  await wait(); await wait()
   for (const step of config.steps) {
     if (step.message) step.reply = await message(step.message)
     else if (step.flush) await flushTimers()
+    else if (step.tabState) Object.assign(tabState, step.tabState)
+    else if (step.storage) Object.assign(storage, step.storage)
+    else if (step.grantTabs !== undefined) config.tabsGranted = step.grantTabs
+    else if (step.hostClosed !== undefined) ports[step.hostClosed].hostClosed()
+    else if (step.settle) await new Promise((resolve) => realTimeout(resolve, step.settle))
     else await fire(step.event, ...(step.args || []))
     await wait()
   }
   await flushTimers()
-  process.stdout.write(JSON.stringify({ sent, searches, storage }))
+  process.stdout.write(JSON.stringify({
+    sent, searches, storage,
+    ports: ports.map((port) => ({ posted: port.posted, disconnected: port.disconnected }))
+  }))
 })()
 """
 
 
 def run_background(steps, granted=True, enabled=True, items=None, host_fails=False,
-                   firefox=False):
+                   firefox=False, tabs_granted=False, storage=None, tab_state=None,
+                   connect_fails=False):
     config = {
+        "tabsGranted": tabs_granted,
+        "tabState": tab_state or {},
+        "connectFails": connect_fails,
         "script": str(EXTENSION / "background.js"),
         "shim": str(EXTENSION / "browser-api.js"),
         "firefox": firefox,
         "granted": granted,
-        "storage": {"historyEnabled": enabled},
+        "storage": dict({"historyEnabled": enabled}, **(storage or {})),
         "historyItems": items or [],
         "hostFails": host_fails,
         "steps": steps,
@@ -155,8 +212,9 @@ def history_messages(result):
 class ChromeHistoryExtensionTests(unittest.TestCase):
     def test_history_is_an_optional_permission(self):
         manifest = json.loads((EXTENSION / "manifest.json").read_text())
-        self.assertEqual(manifest["optional_permissions"], ["history"])
+        self.assertEqual(manifest["optional_permissions"], ["history", "tabs"])
         self.assertNotIn("history", manifest["permissions"])
+        self.assertNotIn("tabs", manifest["permissions"])
 
     def test_nothing_is_collected_while_the_sync_is_off(self):
         result = run_background(

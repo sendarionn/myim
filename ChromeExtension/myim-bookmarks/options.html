@@ -22,5 +22,10 @@
 <label>同期する期間 <input id="historyDays" type="number" min="1" max="365"> 日</label>
 <button id="syncHistory">今すぐ同期</button><button id="clearHistory">同期済み履歴を削除</button>
 <div id="historyStatus" class="status"></div>
+
+<h2>次入力候補</h2>
+<label><input id="activePageEnabled" type="checkbox"> 現在のページを判定に使う</label>
+<p class="note">myimの「次入力候補を無効にするURL」で表示中のページを判定するため、タブのURLへのアクセスが必要です。URLはクエリと#以降を除いてこのMacのmyimにだけ送られ、保存されません</p>
+<div id="activePageStatus" class="status"></div>
 <script src="browser-api.js"></script>
 <script src="options.js"></script>

@@ -5,6 +5,9 @@ const historyDaysField = document.getElementById("historyDays")
 const syncHistoryButton = document.getElementById("syncHistory")
 const historyStatusView = document.getElementById("historyStatus")
 const HISTORY_PERMISSION = { permissions: ["history"] }
+const activePageToggle = document.getElementById("activePageEnabled")
+const activePageStatusView = document.getElementById("activePageStatus")
+const ACTIVE_PAGE_PERMISSION = { permissions: ["tabs"] }
 
 function historyDays(value) {
   const days = Number(value)
@@ -57,6 +60,10 @@ async function render() {
     historyStatusView.textContent = `閲覧履歴を同期できません: ${historyStatus.error}`
     historyStatusView.className = "status error"
   }
+
+  const { activePageEnabled } = await extensionAPI.storage.local.get("activePageEnabled")
+  activePageToggle.checked = activePageEnabled === true
+    && await extensionAPI.permissions.contains(ACTIVE_PAGE_PERMISSION)
 }
 
 async function syncHistory() {
@@ -117,6 +124,34 @@ historyDaysField.addEventListener("change", async () => {
   const days = historyDays(historyDaysField.value)
   historyDaysField.value = days
   await extensionAPI.storage.local.set({ historyDays: days })
+})
+
+// Independent of the history: each has its own permission
+activePageToggle.addEventListener("change", async () => {
+  activePageStatusView.textContent = ""
+  activePageStatusView.className = "status"
+  if (activePageToggle.checked) {
+    // Asked within the click, as the browser requires
+    let granted = false
+    try {
+      granted = await extensionAPI.permissions.request(ACTIVE_PAGE_PERMISSION)
+    } catch (_error) {
+      granted = false
+    }
+    if (!granted) {
+      activePageToggle.checked = false
+      activePageStatusView.textContent =
+        "タブへのアクセスが許可されませんでした。次入力候補はmyimの設定どおり表示されます"
+      activePageStatusView.className = "status error"
+      return
+    }
+    await extensionAPI.storage.local.set({ activePageEnabled: true })
+  } else {
+    await extensionAPI.storage.local.set({ activePageEnabled: false })
+    await extensionAPI.permissions.remove(ACTIVE_PAGE_PERMISSION).catch(() => false)
+  }
+  await extensionAPI.runtime.sendMessage({ type: "activePageChanged" })
+  render()
 })
 
 syncHistoryButton.addEventListener("click", syncHistory)

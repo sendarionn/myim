@@ -3,7 +3,9 @@ import MyIMECore
 
 // Chrome or Firefox starts this host for each sync from the myim extension and passes
 // one native messaging frame on standard input. The bookmarks stay on this
-// Mac and are never written to the log
+// Mac and are never written to the log. The extension also keeps one
+// connection open to tell which page is in front, which is passed on to
+// myim and never written anywhere
 
 private func readExactly(_ count: Int) -> Data? {
     var data = Data()
@@ -46,6 +48,9 @@ private func applyHistory(_ payload: Data) -> BookmarkSyncReply {
     }
 }
 
+// Kept for as long as the extension keeps its connection open
+let activePageForwarder = ActivePageForwarder()
+
 while let header = readExactly(4) {
     guard let length = NativeMessagingFrame.length(ofHeader: header),
           let payload = readExactly(length) else {
@@ -55,6 +60,13 @@ while let header = readExactly(4) {
     // History goes to its own store, apart from the bookmarks
     struct MessageType: Decodable { let type: String }
     let type = (try? JSONDecoder().decode(MessageType.self, from: payload))?.type
+    // The page in front goes to the running myim and is not answered
+    if type == ActivePageReport.messageType {
+        if let report = ActivePageReport(message: payload) {
+            activePageForwarder.forward(report)
+        }
+        continue
+    }
     if let type, HistorySyncMessage.types.contains(type) {
         reply(applyHistory(payload))
         continue

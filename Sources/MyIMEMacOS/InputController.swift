@@ -198,6 +198,10 @@ final class InputController: IMKInputController {
     private let romajiConverter = RomajiConverter()
     private let settingsWindowPresenter = SettingsWindowPresenter()
     private var activeInputClient: Any?
+    private var activePageObserver: NSObjectProtocol?
+    /// The page in front when the next input last looked; another page
+    /// does not continue what was committed on this one
+    private var lastNextInputPageState: ActivePageTracker.State?
     private let lifecycleCoordinator = InputLifecycleCoordinator(
         clientBundleIdentifier: nil
     )
@@ -402,9 +406,19 @@ final class InputController: IMKInputController {
             )
         rebuildFuzzyConversionEngine()
         updateBasicDictionaryIfNeeded(nil)
+        activePageObserver = NotificationCenter.default.addObserver(
+            forName: BrowserActivePageMonitor.didChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.followActivePageChange()
+        }
     }
 
     deinit {
+        if let activePageObserver {
+            NotificationCenter.default.removeObserver(activePageObserver)
+        }
         trace("InputController.deinit", sender: nil)
     }
 
@@ -417,6 +431,11 @@ final class InputController: IMKInputController {
         let clock = ContinuousClock()
         let start = clock.now
         let tracesNavigation = beginNavigationTrace(for: event)
+        // Offers made before the page changed take no key
+        if let event, event.type == .keyDown,
+           nextInputCandidateCoordinator.hasCandidates {
+            followActivePageChange()
+        }
         let handled = handleUnmeasured(event, client: sender)
         updateCandidateDeletionShortcutCapture()
         // Once the key is handled, so the list, the keys the panel takes,
@@ -1494,6 +1513,7 @@ final class InputController: IMKInputController {
                 toggleTranslationLanguage(_:)
             ),
             toggleNextInputPrediction: #selector(toggleNextInputPrediction(_:)),
+            configureNextInputExclusionURLs: #selector(configureNextInputExclusionURLs(_:)),
             toggleFuzzyCandidates: #selector(toggleFuzzyCandidates(_:)),
             toggleDateTimeCandidates: #selector(toggleDateTimeCandidates(_:)),
             toggleLiveConversion: #selector(toggleLiveConversion(_:)),
@@ -2126,6 +2146,16 @@ final class InputController: IMKInputController {
             dismissNextInputCandidates(clearMarkedTextIn: client())
             nextInputCandidateCoordinator.breakSequence()
         }
+    }
+
+    /// Saved at once and followed by every input session without a restart
+    @objc
+    private func configureNextInputExclusionURLs(_ sender: Any?) {
+        guard let exclusions = NextInputExclusionURLController().run(
+            current: Self.featureSettings.nextInputExclusions
+        ) else { return }
+        Self.featureSettings.nextInputExclusions = exclusions
+        BrowserActivePageMonitor.shared.exclusionsDidChange()
     }
 
     @objc
@@ -5650,6 +5680,7 @@ final class InputController: IMKInputController {
         englishDuration = performanceClock.now - englishStart
         let contextualCandidates = Self.featureSettings.isNextInputPredictionEnabled
             && Self.diagnosticConfiguration.enables(.nextInput)
+            && followActivePage().availability == .available
             ? nextInputCandidateCoordinator.candidatesAfterLastInput(
                 limit: NextInputPredictionModel.maximumFollowersPerContext
             )
@@ -8555,6 +8586,20 @@ final class InputController: IMKInputController {
             nextInputCandidateCoordinator.breakSequence()
             return
         }
+        // On an excluded page, or one not told yet, nothing is offered or
+        // learned, as with the next input turned off
+        let pageAvailability = followActivePage().availability
+        guard pageAvailability == .available else {
+            // Which page it was is not logged
+            Self.lifecycleLogger.notice(
+                "next input withheld page=\(String(describing: pageAvailability), privacy: .public)"
+            )
+            nextInputCandidateCoordinator.breakSequence()
+            clearNextInputCandidateState()
+            panelCoordinator.dismissNextInputPresentation()
+            return
+        }
+        let pageState = lastNextInputPageState
         candidateSearchCoordinator.cancel(.nextInputExtension)
         let committedTokens = learningTokens ?? [value]
         let committedReadings = learningReadings?.count == committedTokens.count
@@ -8631,6 +8676,8 @@ final class InputController: IMKInputController {
                         source: "nextInputJS",
                         sender: sender
                     )
+                    // The page the offer was made for is still in front
+                    && self.isStillOnPage(pageState)
             },
             apply: { [weak self] generated in
                 guard let self, !generated.isEmpty else { return }
@@ -8678,6 +8725,7 @@ final class InputController: IMKInputController {
                     sender: sender
                   ),
                   self.inputBuffer.isEmpty,
+                  self.followActivePage().availability == .available,
                   self.closingBracketTracker.candidate == closing else {
                 return
             }
@@ -8695,6 +8743,54 @@ final class InputController: IMKInputController {
             self.showNextInputCandidatePanel(client: sender)
             self.startNextInputOutsideClickMonitoring()
             self.scheduleNextInputDismissal()
+        }
+    }
+
+    /// The page in front, as the next input sees it. On a page other than
+    /// the last one, what was committed before does not lead on, and the
+    /// brackets opened there are not closed here
+    @discardableResult
+    private func followActivePage() -> (
+        availability: NextInputPageAvailability,
+        changed: Bool
+    ) {
+        let monitor = BrowserActivePageMonitor.shared
+        let state = monitor.state(
+            clientBundleIdentifier: lifecycleCoordinator.clientBundleIdentifier
+        )
+        let changed = lastNextInputPageState.map { $0 != state } ?? false
+        if changed {
+            nextInputCandidateCoordinator.breakSequence()
+            closingBracketTracker.reset()
+        }
+        lastNextInputPageState = state
+        return (
+            NextInputPageAvailability(state: state, exclusions: monitor.exclusions),
+            changed
+        )
+    }
+
+    private func isStillOnPage(_ state: ActivePageTracker.State?) -> Bool {
+        let current = followActivePage()
+        return current.availability == .available
+            && lastNextInputPageState == state
+    }
+
+    /// Another page in front, an excluded one, or a wait for the browser
+    /// ends what was offered: the shown offer and a chosen one in the
+    /// text are taken back, the composition is left as it is
+    private func followActivePageChange() {
+        guard Self.activeController === self else { return }
+        let page = followActivePage()
+        guard page.changed || page.availability != .available else { return }
+        candidateSearchCoordinator.cancel(.nextInputExtension)
+        if nextInputCandidateCoordinator.hasCandidates {
+            trace(
+                "panel.hide",
+                sender: client(),
+                detail: "kind=nextInput reason=activePage"
+            )
+            dismissNextInputCandidates(clearMarkedTextIn: client())
         }
     }
 

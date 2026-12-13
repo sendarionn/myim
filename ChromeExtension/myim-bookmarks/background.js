@@ -299,8 +299,121 @@ function addHistoryListeners() {
   extensionAPI.history.onVisitRemoved.addListener(handleVisitRemoved)
 }
 
+// The page in front, for myim's list of pages without the next input.
+// Only while the user allows it in the options: the address of the active
+// tab of this profile's focused window, without its query and fragment,
+// goes to the myim host through one open connection, which myim keeps in
+// memory only. The connection closing tells myim to forget it
+
+const ACTIVE_PAGE_PERMISSION = { permissions: ["tabs"] }
+const ACTIVE_PAGE_RETRY_MS = 5000
+let activePagePort = null
+let activePageRetryTimer = null
+let lastActivePage = null
+// Only the newest of the reports being put together is sent
+let activePageRequest = 0
+
+async function isActivePageAllowed() {
+  const { activePageEnabled } = await extensionAPI.storage.local.get("activePageEnabled")
+  if (activePageEnabled !== true) return false
+  return extensionAPI.permissions.contains(ACTIVE_PAGE_PERMISSION)
+}
+
+// Scheme, host, port and path of an HTTP or HTTPS page, or null
+function comparedAddress(url) {
+  try {
+    const address = new URL(url)
+    if (address.protocol !== "http:" && address.protocol !== "https:") return null
+    return address.origin + address.pathname
+  } catch (_error) {
+    return null
+  }
+}
+
+function closeActivePagePort() {
+  lastActivePage = null
+  if (activePagePort) {
+    const port = activePagePort
+    activePagePort = null
+    port.disconnect()
+  }
+}
+
+function activePagePortOrNull() {
+  if (activePagePort) return activePagePort
+  if (activePageRetryTimer) return null
+  try {
+    const port = extensionAPI.runtime.connectNative(HOST_NAME)
+    port.onDisconnect.addListener(() => {
+      if (activePagePort !== port) return
+      activePagePort = null
+      lastActivePage = null
+      // A missing host or a myim being reinstalled is tried again later
+      activePageRetryTimer = setTimeout(() => {
+        activePageRetryTimer = null
+        reportActivePage()
+      }, ACTIVE_PAGE_RETRY_MS)
+    })
+    activePagePort = port
+    return port
+  } catch (_error) {
+    return null
+  }
+}
+
+async function currentActivePage() {
+  let window = null
+  try {
+    window = await extensionAPI.windows.getLastFocused({ windowTypes: ["normal", "popup", "app"] })
+  } catch (_error) {
+    window = null
+  }
+  if (!window || !window.focused) return { focused: false, url: null }
+  const tabs = await extensionAPI.tabs.query({ active: true, windowId: window.id })
+  const tab = tabs && tabs[0]
+  return { focused: true, url: tab ? comparedAddress(tab.url) : null }
+}
+
+async function reportActivePage() {
+  const request = ++activePageRequest
+  if (!(await isActivePageAllowed())) {
+    closeActivePagePort()
+    return
+  }
+  let page
+  try {
+    page = await currentActivePage()
+  } catch (_error) {
+    page = { focused: false, url: null }
+  }
+  // A later event has the newer state
+  if (request !== activePageRequest) return
+  const port = activePagePortOrNull()
+  if (!port) return
+  if (lastActivePage && lastActivePage.focused === page.focused
+      && lastActivePage.url === page.url) return
+  try {
+    port.postMessage({ type: "activePage", focused: page.focused, url: page.url })
+    lastActivePage = page
+  } catch (_error) {
+    closeActivePagePort()
+  }
+}
+
+function handleTabUpdated(_tabID, changeInfo, tab) {
+  // Background tabs do not change the page in front
+  if (tab && tab.active && ("url" in changeInfo || changeInfo.status === "complete")) {
+    reportActivePage()
+  }
+}
+
+function handlePermissionsChanged(permissions) {
+  if ((permissions.permissions || []).includes("tabs")) reportActivePage()
+}
+
 function startUp() {
   scheduleSync()
+  reportActivePage()
   // Visits and removals while the browser was closed are caught up by a full sync
   syncHistoryNow()
 }
@@ -317,6 +430,14 @@ extensionAPI.bookmarks.onRemoved.addListener(scheduleSync)
 addListenerIfPresent(extensionAPI.bookmarks.onChildrenReordered, scheduleSync)
 addListenerIfPresent(extensionAPI.bookmarks.onImportEnded, scheduleSync)
 extensionAPI.action.onClicked.addListener(() => extensionAPI.runtime.openOptionsPage())
+extensionAPI.tabs.onActivated.addListener(reportActivePage)
+extensionAPI.tabs.onUpdated.addListener(handleTabUpdated)
+extensionAPI.windows.onFocusChanged.addListener(reportActivePage)
+extensionAPI.windows.onRemoved.addListener(reportActivePage)
+addListenerIfPresent(extensionAPI.permissions.onAdded, handlePermissionsChanged)
+addListenerIfPresent(extensionAPI.permissions.onRemoved, handlePermissionsChanged)
+// The service worker or background page started again tells at once
+reportActivePage()
 
 extensionAPI.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   const type = request && request.type
@@ -331,6 +452,10 @@ extensionAPI.runtime.onMessage.addListener((request, _sender, sendResponse) => {
   }
   if (type === "clearHistory") {
     clearSyncedHistory().then(sendResponse)
+    return true
+  }
+  if (type === "activePageChanged") {
+    reportActivePage().then(() => sendResponse({ done: true }))
     return true
   }
   return false

@@ -23,6 +23,7 @@ public struct InputFeatureSettings {
             "PasswordInputSourceRecoveryEnabled"
         static let disabledImportedDictionaries = "DisabledImportedDictionaries"
         static let selectionBracketClipboard = "SelectionBracketClipboardEnabled"
+        static let nextInputExclusionURLs = "NextInputExclusionURLs"
     }
 
     private let defaults: UserDefaults
@@ -159,6 +160,23 @@ public struct InputFeatureSettings {
             return defaultNames()
         }
         return defaults.stringArray(forKey: Key.systemDictionaryNames) ?? []
+    }
+
+    /// The pages where no next input is offered; empty until some are added
+    public var nextInputExclusions: NextInputExclusionList {
+        get {
+            NextInputExclusionList(
+                strings: defaults.stringArray(forKey: Key.nextInputExclusionURLs) ?? []
+            )
+        }
+        nonmutating set {
+            if newValue.addresses.isEmpty {
+                defaults.removeObject(forKey: Key.nextInputExclusionURLs)
+            } else {
+                defaults.set(newValue.strings, forKey: Key.nextInputExclusionURLs)
+            }
+            defaults.synchronize()
+        }
     }
 
     public func setSystemDictionaryNames(_ names: [String]) {

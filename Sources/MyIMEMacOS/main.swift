@@ -73,6 +73,7 @@ NSLog("myim: IMKServer initialized bundle=%@ connection=%@", bundleIdentifier, c
 let passwordInputSourceRecovery = PasswordInputSourceRecoveryController.shared
 passwordInputSourceRecovery.start()
 MainThreadStallMonitor.shared.start()
+BrowserActivePageMonitor.shared.start()
 MyIMFeatureShortcut.removeRetiredSettings()
 SelectionServiceShortcutStore.setDefaultOnce()
 

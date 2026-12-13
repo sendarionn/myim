@@ -31,7 +31,7 @@ class FirefoxManifestTests(unittest.TestCase):
         self.assertNotIn("service_worker", manifest["background"])
         self.assertEqual(sorted(manifest["permissions"]),
                          ["bookmarks", "nativeMessaging", "storage"])
-        self.assertEqual(manifest["optional_permissions"], ["history"])
+        self.assertEqual(manifest["optional_permissions"], ["history", "tabs"])
         self.assertEqual(manifest["options_ui"]["page"], "options.html")
         self.assertNotIn("key", manifest)
 
