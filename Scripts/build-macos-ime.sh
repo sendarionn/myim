@@ -165,19 +165,13 @@ cp "Scripts/setup-chrome-bookmarks.sh" "$resources_directory/setup-chrome-bookma
 cp "Scripts/install-chrome-bookmark-host.sh" "$resources_directory/install-chrome-bookmark-host.sh"
 chmod +x "$resources_directory/setup-chrome-bookmarks.sh" \
     "$resources_directory/install-chrome-bookmark-host.sh"
-# The Firefox version is built from the same files with its own manifest;
-# a signed XPI made by sign-firefox-extension.sh goes with it when present
+# Firefox is no longer supported; what earlier versions set up for it is
+# removed when myim is installed
 rm -rf "$resources_directory/firefox-extension"
-"Scripts/build-firefox-extension.sh" --output "$resources_directory/firefox-extension" >/dev/null
-rm -f "$resources_directory/firefox-extension/myim-bookmarks.xpi"
-if [[ -f ".build/firefox-extension/signed/myim-bookmarks-signed.xpi" ]]; then
-    cp ".build/firefox-extension/signed/myim-bookmarks-signed.xpi" \
-        "$resources_directory/firefox-extension/myim-bookmarks-signed.xpi"
-fi
-cp "Scripts/setup-firefox-bookmarks.sh" "$resources_directory/setup-firefox-bookmarks.sh"
-cp "Scripts/install-firefox-bookmark-host.sh" "$resources_directory/install-firefox-bookmark-host.sh"
-chmod +x "$resources_directory/setup-firefox-bookmarks.sh" \
+rm -f "$resources_directory/setup-firefox-bookmarks.sh" \
     "$resources_directory/install-firefox-bookmark-host.sh"
+cp "Scripts/remove-firefox-integration.sh" "$resources_directory/remove-firefox-integration.sh"
+chmod +x "$resources_directory/remove-firefox-integration.sh"
 cp \
     "Sources/MyIMEMacOS/Resources/basic-dictionary-LICENSE.txt" \
     "$resources_directory/basic-dictionary-LICENSE.txt"

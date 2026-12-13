@@ -52,46 +52,41 @@ struct BrowserSearchIndexStoreTests {
         return session.filteredBookmarks.map(\.title)
     }
 
+    /// Writes a file under the name Firefox's sync used before its support
+    /// was removed
+    private func writeLegacyFirefox(_ titles: [String]) throws {
+        let bookmarks = titles.map {
+            #"{"title":"\#($0)","url":"https://firefox.example.com/\#($0)","folderPath":""}"#
+        }.joined(separator: ",")
+        try FileManager.default.createDirectory(at: bookmarkStore.directory, withIntermediateDirectories: true)
+        try Data(#"{"version":1,"profileID":"p1","profileName":"Default","syncedAt":"2026-11-01T00:00:00Z","bookmarks":[\#(bookmarks)]}"#.utf8)
+            .write(to: bookmarkStore.directory.appendingPathComponent("firefox-p1.json"))
+        let entries = titles.enumerated().map {
+            #"{"url":"https://firefox.example.com/h/\#($1)","title":"\#($1)","lastVisitTime":\#(1_000_000 + $0),"visitCount":1}"#
+        }.joined(separator: ",")
+        try FileManager.default.createDirectory(at: historyStore.directory, withIntermediateDirectories: true)
+        try Data(#"{"version":1,"profileID":"p1","profileName":"Default","syncedAt":"2026-11-01T00:00:00Z","entries":[\#(entries)]}"#.utf8)
+            .write(to: historyStore.directory.appendingPathComponent("firefox-p1.json"))
+    }
+
     // MARK: Chrome only
 
     @Test
-    func onlyChromesDataIsSearchedWhileFirefoxsIsKept() throws {
+    func earlierFirefoxFilesAreNotSearched() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try syncBookmarks("chrome", ["chrome-bookmark"])
-        try syncBookmarks("firefox", ["firefox-bookmark"])
         try syncHistory("chrome", ["chrome-page"])
-        try syncHistory("firefox", ["firefox-page"])
+        try writeLegacyFirefox(["firefox-bookmark"])
 
         #expect(found(store) == ["chrome-bookmark", "chrome-page"])
-        // Firefox's files stay, and loading every browser still reads them
         guard case let .synced(all) = bookmarkStore.load() else {
             Issue.record("not synced")
             return
         }
-        #expect(Set(all.map(\.title)) == ["chrome-bookmark", "firefox-bookmark"])
+        #expect(all.map(\.title) == ["chrome-bookmark"])
     }
 
-    /// Firefox's files are told by their names, so they are not read
-    @Test
-    func firefoxFilesAreLeftOutBeforeTheyAreRead() throws {
-        defer { try? FileManager.default.removeItem(at: root) }
-        try syncBookmarks("chrome", ["a"])
-        // A file under Firefox's name with what looks like Chrome's data
-        let decoy = """
-        {"version":1,"profileID":"p9","profileName":"X","syncedAt":"2026-11-01T00:00:00Z",
-         "bookmarks":[{"title":"decoy","url":"https://example.com/decoy","folderPath":""}]}
-        """
-        try Data(decoy.utf8).write(
-            to: bookmarkStore.directory.appendingPathComponent("firefox-p9.json")
-        )
-        guard case let .synced(chrome) = bookmarkStore.load(browser: .chrome) else {
-            Issue.record("not synced")
-            return
-        }
-        #expect(chrome.map(\.title) == ["a"])
-    }
-
-    /// Data Chrome synced before Firefox was supported has no browser in it
+    /// Data Chrome synced before a browser was sent has no browser in it
     @Test
     func earlierChromeDataIsStillSearched() throws {
         defer { try? FileManager.default.removeItem(at: root) }
@@ -107,9 +102,9 @@ struct BrowserSearchIndexStoreTests {
     }
 
     @Test
-    func onlyFirefoxSyncedIsNotSyncedForTheSearch() throws {
+    func onlyEarlierFirefoxFilesAreNotSyncedForTheSearch() throws {
         defer { try? FileManager.default.removeItem(at: root) }
-        try syncBookmarks("firefox", ["f"])
+        try writeLegacyFirefox(["f"])
         let index = store.currentIndex()
         #expect(index.loadError == BookmarkSearchSession.notSyncedMessage)
         #expect(index.pages.isEmpty)
@@ -184,10 +179,10 @@ struct BrowserSearchIndexStoreTests {
 
     // MARK: Same results as before
 
-    /// With Firefox's data beside it, the list is what Chrome's data alone
-    /// gives, in the same order
+    /// With Firefox's earlier files beside it, the list is what Chrome's
+    /// data alone gives, in the same order
     @Test
-    func chromesResultsAreTheSameWithFirefoxsDataBeside() throws {
+    func chromesResultsAreTheSameWithEarlierFirefoxFilesBeside() throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let titles = (0..<60).map { "page \($0) \(["swift", "構造", "設計"][$0 % 3])" }
         try syncBookmarks("chrome", Array(titles.prefix(20)))
@@ -202,8 +197,7 @@ struct BrowserSearchIndexStoreTests {
         chromeOnly.begin(now: now)
         chromeOnly.replaceContents(bookmarks: bookmarks, history: history)
 
-        try syncBookmarks("firefox", Array(titles.suffix(30)))
-        try syncHistory("firefox", titles.reversed())
+        try writeLegacyFirefox(Array(titles.suffix(30)))
         var shared = BookmarkSearchSession()
         shared.begin(now: now)
         shared.replaceIndex(store.currentIndex())

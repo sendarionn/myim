@@ -42,7 +42,8 @@ public struct BookmarkSyncMessage: Codable, Equatable, Sendable {
     public static let replaceType = "replaceBookmarks"
 
     public let type: String
-    /// `chrome` or `firefox`; Chrome's extension sent none before
+    /// `chrome`; Chrome's extension sent none before, and another browser
+    /// is not taken
     public let browser: String?
     public let profileID: String
     public let profileName: String
@@ -91,7 +92,7 @@ public struct SyncedBookmarkStore: Sendable {
 
     private struct ProfileFile: Codable {
         let version: Int
-        /// Missing in files Chrome synced before Firefox was supported
+        /// Missing in files Chrome synced before the browser was named
         let browser: SyncedBrowser?
         let profileID: String
         let profileName: String
@@ -163,7 +164,10 @@ public struct SyncedBookmarkStore: Sendable {
                 at: directory,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
-            ))?.filter { $0.pathExtension == "json" }
+            ))?.filter {
+                $0.pathExtension == "json"
+                    && SyncedBrowser(fileStem: $0.deletingPathExtension().lastPathComponent) != nil
+            }
         }
         guard let files else { return .notSynced }
         let decoder = JSONDecoder()

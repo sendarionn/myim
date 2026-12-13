@@ -116,7 +116,6 @@ enum SettingsWindowBuilder {
         let toggleWebSearch: Selector
         let configureShortcuts: Selector
         let setUpChromeBookmarks: Selector
-        let setUpFirefoxBookmarks: Selector
         let importSKKDictionary: Selector
         let toggleImportedDictionary: Selector
         let updateBasicDictionary: Selector
@@ -229,8 +228,7 @@ enum SettingsWindowBuilder {
             ("Web検索を使用", actions.toggleWebSearch, states.webSearch)
         ], target: target, to: stack)
         addButtons([
-            ("Chromeブックマーク同期をセットアップ", actions.setUpChromeBookmarks),
-            ("Firefoxブックマーク同期をセットアップ", actions.setUpFirefoxBookmarks)
+            ("Chromeブックマーク同期をセットアップ", actions.setUpChromeBookmarks)
         ], target: target, to: stack)
         addSection("辞書管理", to: stack)
         addButtons([

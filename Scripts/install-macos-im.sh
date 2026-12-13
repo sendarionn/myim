@@ -796,11 +796,8 @@ if ! "$app_destination/Contents/Resources/setup-chrome-bookmarks.sh" --app "$app
     echo "CHROME_BOOKMARKS_SETUP=failed"
     echo "Chromeブックマーク同期のセットアップに失敗しました。myimの設定から再度セットアップできます" >&2
 fi
-# Firefox's, apart from Chrome's, also when Chrome is not installed
-if ! "$app_destination/Contents/Resources/setup-firefox-bookmarks.sh" --app "$app_destination"; then
-    echo "FIREFOX_BOOKMARKS_SETUP=failed"
-    echo "Firefoxブックマーク同期のセットアップに失敗しました。myimの設定から再度セットアップできます" >&2
-fi
+# Firefox is no longer supported: what earlier versions set up for it goes
+"$app_destination/Contents/Resources/remove-firefox-integration.sh" || true
 if [[ "$(status_value "$installed_executable" selected)" == "1" ]]; then
     if [[ "$session_stage" == "verified" ]]; then
         for file in "$input_session_status_directory"/*.json(N); do

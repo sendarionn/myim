@@ -19,13 +19,12 @@ class ActivePageReportTests(unittest.TestCase):
     """The extension tells myim the page in front only while allowed"""
 
     def test_tabs_is_an_optional_permission_apart_from_the_history(self):
-        for name in ("manifest.json", "manifest.firefox.json"):
-            manifest = json.loads((EXTENSION / name).read_text())
-            self.assertIn("tabs", manifest["optional_permissions"])
-            self.assertNotIn("tabs", manifest["permissions"])
-            self.assertNotIn("host_permissions", manifest)
-            self.assertNotIn("content_scripts", manifest)
-            self.assertNotIn("externally_connectable", manifest)
+        manifest = json.loads((EXTENSION / "manifest.json").read_text())
+        self.assertIn("tabs", manifest["optional_permissions"])
+        self.assertNotIn("tabs", manifest["permissions"])
+        self.assertNotIn("host_permissions", manifest)
+        self.assertNotIn("content_scripts", manifest)
+        self.assertNotIn("externally_connectable", manifest)
 
     def test_nothing_is_sent_without_the_option_or_the_permission(self):
         steps = [{"event": "startup"}, {"event": "tabActivated"}, {"event": "focusChanged", "args": [1]}]
@@ -112,13 +111,6 @@ class ActivePageReportTests(unittest.TestCase):
             {"grantTabs": True},
             {"event": "permissionAdded", "args": [{"permissions": ["tabs"]}]},
         ], tabs_granted=False, storage=ALLOWED)
-        self.assertEqual(reports(result), [page(True, "https://a.example/x")])
-
-    def test_firefox_tells_the_same_way(self):
-        result = run_background(
-            [{"event": "tabActivated"}],
-            tabs_granted=True, storage=ALLOWED, firefox=True,
-        )
         self.assertEqual(reports(result), [page(True, "https://a.example/x")])
 
     def test_a_missing_host_leaves_the_bookmarks_alone(self):

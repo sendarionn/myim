@@ -1,7 +1,7 @@
 import Foundation
 import MyIMECore
 
-// Chrome or Firefox starts this host for each sync from the myim extension and passes
+// Chrome starts this host for each sync from the myim extension and passes
 // one native messaging frame on standard input. The bookmarks stay on this
 // Mac and are never written to the log. The extension also keeps one
 // connection open to tell which page is in front, which is passed on to

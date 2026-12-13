@@ -116,14 +116,8 @@ const chrome = {
 // Timers run only when a step flushes them, as time passing would
 const timers = new Map()
 let nextTimer = 1
-// Firefox has `browser` beside `chrome` and lacks some of Chrome's events
-if (config.firefox) {
-  delete chrome.bookmarks.onChildrenReordered
-  delete chrome.bookmarks.onImportEnded
-  chrome.runtime.getBrowserInfo = async () => ({ name: "Firefox" })
-}
 const sandbox = {
-  chrome, browser: config.firefox ? chrome : undefined,
+  chrome,
   crypto: require("crypto").webcrypto, console, Date, Math, Number, Array, Map, String, URL,
   setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id },
   clearTimeout: (id) => timers.delete(id)
@@ -137,7 +131,7 @@ async function flushTimers() {
   }
 }
 vm.createContext(sandbox)
-// As Firefox's manifest lists them; Chrome's service worker imports it
+// As Chrome's service worker imports it
 vm.runInContext(fs.readFileSync(config.shim, "utf8"), sandbox)
 vm.runInContext(fs.readFileSync(config.script, "utf8"), sandbox)
 const wait = () => new Promise((resolve) => setTimeout(resolve, 20))
@@ -174,7 +168,7 @@ async function message(request) {
 
 
 def run_background(steps, granted=True, enabled=True, items=None, host_fails=False,
-                   firefox=False, tabs_granted=False, storage=None, tab_state=None,
+                   tabs_granted=False, storage=None, tab_state=None,
                    connect_fails=False):
     config = {
         "tabsGranted": tabs_granted,
@@ -182,7 +176,6 @@ def run_background(steps, granted=True, enabled=True, items=None, host_fails=Fal
         "connectFails": connect_fails,
         "script": str(EXTENSION / "background.js"),
         "shim": str(EXTENSION / "browser-api.js"),
-        "firefox": firefox,
         "granted": granted,
         "storage": dict({"historyEnabled": enabled}, **(storage or {})),
         "historyItems": items or [],
@@ -344,47 +337,19 @@ class ChromeHistoryHostTests(unittest.TestCase):
             self.assertEqual(reply, {"ok": False, "count": 0, "error": "invalid-profile-id"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class FirefoxExtensionTests(unittest.TestCase):
-    """The Firefox version runs the same background.js with its own manifest"""
-
-    def test_bookmarks_sync_from_firefox_with_its_name_and_without_chrome_only_events(self):
-        result = run_background([{"event": "installed"}], enabled=False, firefox=True)
-        sent = result["sent"]
-        self.assertEqual([m["type"] for m in sent], ["replaceBookmarks"])
-        self.assertEqual(sent[0]["browser"], "firefox")
-        self.assertEqual(sent[0]["bookmarks"][1]["folderPath"], "Folder")
-
-    def test_bookmark_changes_are_synced(self):
-        result = run_background(
-            [{"event": "created"}, {"flush": True}, {"event": "removedBookmark"}],
-            enabled=False, firefox=True)
-        self.assertEqual([m["type"] for m in result["sent"]],
-                         ["replaceBookmarks", "replaceBookmarks"])
-
-    def test_history_from_firefox_is_sent_as_firefoxs(self):
-        result = run_background(
-            [{"message": {"type": "syncHistoryNow"}},
-             {"event": "visited", "args": [item(5)]},
-             {"flush": True},
-             {"event": "removed", "args": [{"allHistory": False,
-                                            "urls": ["https://example.com/1"]}]},
-             {"message": {"type": "clearHistory"}}],
-            items=[item(1), item(2)], firefox=True)
-        messages = history_messages(result)
-        self.assertEqual({m["browser"] for m in messages}, {"firefox"})
-        self.assertEqual([m["type"] for m in messages],
-                         ["replaceHistory", "upsertHistory", "removeHistory", "clearHistory"])
-
-    def test_without_the_history_permission_bookmarks_still_sync(self):
-        result = run_background(
-            [{"event": "startup"}, {"message": {"type": "syncHistoryNow"}}],
-            granted=False, firefox=True)
-        self.assertEqual([m["type"] for m in result["sent"]], ["replaceBookmarks"])
-
+class BrowserNameTests(unittest.TestCase):
     def test_chrome_messages_say_chrome(self):
         result = run_background([{"event": "installed"}], enabled=False)
         self.assertEqual(result["sent"][0]["browser"], "chrome")
+
+    def test_the_extension_has_no_firefox_version(self):
+        self.assertFalse((EXTENSION / "manifest.firefox.json").exists())
+        for name in ("background.js", "browser-api.js", "manifest.json"):
+            self.assertNotRegex((EXTENSION / name).read_text(), r"(?i)firefox|gecko", name)
+        self.assertIn('importScripts("browser-api.js")', (EXTENSION / "background.js").read_text())
+        self.assertIn('<script src="browser-api.js"></script>',
+                      (EXTENSION / "options.html").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

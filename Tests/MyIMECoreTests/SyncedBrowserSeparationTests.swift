@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import MyIMECore
 
-/// Chrome's and Firefox's profiles are kept apart, so one browser's sync
-/// or removal never touches the other's
+/// Only Chrome is synced: messages from another browser are refused, and
+/// files Firefox synced before its support was removed are never read
 @Suite
 struct SyncedBrowserSeparationTests {
     private func directory() -> URL {
@@ -28,23 +28,12 @@ struct SyncedBrowserSeparationTests {
         return bookmarks
     }
 
-    @Test
-    func profilesOfTheSameNameAndIDInTwoBrowsersAreKeptApart() throws {
-        let store = SyncedBookmarkStore(directory: directory())
-        defer { try? FileManager.default.removeItem(at: store.directory) }
-        try store.replace(with: bookmarks("chrome", "p1", "Default", ["a"]))
-        try store.replace(with: bookmarks("firefox", "p1", "Default", ["b"]))
+    private let legacyFirefoxFile = """
+    {"version":1,"profileID":"p1","profileName":"Default","syncedAt":"2026-11-01T00:00:00Z",
+     "bookmarks":[{"title":"firefox","url":"https://example.com/firefox","folderPath":""}]}
+    """
 
-        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: store.directory.path))
-            == ["p1.json", "firefox-p1.json"])
-        #expect(listed(store).map { "\($0.browser):\($0.title)" } == ["Chrome:a", "Firefox:b"])
-
-        // Firefox syncing again replaces only Firefox's
-        try store.replace(with: bookmarks("firefox", "p1", "Default", []))
-        #expect(listed(store).map(\.title) == ["a"])
-    }
-
-    /// Data Chrome synced before Firefox was supported, and messages without
+    /// Data Chrome synced before a browser was sent, and messages without
     /// a browser, are Chrome's
     @Test
     func earlierChromeDataIsStillRead() throws {
@@ -63,33 +52,42 @@ struct SyncedBrowserSeparationTests {
             atPath: store.directory.appendingPathComponent("p2.json").path))
     }
 
-    @Test
-    func anUnknownBrowserIsRefused() {
+    @Test(arguments: ["firefox", "safari"])
+    func anotherBrowsersBookmarksAreRefused(_ browser: String) throws {
         let store = SyncedBookmarkStore(directory: directory())
+        defer { try? FileManager.default.removeItem(at: store.directory) }
         #expect(throws: SyncedBookmarkStore.StoreError.invalidMessage) {
-            try store.replace(with: bookmarks("safari", "p1", "Default", ["a"]))
+            try store.replace(with: bookmarks(browser, "p1", "Default", ["a"]))
         }
+        #expect(!FileManager.default.fileExists(
+            atPath: store.directory.appendingPathComponent("firefox-p1.json").path))
     }
 
     @Test
-    func clearingFirefoxHistoryLeavesChromes() throws {
+    func firefoxHistoryIsRefusedAndChromesIsKept() throws {
         let store = SyncedBrowserHistoryStore(directory: directory())
         defer { try? FileManager.default.removeItem(at: store.directory) }
-        for browser in ["chrome", "firefox"] {
-            try store.apply(HistorySyncMessage(
-                type: HistorySyncMessage.replaceType, browser: browser, profileID: "p1",
+        try store.apply(HistorySyncMessage(
+            type: HistorySyncMessage.replaceType, browser: "chrome", profileID: "p1",
+            profileName: "Default", syncID: "s1", chunkIndex: 0, isFinal: true,
+            entries: [.init(url: "https://example.com/chrome", title: "chrome",
+                            lastVisitTime: 1000, visitCount: 1)]
+        ))
+        for message in [
+            HistorySyncMessage(
+                type: HistorySyncMessage.replaceType, browser: "firefox", profileID: "p1",
                 profileName: "Default", syncID: "s1", chunkIndex: 0, isFinal: true,
-                entries: [.init(url: "https://example.com/\(browser)", title: browser,
+                entries: [.init(url: "https://example.com/firefox", title: "firefox",
                                 lastVisitTime: 1000, visitCount: 1)]
-            ))
+            ),
+            HistorySyncMessage(
+                type: HistorySyncMessage.removeType, browser: "firefox", profileID: "p1",
+                urls: ["https://example.com/chrome"]
+            ),
+            HistorySyncMessage(type: HistorySyncMessage.clearType, browser: "firefox", profileID: "p1")
+        ] {
+            #expect(throws: (any Error).self) { try store.apply(message) }
         }
-        try store.apply(HistorySyncMessage(
-            type: HistorySyncMessage.removeType, browser: "firefox", profileID: "p1",
-            urls: ["https://example.com/chrome"]
-        ))
-        try store.apply(HistorySyncMessage(
-            type: HistorySyncMessage.clearType, browser: "firefox", profileID: "p1"
-        ))
         guard case let .synced(pages) = store.load() else {
             Issue.record("Chrome's history was removed")
             return
@@ -98,9 +96,52 @@ struct SyncedBrowserSeparationTests {
         #expect(pages.map(\.browser) == ["Chrome"])
     }
 
-    /// A page in both browsers is one row, as a bookmark when either has it
+    /// A file Firefox synced earlier is left out even when every browser
+    /// is loaded
     @Test
-    func aPageInBothBrowsersIsListedOnce() {
+    func earlierFirefoxFilesAreNotRead() throws {
+        let bookmarkStore = SyncedBookmarkStore(directory: directory())
+        let historyStore = SyncedBrowserHistoryStore(directory: directory())
+        defer {
+            try? FileManager.default.removeItem(at: bookmarkStore.directory)
+            try? FileManager.default.removeItem(at: historyStore.directory)
+        }
+        try bookmarkStore.replace(with: bookmarks("chrome", "p1", "Default", ["chrome"]))
+        try Data(legacyFirefoxFile.utf8).write(
+            to: bookmarkStore.directory.appendingPathComponent("firefox-p1.json"))
+
+        #expect(listed(bookmarkStore).map(\.title) == ["chrome"])
+        guard case let .synced(chrome) = bookmarkStore.load(browser: .chrome) else {
+            Issue.record("not synced")
+            return
+        }
+        #expect(chrome.map(\.title) == ["chrome"])
+
+        // Only a Firefox file is the same as nothing synced
+        try FileManager.default.createDirectory(at: historyStore.directory, withIntermediateDirectories: true)
+        let history = """
+        {"version":1,"profileID":"p1","profileName":"Default","syncedAt":"2026-11-01T00:00:00Z",
+         "entries":[{"url":"https://example.com/firefox","title":"firefox","lastVisitTime":1000,"visitCount":1}]}
+        """
+        try Data(history.utf8).write(
+            to: historyStore.directory.appendingPathComponent("firefox-p1.json"))
+        if case .synced = historyStore.load() {
+            Issue.record("Firefox's history was read")
+        }
+    }
+
+    @Test
+    func firefoxIsNoLongerABrowser() {
+        #expect(SyncedBrowser(messageValue: "firefox") == nil)
+        #expect(SyncedBrowser(messageValue: nil) == .chrome)
+        #expect(SyncedBrowser(fileStem: "firefox-p1") == nil)
+        #expect(SyncedBrowser(fileStem: "p1") == .chrome)
+        #expect(SyncedBrowser.allCases == [.chrome])
+    }
+
+    /// A page in two profiles is one row, as a bookmark when either has it
+    @Test
+    func aPageInTwoProfilesIsListedOnce() {
         var search = BookmarkSearchSession()
         search.begin()
         search.replaceContents(
@@ -108,12 +149,12 @@ struct SyncedBrowserSeparationTests {
                 BrowserBookmark(title: "Swift", url: "https://swift.org", folderPath: "",
                                 profile: "Default", browser: "Chrome"),
                 BrowserBookmark(title: "Swift.org", url: "https://swift.org", folderPath: "Bar",
-                                profile: "Default", browser: "Firefox")
+                                profile: "Work", browser: "Chrome")
             ],
             history: [
                 BrowserBookmark(title: "Swift", url: "https://swift.org", folderPath: "",
-                                profile: "Default", isBookmarked: false,
-                                lastVisitDate: Date(), visitCount: 2, browser: "Firefox")
+                                profile: "Work", isBookmarked: false,
+                                lastVisitDate: Date(), visitCount: 2, browser: "Chrome")
             ]
         )
         #expect(search.filteredBookmarks.count == 1)

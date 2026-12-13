@@ -94,27 +94,11 @@ git pull
 
 同期結果は`~/Library/Application Support/myim/bookmarks/`にプロファイルごとに保存される
 
-## Firefoxブックマークの同期
+## 以前のFirefox対応のクリーンアップ
 
-Chrome版と同じ拡張機能をFirefox用のmanifestで使う
-
-1. `./Scripts/install-macos-im.sh`でmyimをインストールする（Firefoxがあれば`setup-firefox-bookmarks.sh`がHostを登録する）
-   - 手動で登録する場合は`./Scripts/install-firefox-bookmark-host.sh`を実行する（`--system`で`/Library/Application Support/Mozilla/NativeMessagingHosts`へ登録）
-2. 開発中は`./Scripts/build-firefox-extension.sh`で`.build/firefox-extension/myim-bookmarks`を作り、Firefoxの`about:debugging#/runtime/this-firefox`の「一時的なアドオンを読み込む」でその中の`manifest.json`を選ぶ
-   - 一時的なアドオンはFirefoxを終了すると外れる
-3. 通常版で続けて使う場合は、AMOのAPIキーを`AMO_JWT_ISSUER`と`AMO_JWT_SECRET`に指定して`./Scripts/sign-firefox-extension.sh`を実行し、署名済みXPIを作ってからmyimをビルド・インストールする
-   - セットアップが署名済みXPIをFirefoxで開くので、確認で「追加」を選ぶ
-4. 拡張機能のオプションでプロファイル名を入力して「保存して同期」を押す。閲覧履歴は「閲覧履歴を同期」をオンにして許可する
-
-Firefoxの同期結果は`firefox-<プロファイルID>.json`としてChromeと分けて保存される
-
-Firefox Developer Editionでは署名なしで常に使える
-
-1. `./Scripts/install-macos-im.sh`でmyimをインストールする
-   - Developer Editionの設定ドメインへ、未署名のXPIを強制インストールするポリシーと`xpinstall.signatures.required`＝falseが書かれる（`FIREFOX_BOOKMARKS_DEV_EDITION=configured`）
-2. Developer Editionを起動し直す。拡張機能が追加され、最初の同期が行われる
-3. 拡張機能を変更したら、再びインストールしてDeveloper Editionを起動し直す
-4. 閲覧履歴は、about:addonsのmyim Bookmarksの設定で「閲覧履歴を同期」をオンにして許可する
+Firefox対応は廃止した
+`./Scripts/install-macos-im.sh`を実行すると、以前のバージョンがFirefox用に作ったHost登録、拡張機能のフォルダ、同期済みの`firefox-*.json`、Firefox Developer Editionのmyim用ポリシーが削除される（`FIREFOX_CLEANUP_*`の行に結果が表示される）
+Firefoxに入れた拡張機能は、Firefoxのアドオン画面から削除する
 
 ## 旧名称アプリのクリーンアップ
 

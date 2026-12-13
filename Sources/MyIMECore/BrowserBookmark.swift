@@ -10,7 +10,7 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
     /// When the page was last visited, from the browsing history
     public let lastVisitDate: Date?
     public let visitCount: Int
-    /// The browser it was synced from, as Chrome or Firefox
+    /// The browser it was synced from, as Chrome
     public let browser: String
 
     public init(

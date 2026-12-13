@@ -17,7 +17,7 @@ final class NextInputExclusionURLController: NSObject,
         addresses = current.addresses
         let alert = NSAlert()
         alert.messageText = "次入力候補を無効にするURL"
-        alert.informativeText = "ChromeとFirefoxでこのURLで始まるページでは、次入力候補を表示・学習しません。クエリと#以降は使いません。判定にはmyim Bookmarks拡張機能のオプションで「現在のページを判定に使う」をオンにします"
+        alert.informativeText = "ChromeでこのURLで始まるページでは、次入力候補を表示・学習しません。クエリと#以降は使いません。判定にはmyim Bookmarks拡張機能のオプションで「現在のページを判定に使う」をオンにします"
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "キャンセル")
         alert.accessoryView = makeAccessoryView()

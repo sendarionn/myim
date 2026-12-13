@@ -156,7 +156,7 @@ struct NextInputPageExclusionTests {
     // MARK: The page in front
 
     private let chrome: Int32 = 100
-    private let firefox: Int32 = 200
+    private let otherBrowser: Int32 = 200
     private let sheet = WebPageAddress(string: "https://docs.google.com/spreadsheets/d/a/edit")!
     private let doc = WebPageAddress(string: "https://docs.google.com/document/d/a/edit")!
 
@@ -242,11 +242,11 @@ struct NextInputPageExclusionTests {
     func browsersAreKeptApart() {
         var tracker = ActivePageTracker()
         tracker.connect(1, browserProcess: chrome, now: 0)
-        tracker.connect(2, browserProcess: firefox, now: 0)
+        tracker.connect(2, browserProcess: otherBrowser, now: 0)
         tracker.receive(.init(isFocused: true, page: sheet), from: 1, now: 1)
         tracker.receive(.init(isFocused: true, page: doc), from: 2, now: 2)
         #expect(tracker.state(frontmostProcess: chrome, now: 2) == .page(sheet, connection: 1))
-        #expect(tracker.state(frontmostProcess: firefox, now: 2) == .page(doc, connection: 2))
+        #expect(tracker.state(frontmostProcess: otherBrowser, now: 2) == .page(doc, connection: 2))
     }
 
     // MARK: Whether the next input is offered

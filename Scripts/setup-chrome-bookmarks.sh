@@ -74,7 +74,8 @@ else
     echo "CHROME_BOOKMARKS_HOST_VERIFIED=0"
 fi
 
-# Chrome's profiles; Firefox's are named firefox-<profile ID>
+# Chrome's profiles; files of Firefox, no longer synced, are named
+# firefox-<profile ID> until myim's installation removes them
 synced=0
 for file in "$synced_directory"/*.json(N); do
     [[ "${file:t}" == firefox-* ]] || { synced=1; break; }

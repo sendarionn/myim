@@ -1,15 +1,10 @@
-// What differs between Chrome and Firefox, for background.js and
-// options.js alike: Firefox's promise-based `browser` namespace is used
-// where it exists, and Chrome's `chrome` otherwise. Which browser this is
-// goes with every message, so myim keeps each browser's profiles apart.
+// Shared by background.js and options.js. Which browser this is goes with
+// every message, as myim has kept profiles apart by browser
+const extensionAPI = globalThis.chrome
+const BROWSER_KIND = "chrome"
+const DEFAULT_PROFILE_NAME = "Chrome"
 
-const extensionAPI = globalThis.browser ?? globalThis.chrome
-const BROWSER_KIND = typeof globalThis.browser?.runtime?.getBrowserInfo === "function"
-  ? "firefox"
-  : "chrome"
-const DEFAULT_PROFILE_NAME = BROWSER_KIND === "firefox" ? "Firefox" : "Chrome"
-
-// Firefox has no event for some of Chrome's, as bookmarks reordered
+// Events that a browser version may lack are registered only when present
 function addListenerIfPresent(event, listener) {
   if (event && typeof event.addListener === "function") {
     event.addListener(listener)

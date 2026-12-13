@@ -1489,7 +1489,7 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
 - 判定はスキーム、ホスト（大文字小文字を区別しない）、ポート（既定のポートは省略と同じ）が一致し、パスが登録したパスで始まる場合とする。パスは`/`の位置で区切って比べ、大文字小文字を区別する
   - `https://docs.google.com/spreadsheets/`は`/spreadsheets`とその下のすべてのページ、`https://docs.google.com/spreadsheets/d/abc123/`はそのスプレッドシートだけを対象にする
   - `/app`は`/app`と`/app/…`を対象にし、`/application`は対象にしない。別のホスト、サブドメイン、ポート、スキームは対象にしない
-- 対象はChromeとFirefoxで、前面のブラウザの、フォーカスのあるウィンドウのアクティブタブとする。myim Bookmarks拡張機能のオプションで「現在のページを判定に使う」をオンにしたプロファイルだけが判定できる。Safariなどは対象外
+- 対象はChromeで、前面のChromeの、フォーカスのあるウィンドウのアクティブタブとする。myim Bookmarks拡張機能のオプションで「現在のページを判定に使う」をオンにしたプロファイルだけが判定できる。Firefox、Safariなどは対象外
 - 除外ページでは、確定後の次入力候補、貼り付け後の閉じ括弧、JavaScript拡張の次入力候補、変換候補に使う直前の文脈を使わず、確定系列を学習しない。通常変換、ライブ変換、SKK、曖昧候補、通常の候補選択の学習は変わらない
   - 次入力候補がないため、未確定文字列がない状態のTab・Returnなどはそのまま入力先へ渡る
 - 除外ページへ切り替わったとき（タブ、ウィンドウ、プロファイル、アプリの切り替え、ページ遷移、設定変更）は、表示中の次入力候補と選択中の候補（未確定の文字列）を取り消し、JavaScript拡張の問い合わせと自動終了のタイマーを止め、確定系列と括弧の状態を捨てる。通常の未確定文字列は消さない
@@ -1648,7 +1648,7 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - 検索と並べ替えは同期済みの一覧に対してローカルで行い、比較用に正規化した文字列は検索用インデックスの構築時に1回だけ作る
   - 照合は正規化した文字列の正準合成形のバイト列で一致し得ない行を先に除き、一致の判定は従来どおり正規化した文字列の比較で行うため、検索結果と順位は変わらない
   - 訪問の新しさと回数の値は検索開始時の基準日時に対して1回だけ計算し、同じ検索中は再利用する
-- 検索対象は当面Chromeの同期データだけとする。Firefoxの同期、セットアップ、保存データは維持し、検索用の読み込みでだけファイル名（`firefox-`で始まるもの）からデコード前に除外する。ブラウザ名を持たない従来形式のChromeデータも検索する
+- 検索対象はChromeの同期データだけとする。ブラウザ名を持たない従来形式のChromeデータも検索する
 - `javascript:`のURLのブックマークレットは一覧に含めない
 - 検索用インデックス（`BrowserSearchIndexStore`）
   - Chromeの同期済みのブックマークと閲覧履歴を統合・正規化したインデックスをプロセス内で共有し、検索を閉じても破棄しない。検索の終了で破棄するのは検索文字列、一覧、選択などの検索状態だけとする
@@ -1703,19 +1703,14 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - 同じURLは1件にまとめ、新しい訪問の最終訪問日時、訪問回数、タイトルを使う。新しい順に10,000件まで保持する
   - URLは`http`・`https`でホストがある4,096文字以内、タイトルは1,000文字までとする。プロファイルIDはブックマークと同じ条件で検証する
   - 複数プロファイルの同じURLは、検索一覧で最終訪問の新しい方だけを表示する
-- Firefox
-  - 同期したFirefoxのブックマークと閲覧履歴は保存を続けるが、⌥Bの検索は当面Chromeの同期データだけを対象とする
-  - 拡張機能はChrome版と同じ`ChromeExtension/myim-bookmarks`のファイルを使い、manifestだけを分ける（Chromeは`manifest.json`の`background.service_worker`、Firefoxは`manifest.firefox.json`の`background.scripts`と`browser_specific_settings.gecko.id`＝`myim-bookmarks@sendarionn.github.io`）。履歴は両方とも`optional_permissions`
-  - ブラウザの違いは`browser-api.js`にまとめる。Firefoxでは`browser`、Chromeでは`chrome`の名前空間を使い、Firefoxにないイベント（`bookmarks.onChildrenReordered`、`onImportEnded`）は登録しない。送るメッセージには`browser`（`chrome`または`firefox`）を付ける
-  - `Scripts/build-firefox-extension.sh`がFirefox版のフォルダ（about:debuggingの一時読み込み用）と未署名のXPIを作る。`Scripts/sign-firefox-extension.sh`は利用者のAMOのAPIキーで非公開（unlisted）として署名し、署名済みXPIを`.build/firefox-extension/signed`へ置く。署名にはAMOへ拡張機能のファイルを送る
-  - Native Messagingは同じ`myim-bookmark-host`を使い、`Scripts/install-firefox-bookmark-host.sh`が`~/Library/Application Support/Mozilla/NativeMessagingHosts`（`--system`で`/Library/Application Support/Mozilla/NativeMessagingHosts`）へ`allowed_extensions`の登録を作る。Chromeの登録（`allowed_origins`）とは別のファイルで、変更しない
-  - セットアップ（`setup-firefox-bookmarks.sh`）はFirefox（通常版、Developer Edition、Nightly）がある場合だけ、拡張機能を`~/Library/Application Support/myim/firefox-extension`へ置き、Hostを登録して確かめる。Firefoxから同期済みでない初回だけ、署名済みXPIが同梱されていればFirefoxで開いて追加を促し、なければabout:debuggingとmanifest.jsonの場所を開く。Chromeの有無に関係なく実行し、結果は`FIREFOX_BOOKMARKS*`の行で表示し、Firefoxがなくても本体のインストールは変わらない
-  - 設定の「Firefoxブックマーク同期をセットアップ」は同じセットアップを実行し、常に開く
-  - Firefox Developer Editionがある場合は、未署名のXPIをエンタープライズポリシーで常に入れておく
-    - ポリシーはDeveloper Editionの設定ドメイン（`org.mozilla.firefoxdeveloperedition`、`~/Library/Preferences`）にだけ書き、`EnterprisePoliciesEnabled`、`ExtensionSettings`の`force_installed`、`Preferences`の`xpinstall.signatures.required`＝false（固定）を設定する。他のポリシーの項目は残し、通常版Firefoxとプロファイルは変更しない（Firefoxのプロファイルはプライバシー保護で読み書きできない）
-    - XPIは拡張機能のファイルの内容から名前を決め（`myim-bookmarks-<バージョン>-<内容のハッシュ>.xpi`）、内容が変わると新しい名前で作り直して古いものを消す。ポリシーのURLが変わるため、Developer Editionは次の起動時に入れ直す。拡張機能IDと拡張機能の保存データは変わらない
-    - myimのインストールのたびに実行されるため、拡張機能の更新はDeveloper Editionを起動し直すだけで反映される。about:debuggingや署名は使わない
-    - 閲覧履歴の権限は、拡張機能のオプションページで利用者が許可する
+- Firefox対応は廃止した。拡張機能はChromeの`manifest.json`だけで、`browser-api.js`は`chrome`の名前空間を使い、送るメッセージの`browser`は常に`chrome`とする
+  - Hostは`browser`が`firefox`などChrome以外のメッセージを`invalid-message`で拒否する
+  - 以前のFirefox対応で作ったものは、`Scripts/remove-firefox-integration.sh`（同梱）がmyimのインストールのたびに削除する。結果は`FIREFOX_CLEANUP_*`の行で表示し、失敗してもインストールは止めない
+    - `~/Library/Application Support/Mozilla/NativeMessagingHosts`のHost登録（myimの拡張機能IDと`myim-bookmark-host`を含むものだけ）
+    - `~/Library/Application Support/myim/firefox-extension`
+    - 同期済みの`bookmarks/firefox-*.json`と`history/firefox-*.json`（分割中のファイルを含む）
+    - Firefox Developer Editionの設定ドメイン（`org.mozilla.firefoxdeveloperedition`）の、`ExtensionSettings`のmyimの拡張機能IDの項目と、`Preferences`の`xpinstall.signatures.required`（値がfalseで固定の場合だけ）。空になった項目は消す。他の拡張機能やポリシーの項目と`EnterprisePoliciesEnabled`は残す
+  - パッケージのインストール（postinstall）は`--system`で`/Library/Application Support/Mozilla/NativeMessagingHosts`の登録だけを削除する
 - 表示中のページの通知（次入力候補のURLによる無効化）
   - 拡張機能の`tabs`権限は`optional_permissions`とし、オプションページの「現在のページを判定に使う」をオンにした時だけ要求する。閲覧履歴の権限とは別に許可・解除する。オフにすると権限を外して接続を閉じる
   - オンで権限がある間だけ、`runtime.connectNative`で`myim-bookmark-host`と接続を1本保ち、`tabs.onActivated`、`tabs.onUpdated`（アクティブなタブのURL変更と読み込み完了だけ）、`windows.onFocusChanged`、`windows.onRemoved`、権限の変更、起動時と接続し直した時に、このプロファイルのフォーカスのあるウィンドウとそのアクティブタブを調べ、`{type: "activePage", focused, url}`を送る。`url`は`http`・`https`のページの`origin + pathname`だけで、それ以外はnull。前回と同じ内容は送らず、後から始めた問い合わせがある場合は古い結果を送らない
@@ -1723,11 +1718,10 @@ JavaScript拡張候補が後から到着した場合も空き枠だけへ追加�
   - Hostは`activePage`を検証して、比較に使う部分だけを`~/Library/Application Support/myim/run/active-page.sock`（フォルダ0700、ソケット0600）へ渡し、ブラウザへは返信しない。myimが起動していない場合や、myimの終了・再起動でソケットが閉じた場合は、2秒ごとに接続し直して最後の状態を渡す。ファイルやログには書かない
   - myimは接続してきたプロセスの実行ファイルが同梱の`myim-bookmark-host`であることを確かめ、その親のアプリをブラウザとする。知らせはメモリだけに置き、接続ごと（プロファイルごと）に分け、前面アプリのプロセスと一致するブラウザで、フォーカスがあると最後に知らせたものを使う。接続が切れたら捨て、前面アプリが変わったら古い知らせを捨てる。型、長さ（4,096バイト）、値が合わない知らせは接続ごと拒否する
   - Native Messagingの許可リストとソケットの権限は同じユーザーの他のプロセスからの偽装を完全には防げない。偽装されても影響は次入力候補の表示と学習の有無に限られる
-- ブラウザごとの保存
-  - ブックマークも閲覧履歴も、ブラウザとプロファイルIDでファイルを分ける（`SyncedBrowser`）。Chromeは従来どおり`<プロファイルID>.json`、Firefoxは`firefox-<プロファイルID>.json`とし、`browser`のない従来のメッセージとファイルはChromeとして読む
-  - Firefoxからの置き換え、削除、履歴の削除はFirefoxのファイルだけを対象にし、同じ名前やIDのChromeのプロファイルを上書き・削除しない。不明なブラウザは`invalid-message`で拒否する
-  - 検索ではChromeとFirefoxのブックマークと閲覧履歴を同じ一覧にし、同じURLは1行（どれかでブックマーク済みならブックマーク）にまとめる。行に元のブラウザは表示せず、`BrowserBookmark.browser`に保持する
-  - Chromeのセットアップの同期済み判定は`firefox-`で始まるファイルを数えない
+- 保存ファイル
+  - ブックマークも閲覧履歴もChromeのプロファイルIDでファイルを分ける（`<プロファイルID>.json`）。`browser`のない従来のメッセージとファイルはChromeとして読む
+  - `firefox-`で始まるファイルは、削除前に残っていてもデコード前に除外し、検索にも同期済みの判定にも使わない
+  - 複数プロファイルの同じURLは1行（どれかでブックマーク済みならブックマーク）にまとめる
 - 一覧が空の場合は次を区別して表示する
   - 保存結果がない: Chrome拡張機能からまだ同期されていません
   - 同期済みで0件: 同期済みのブックマークが0件です

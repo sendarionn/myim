@@ -27,7 +27,8 @@ public struct HistorySyncMessage: Codable, Equatable, Sendable {
     public static let types: Set<String> = [replaceType, upsertType, removeType, clearType]
 
     public let type: String
-    /// `chrome` or `firefox`; Chrome's extension sent none before
+    /// `chrome`; Chrome's extension sent none before, and another browser
+    /// is not taken
     public let browser: String?
     public let profileID: String
     public let profileName: String?
@@ -83,7 +84,7 @@ public struct SyncedBrowserHistoryStore: Sendable {
 
     struct ProfileFile: Codable {
         let version: Int
-        /// Missing in files Chrome synced before Firefox was supported
+        /// Missing in files Chrome synced before the browser was named
         let browser: SyncedBrowser?
         let profileID: String
         let profileName: String
@@ -115,8 +116,6 @@ public struct SyncedBrowserHistoryStore: Sendable {
         guard let browser = SyncedBrowser(messageValue: message.browser) else {
             throw StoreError.invalidMessage
         }
-        // Files are named by browser and profile, so Firefox's messages
-        // never reach Chrome's data
         let stem = browser.fileStem(profileID: message.profileID)
         guard SyncedBookmarkStore.isValidProfileID(message.profileID),
               SyncedBookmarkStore.isValidProfileID(stem) else {
@@ -173,8 +172,10 @@ public struct SyncedBrowserHistoryStore: Sendable {
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ))?.filter {
-                $0.pathExtension == "json"
-                    && SyncedBookmarkStore.isValidProfileID($0.deletingPathExtension().lastPathComponent)
+                let stem = $0.deletingPathExtension().lastPathComponent
+                return $0.pathExtension == "json"
+                    && SyncedBookmarkStore.isValidProfileID(stem)
+                    && SyncedBrowser(fileStem: stem) != nil
             }
         }
         guard let files else { return .notSynced }

@@ -1535,7 +1535,6 @@ final class InputController: IMKInputController {
             toggleWebSearch: #selector(toggleWebSearch(_:)),
             configureShortcuts: #selector(configureShortcuts(_:)),
             setUpChromeBookmarks: #selector(setUpChromeBookmarks(_:)),
-            setUpFirefoxBookmarks: #selector(setUpFirefoxBookmarks(_:)),
             importSKKDictionary: #selector(importSKKDictionary(_:)),
             toggleImportedDictionary: #selector(toggleImportedDictionary(_:)),
             updateBasicDictionary: #selector(updateBasicDictionaryIfNeeded(_:)),
@@ -2439,13 +2438,7 @@ final class InputController: IMKInputController {
         runBookmarkSetup(script: "setup-chrome-bookmarks", browser: "Chrome")
     }
 
-    @objc
-    private func setUpFirefoxBookmarks(_ sender: Any?) {
-        runBookmarkSetup(script: "setup-firefox-bookmarks", browser: "Firefox")
-    }
-
-    /// Runs a browser's bundled setup, opening its pages whatever was done
-    /// before
+    /// Runs the bundled setup, opening its pages whatever was done before
     private func runBookmarkSetup(script name: String, browser: String) {
         guard let script = Bundle.main.url(forResource: name, withExtension: "sh") else {
             NSSound.beep()

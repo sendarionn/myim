@@ -1,9 +1,8 @@
 // Sends this browser profile's bookmarks, and its browsing history once
 // the user turns that on in the options, to myim through native messaging.
-// Both go only to the myim host on this Mac. Chrome and Firefox run the
-// same code; browser-api.js holds what differs.
+// Both go only to the myim host on this Mac.
 
-// Chrome's service worker loads it here; Firefox lists it before this file
+// The service worker loads what it shares with the options page
 if (typeof extensionAPI === "undefined" && typeof importScripts === "function") {
   importScripts("browser-api.js")
 }
@@ -426,9 +425,8 @@ extensionAPI.bookmarks.onCreated.addListener(scheduleSync)
 extensionAPI.bookmarks.onChanged.addListener(scheduleSync)
 extensionAPI.bookmarks.onMoved.addListener(scheduleSync)
 extensionAPI.bookmarks.onRemoved.addListener(scheduleSync)
-// Chrome only; Firefox has no such events
-addListenerIfPresent(extensionAPI.bookmarks.onChildrenReordered, scheduleSync)
-addListenerIfPresent(extensionAPI.bookmarks.onImportEnded, scheduleSync)
+extensionAPI.bookmarks.onChildrenReordered.addListener(scheduleSync)
+extensionAPI.bookmarks.onImportEnded.addListener(scheduleSync)
 extensionAPI.action.onClicked.addListener(() => extensionAPI.runtime.openOptionsPage())
 extensionAPI.tabs.onActivated.addListener(reportActivePage)
 extensionAPI.tabs.onUpdated.addListener(handleTabUpdated)
