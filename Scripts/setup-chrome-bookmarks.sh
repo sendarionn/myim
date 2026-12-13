@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Sets up Chrome bookmark sync for the user: puts the myim Bookmarks
+# Sets up Chrome bookmark sync for the user: puts the myim extension
 # extension in a fixed folder, registers the native messaging host, and,
 # the first time and while no bookmarks have been synced, opens Chrome's
 # extensions page and the folder in Finder. It never reads or changes

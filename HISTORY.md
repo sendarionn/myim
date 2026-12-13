@@ -3908,6 +3908,10 @@
 - Hostは`browser`が`firefox`のメッセージを拒否し、残っている`firefox-*.json`は検索や同期済みの判定に読まないようにした
 - インストール時に`remove-firefox-integration.sh`で、以前作ったFirefoxのHost登録、拡張機能のフォルダ、同期済みの`firefox-*.json`、Firefox Developer Editionのmyim用ポリシーを削除するようにした。他のポリシーと`EnterprisePoliciesEnabled`は残す
 
+### 拡張機能の名前の変更
+
+- Chrome拡張機能の表示名を「myim Bookmarks」から「myim extension」に変更し、バージョンを1.3.2にした。拡張機能IDとフォルダ名（`myim-bookmarks`）、Native Messagingのホスト名は変えず、読み込み済みの拡張機能と保存データはそのまま使える
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する

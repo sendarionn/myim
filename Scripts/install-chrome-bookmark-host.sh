@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Registers myim's bookmark host for Chrome's native messaging so the
-# myim Bookmarks extension can hand this profile's bookmarks to myim.
+# myim extension extension can hand this profile's bookmarks to myim.
 #   ./Scripts/install-chrome-bookmark-host.sh           user location
 #   ./Scripts/install-chrome-bookmark-host.sh --system  /Library location
 #   --host <path>  the host of a myim installed elsewhere, as the PKG's
