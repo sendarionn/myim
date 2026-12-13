@@ -23,7 +23,9 @@ public struct InputFeatureSettings {
             "PasswordInputSourceRecoveryEnabled"
         static let disabledImportedDictionaries = "DisabledImportedDictionaries"
         static let selectionBracketClipboard = "SelectionBracketClipboardEnabled"
-        static let nextInputExclusionURLs = "NextInputExclusionURLs"
+        /// Pages without the next input, which the browser extension took
+        /// over
+        static let retiredNextInputExclusionURLs = "NextInputExclusionURLs"
     }
 
     private let defaults: UserDefaults
@@ -35,6 +37,7 @@ public struct InputFeatureSettings {
     /// Settings of features that were removed
     public func removeRetiredSettings() {
         defaults.removeObject(forKey: Key.retiredEmojiCandidates)
+        defaults.removeObject(forKey: Key.retiredNextInputExclusionURLs)
     }
 
     public var isNextInputPredictionEnabled: Bool {
@@ -160,23 +163,6 @@ public struct InputFeatureSettings {
             return defaultNames()
         }
         return defaults.stringArray(forKey: Key.systemDictionaryNames) ?? []
-    }
-
-    /// The pages where no next input is offered; empty until some are added
-    public var nextInputExclusions: NextInputExclusionList {
-        get {
-            NextInputExclusionList(
-                strings: defaults.stringArray(forKey: Key.nextInputExclusionURLs) ?? []
-            )
-        }
-        nonmutating set {
-            if newValue.addresses.isEmpty {
-                defaults.removeObject(forKey: Key.nextInputExclusionURLs)
-            } else {
-                defaults.set(newValue.strings, forKey: Key.nextInputExclusionURLs)
-            }
-            defaults.synchronize()
-        }
     }
 
     public func setSystemDictionaryNames(_ names: [String]) {

@@ -4,7 +4,7 @@
 
 // The service worker loads what it shares with the options page
 if (typeof extensionAPI === "undefined" && typeof importScripts === "function") {
-  importScripts("browser-api.js")
+  importScripts("browser-api.js", "page-exclusion.js")
 }
 
 const HOST_NAME = "io.github.sendarionn.myim.bookmarks"
@@ -298,11 +298,12 @@ function addHistoryListeners() {
   extensionAPI.history.onVisitRemoved.addListener(handleVisitRemoved)
 }
 
-// The page in front, for myim's list of pages without the next input.
-// Only while the user allows it in the options: the address of the active
-// tab of this profile's focused window, without its query and fragment,
-// goes to the myim host through one open connection, which myim keeps in
-// memory only. The connection closing tells myim to forget it
+// The page in front, for the pages without myim's next input. Only while
+// the options list some and the tab permission is granted: the active tab
+// of this profile's focused window is compared with the list here, and
+// through one open connection the myim host hears only whether it is
+// listed, with a number that changes when the page does. The connection
+// closing tells myim to forget it
 
 const ACTIVE_PAGE_PERMISSION = { permissions: ["tabs"] }
 const ACTIVE_PAGE_RETRY_MS = 5000
@@ -311,22 +312,16 @@ let activePageRetryTimer = null
 let lastActivePage = null
 // Only the newest of the reports being put together is sent
 let activePageRequest = 0
+// Told apart by their addresses, which stay here
+let activePageNumber = 0
+let activePageAddress
 
-async function isActivePageAllowed() {
-  const { activePageEnabled } = await extensionAPI.storage.local.get("activePageEnabled")
-  if (activePageEnabled !== true) return false
-  return extensionAPI.permissions.contains(ACTIVE_PAGE_PERMISSION)
-}
-
-// Scheme, host, port and path of an HTTP or HTTPS page, or null
-function comparedAddress(url) {
-  try {
-    const address = new URL(url)
-    if (address.protocol !== "http:" && address.protocol !== "https:") return null
-    return address.origin + address.pathname
-  } catch (_error) {
-    return null
-  }
+// The list to compare with, or null when nothing is to be told
+async function activePageExclusions() {
+  const stored = await extensionAPI.storage.local.get(EXCLUSION_STORAGE_KEY)
+  const list = exclusionList(stored[EXCLUSION_STORAGE_KEY])
+  if (list.length === 0) return null
+  return (await extensionAPI.permissions.contains(ACTIVE_PAGE_PERMISSION)) ? list : null
 }
 
 function closeActivePagePort() {
@@ -360,40 +355,50 @@ function activePagePortOrNull() {
   }
 }
 
-async function currentActivePage() {
+async function currentActivePage(list) {
   let window = null
   try {
     window = await extensionAPI.windows.getLastFocused({ windowTypes: ["normal", "popup", "app"] })
   } catch (_error) {
     window = null
   }
-  if (!window || !window.focused) return { focused: false, url: null }
+  if (!window || !window.focused) return { focused: false }
   const tabs = await extensionAPI.tabs.query({ active: true, windowId: window.id })
-  const tab = tabs && tabs[0]
-  return { focused: true, url: tab ? comparedAddress(tab.url) : null }
+  const url = tabs && tabs[0] ? tabs[0].url : null
+  return { focused: true, address: exclusionAddress(url), excluded: isExcludedPage(list, url) }
 }
 
 async function reportActivePage() {
   const request = ++activePageRequest
-  if (!(await isActivePageAllowed())) {
-    closeActivePagePort()
+  const list = await activePageExclusions()
+  if (!list) {
+    if (request === activePageRequest) closeActivePagePort()
     return
   }
   let page
   try {
-    page = await currentActivePage()
+    page = await currentActivePage(list)
   } catch (_error) {
-    page = { focused: false, url: null }
+    page = { focused: false }
   }
   // A later event has the newer state
   if (request !== activePageRequest) return
   const port = activePagePortOrNull()
   if (!port) return
-  if (lastActivePage && lastActivePage.focused === page.focused
-      && lastActivePage.url === page.url) return
+  let report = { type: "activePage", focused: false }
+  if (page.focused) {
+    if (page.address !== activePageAddress) {
+      activePageAddress = page.address
+      activePageNumber += 1
+    }
+    report = { type: "activePage", focused: true, page: activePageNumber, excluded: page.excluded }
+  }
+  if (lastActivePage && lastActivePage.focused === report.focused
+      && lastActivePage.page === report.page
+      && lastActivePage.excluded === report.excluded) return
   try {
-    port.postMessage({ type: "activePage", focused: page.focused, url: page.url })
-    lastActivePage = page
+    port.postMessage(report)
+    lastActivePage = report
   } catch (_error) {
     closeActivePagePort()
   }
@@ -410,6 +415,14 @@ function handlePermissionsChanged(permissions) {
   if ((permissions.permissions || []).includes("tabs")) reportActivePage()
 }
 
+// The option that once turned the reports on: the list does that now
+async function retireActivePageOption() {
+  await extensionAPI.storage.local.remove("activePageEnabled")
+  if (!(await activePageExclusions())) {
+    await extensionAPI.permissions.remove(ACTIVE_PAGE_PERMISSION).catch(() => false)
+  }
+}
+
 function startUp() {
   scheduleSync()
   reportActivePage()
@@ -419,7 +432,10 @@ function startUp() {
 
 addHistoryListeners()
 addListenerIfPresent(extensionAPI.permissions.onAdded, addHistoryListeners)
-extensionAPI.runtime.onInstalled.addListener(startUp)
+extensionAPI.runtime.onInstalled.addListener(() => {
+  retireActivePageOption().catch(() => {})
+  startUp()
+})
 extensionAPI.runtime.onStartup.addListener(startUp)
 extensionAPI.bookmarks.onCreated.addListener(scheduleSync)
 extensionAPI.bookmarks.onChanged.addListener(scheduleSync)
@@ -434,6 +450,9 @@ extensionAPI.windows.onFocusChanged.addListener(reportActivePage)
 extensionAPI.windows.onRemoved.addListener(reportActivePage)
 addListenerIfPresent(extensionAPI.permissions.onAdded, handlePermissionsChanged)
 addListenerIfPresent(extensionAPI.permissions.onRemoved, handlePermissionsChanged)
+extensionAPI.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && EXCLUSION_STORAGE_KEY in changes) reportActivePage()
+})
 // The service worker or background page started again tells at once
 reportActivePage()
 

@@ -5,7 +5,7 @@ const historyDaysField = document.getElementById("historyDays")
 const syncHistoryButton = document.getElementById("syncHistory")
 const historyStatusView = document.getElementById("historyStatus")
 const HISTORY_PERMISSION = { permissions: ["history"] }
-const activePageToggle = document.getElementById("activePageEnabled")
+const exclusionField = document.getElementById("exclusionURLs")
 const activePageStatusView = document.getElementById("activePageStatus")
 const ACTIVE_PAGE_PERMISSION = { permissions: ["tabs"] }
 
@@ -61,9 +61,8 @@ async function render() {
     historyStatusView.className = "status error"
   }
 
-  const { activePageEnabled } = await extensionAPI.storage.local.get("activePageEnabled")
-  activePageToggle.checked = activePageEnabled === true
-    && await extensionAPI.permissions.contains(ACTIVE_PAGE_PERMISSION)
+  const stored = await extensionAPI.storage.local.get(EXCLUSION_STORAGE_KEY)
+  exclusionField.value = exclusionList(stored[EXCLUSION_STORAGE_KEY]).join("\n")
 }
 
 async function syncHistory() {
@@ -126,12 +125,34 @@ historyDaysField.addEventListener("change", async () => {
   await extensionAPI.storage.local.set({ historyDays: days })
 })
 
-// Independent of the history: each has its own permission
-activePageToggle.addEventListener("change", async () => {
-  activePageStatusView.textContent = ""
-  activePageStatusView.className = "status"
-  if (activePageToggle.checked) {
-    // Asked within the click, as the browser requires
+// Lines that are not HTTP or HTTPS addresses are shown, and nothing is
+// saved until they are fixed
+function readExclusions(text) {
+  const list = []
+  const invalid = []
+  text.split("\n").forEach((line, index) => {
+    if (!line.trim()) return
+    const address = exclusionAddress(line)
+    if (!address) invalid.push(index + 1)
+    else if (!list.includes(address)) list.push(address)
+  })
+  return { list, invalid }
+}
+
+function showActivePageStatus(text, isError) {
+  activePageStatusView.textContent = text
+  activePageStatusView.className = isError ? "status error" : "status"
+}
+
+// The tab permission is asked for only while some address is listed, and
+// within the click, as the browser requires. Independent of the history
+document.getElementById("saveExclusions").addEventListener("click", async () => {
+  const { list, invalid } = readExclusions(exclusionField.value)
+  if (invalid.length > 0) {
+    showActivePageStatus(`HTTPまたはHTTPSのURLではない行があります: ${invalid.join("、")}行目`, true)
+    return
+  }
+  if (list.length > 0) {
     let granted = false
     try {
       granted = await extensionAPI.permissions.request(ACTIVE_PAGE_PERMISSION)
@@ -139,19 +160,17 @@ activePageToggle.addEventListener("change", async () => {
       granted = false
     }
     if (!granted) {
-      activePageToggle.checked = false
-      activePageStatusView.textContent =
-        "タブへのアクセスが許可されませんでした。次入力候補はmyimの設定どおり表示されます"
-      activePageStatusView.className = "status error"
+      showActivePageStatus("タブへのアクセスが許可されなかったため、保存していません", true)
       return
     }
-    await extensionAPI.storage.local.set({ activePageEnabled: true })
-  } else {
-    await extensionAPI.storage.local.set({ activePageEnabled: false })
+  }
+  await extensionAPI.storage.local.set({ [EXCLUSION_STORAGE_KEY]: list })
+  if (list.length === 0) {
     await extensionAPI.permissions.remove(ACTIVE_PAGE_PERMISSION).catch(() => false)
   }
   await extensionAPI.runtime.sendMessage({ type: "activePageChanged" })
-  render()
+  await render()
+  showActivePageStatus(`保存しました: ${list.length}件`, false)
 })
 
 syncHistoryButton.addEventListener("click", syncHistory)

@@ -4,117 +4,6 @@ import Testing
 
 @Suite
 struct NextInputPageExclusionTests {
-    private func address(_ text: String) -> WebPageAddress {
-        WebPageAddress(string: text)!
-    }
-
-    private func list(_ texts: String...) -> NextInputExclusionList {
-        NextInputExclusionList(strings: texts)
-    }
-
-    // MARK: Registered addresses
-
-    @Test
-    func theQueryAndFragmentAreLeftOut() {
-        #expect(address("https://docs.google.com/spreadsheets/d/abc123/edit?gid=0#gid=0").string
-            == "https://docs.google.com/spreadsheets/d/abc123/edit")
-        #expect(address("HTTPS://Docs.Google.COM/spreadsheets/").string
-            == "https://docs.google.com/spreadsheets/")
-        #expect(address("https://example.com").string == "https://example.com/")
-        #expect(address("https://user:secret@example.com/a").string == "https://example.com/a")
-    }
-
-    @Test
-    func theDefaultPortIsTheSameAsNone() {
-        #expect(address("https://example.com:443/a") == address("https://example.com/a"))
-        #expect(address("http://example.com:8080/a").string == "http://example.com:8080/a")
-        #expect(address("http://example.com:8080/a") != address("http://example.com/a"))
-    }
-
-    @Test
-    func onlyHTTPAndHTTPSAddressesAreTaken() {
-        for text in [
-            "", "docs.google.com/spreadsheets/", "ftp://example.com/",
-            "chrome://settings", "about:blank", "file:///Users/a",
-            "javascript:alert(1)", "https://", "https:///path",
-            "https://exa mple.com/", "https://example.com:0/", "https://example.com:70000/",
-            "https://日本.jp/", "https://a..b/", "https://example.com/a\nb"
-        ] {
-            #expect(WebPageAddress(string: text) == nil, "\(text)")
-        }
-        #expect(WebPageAddress(string: "  https://example.com/a  ") != nil)
-        #expect(WebPageAddress(string: "http://[::1]:8080/") != nil)
-        #expect(WebPageAddress(string: "https://" + String(repeating: "a", count: 5000)) == nil)
-    }
-
-    // MARK: Which pages are covered
-
-    @Test
-    func allSpreadsheetsOrOneOfThem() {
-        let all = list("https://docs.google.com/spreadsheets/")
-        #expect(all.excludes(address("https://docs.google.com/spreadsheets/d/abc123/edit#gid=0")))
-        #expect(all.excludes(address("https://docs.google.com/spreadsheets/u/0/")))
-        #expect(all.excludes(address("https://docs.google.com/spreadsheets")))
-        #expect(!all.excludes(address("https://docs.google.com/document/d/abc123/edit")))
-
-        let one = list("https://docs.google.com/spreadsheets/d/abc123/")
-        #expect(one.excludes(address("https://docs.google.com/spreadsheets/d/abc123/edit?gid=1")))
-        #expect(!one.excludes(address("https://docs.google.com/spreadsheets/d/abc1234/edit")))
-        #expect(!one.excludes(address("https://docs.google.com/spreadsheets/d/xyz/edit")))
-    }
-
-    @Test
-    func aPathEndsOnlyAtASlash() {
-        let exclusions = list("https://example.com/app")
-        #expect(exclusions.excludes(address("https://example.com/app")))
-        #expect(exclusions.excludes(address("https://example.com/app/sheet")))
-        #expect(!exclusions.excludes(address("https://example.com/application")))
-        #expect(!exclusions.excludes(address("https://example.com/ap")))
-        // The path keeps its case
-        #expect(!exclusions.excludes(address("https://example.com/App")))
-    }
-
-    @Test
-    func otherHostsSchemesAndPortsAreNotCovered() {
-        let exclusions = list("https://docs.google.com/spreadsheets/")
-        #expect(!exclusions.excludes(address("https://docs.google.com.evil.example/spreadsheets/")))
-        #expect(!exclusions.excludes(address("https://evil.example/docs.google.com/spreadsheets/")))
-        #expect(!exclusions.excludes(address("https://sub.docs.google.com/spreadsheets/")))
-        #expect(!exclusions.excludes(address("http://docs.google.com/spreadsheets/")))
-        #expect(!exclusions.excludes(address("https://docs.google.com:8443/spreadsheets/")))
-        #expect(!exclusions.excludes(address("https://evil.example/?u=https://docs.google.com/spreadsheets/")))
-    }
-
-    @Test
-    func aWholeSiteIsCoveredByItsRoot() {
-        let exclusions = list("https://example.com/")
-        #expect(exclusions.excludes(address("https://example.com/")))
-        #expect(exclusions.excludes(address("https://example.com/a/b")))
-        #expect(!exclusions.excludes(address("https://www.example.com/")))
-    }
-
-    @Test
-    func anEmptyListCoversNothing() {
-        #expect(!NextInputExclusionList(strings: []).excludes(address("https://example.com/")))
-        // An entry that no longer reads as an address is left out
-        #expect(NextInputExclusionList(strings: ["not a url", "https://a.example/"]).strings
-            == ["https://a.example/"])
-        #expect(NextInputExclusionList(strings: ["https://a.example/x?q", "https://a.example/x"]).strings
-            == ["https://a.example/x"])
-    }
-
-    @Test
-    func theListIsKept() {
-        let defaults = UserDefaults(suiteName: "NextInputPageExclusionTests-\(UUID())")!
-        let settings = InputFeatureSettings(defaults: defaults)
-        #expect(settings.nextInputExclusions.addresses.isEmpty)
-        settings.nextInputExclusions = list("https://docs.google.com/spreadsheets/?a=1")
-        #expect(InputFeatureSettings(defaults: defaults).nextInputExclusions.strings
-            == ["https://docs.google.com/spreadsheets/"])
-        settings.nextInputExclusions = list()
-        #expect(defaults.object(forKey: "NextInputExclusionURLs") == nil)
-    }
-
     // MARK: Reports from the extension
 
     private func report(_ json: String) -> ActivePageReport? {
@@ -123,42 +12,69 @@ struct NextInputPageExclusionTests {
 
     @Test
     func aReportIsChecked() {
-        #expect(report(#"{"type":"activePage","focused":true,"url":"https://a.example/x?q=1"}"#)
-            == ActivePageReport(isFocused: true, page: address("https://a.example/x")))
-        #expect(report(#"{"type":"activePage","focused":true,"url":null}"#)
-            == ActivePageReport(isFocused: true, page: nil))
-        #expect(report(#"{"type":"activePage","focused":true,"url":"chrome://newtab/"}"#)
-            == ActivePageReport(isFocused: true, page: nil))
-        #expect(report(#"{"type":"activePage","focused":false,"url":"https://a.example/"}"#)
+        #expect(report(#"{"type":"activePage","focused":true,"page":3,"excluded":true}"#)
+            == ActivePageReport(isFocused: true, page: ActivePage(number: 3, isExcluded: true)))
+        #expect(report(#"{"type":"activePage","focused":true,"page":0,"excluded":false}"#)
+            == ActivePageReport(isFocused: true, page: ActivePage(number: 0, isExcluded: false)))
+        #expect(report(#"{"type":"activePage","focused":false}"#)
+            == ActivePageReport(isFocused: false, page: nil))
+        #expect(report(#"{"type":"activePage","focused":false,"page":null,"excluded":false}"#)
             == ActivePageReport(isFocused: false, page: nil))
         for json in [
             #"{"type":"replaceBookmarks","focused":true}"#,
-            #"{"type":"activePage","focused":1,"url":null}"#,
-            #"{"type":"activePage","focused":"true","url":null}"#,
-            #"{"type":"activePage","url":null}"#,
-            #"{"type":"activePage","focused":true,"url":5}"#,
+            #"{"type":"activePage","focused":1,"page":1,"excluded":false}"#,
+            #"{"type":"activePage","focused":"true","page":1,"excluded":false}"#,
+            #"{"type":"activePage","page":1,"excluded":false}"#,
+            #"{"type":"activePage","focused":true,"excluded":false}"#,
+            #"{"type":"activePage","focused":true,"page":1}"#,
+            #"{"type":"activePage","focused":true,"page":1,"excluded":1}"#,
+            #"{"type":"activePage","focused":true,"page":"1","excluded":false}"#,
+            #"{"type":"activePage","focused":true,"page":1.5,"excluded":false}"#,
+            #"{"type":"activePage","focused":true,"page":-1,"excluded":false}"#,
+            #"{"type":"activePage","focused":true,"page":true,"excluded":false}"#,
+            #"{"type":"activePage","focused":true,"page":9007199254740992,"excluded":false}"#,
+            #"{"type":"activePage","focused":false,"page":1}"#,
+            #"{"type":"activePage","focused":false,"excluded":true}"#,
+            // An address is not taken, even beside a valid report
+            #"{"type":"activePage","focused":true,"page":1,"excluded":false,"url":"https://a.example/"}"#,
             #"["activePage"]"#,
             "not json",
-            #"{"type":"activePage","focused":true,"url":""# + String(repeating: "a", count: 5000) + #""}"#
+            #"{"type":"activePage","focused":false,"x":""# + String(repeating: "a", count: 300) + #""}"#
         ] {
-            #expect(report(json) == nil, "\(json.prefix(60))")
+            #expect(report(json) == nil, "\(json.prefix(70))")
         }
     }
 
     @Test
-    func theHostPassesOnOnlyTheComparedParts() throws {
-        let passed = ActivePageReport(isFocused: true, page: address("https://a.example/x?secret=1#f"))
-        let text = String(decoding: passed.message, as: UTF8.self)
-        #expect(!text.contains("secret"))
-        #expect(ActivePageReport(message: passed.message) == passed)
+    func theHostPassesOnTheSameReport() throws {
+        for passed in [
+            ActivePageReport(isFocused: true, page: ActivePage(number: 7, isExcluded: true)),
+            ActivePageReport(isFocused: false, page: nil)
+        ] {
+            #expect(ActivePageReport(message: passed.message) == passed)
+        }
+        #expect(String(decoding: ActivePageReport(isFocused: false, page: nil).message, as: UTF8.self)
+            == #"{"focused":false,"type":"activePage"}"#)
+    }
+
+    /// The list once kept in myim's settings is removed, as the extension
+    /// keeps it now
+    @Test
+    func theListOnceInTheSettingsIsRemoved() {
+        let defaults = UserDefaults(suiteName: "NextInputPageExclusionTests-\(UUID())")!
+        defaults.set(["https://docs.google.com/spreadsheets/"], forKey: "NextInputExclusionURLs")
+        defaults.set(true, forKey: "NextInputPredictionEnabled")
+        InputFeatureSettings(defaults: defaults).removeRetiredSettings()
+        #expect(defaults.object(forKey: "NextInputExclusionURLs") == nil)
+        #expect(defaults.object(forKey: "NextInputPredictionEnabled") != nil)
     }
 
     // MARK: The page in front
 
     private let chrome: Int32 = 100
     private let otherBrowser: Int32 = 200
-    private let sheet = WebPageAddress(string: "https://docs.google.com/spreadsheets/d/a/edit")!
-    private let doc = WebPageAddress(string: "https://docs.google.com/document/d/a/edit")!
+    private let sheet = ActivePage(number: 1, isExcluded: true)
+    private let doc = ActivePage(number: 2, isExcluded: false)
 
     @Test
     func theFocusedTabOfTheBrowserInFrontIsUsed() {
@@ -253,12 +169,10 @@ struct NextInputPageExclusionTests {
 
     @Test
     func theNextInputFollowsThePage() {
-        let exclusions = list("https://docs.google.com/spreadsheets/")
-        #expect(NextInputPageAvailability(state: .page(sheet, connection: 1), exclusions: exclusions) == .excluded)
-        #expect(NextInputPageAvailability(state: .page(doc, connection: 1), exclusions: exclusions) == .available)
-        #expect(NextInputPageAvailability(state: .page(nil, connection: 1), exclusions: exclusions) == .available)
-        #expect(NextInputPageAvailability(state: .unknown, exclusions: exclusions) == .available)
-        #expect(NextInputPageAvailability(state: .pending, exclusions: exclusions) == .pending)
-        #expect(NextInputPageAvailability(state: .page(sheet, connection: 1), exclusions: list()) == .available)
+        #expect(NextInputPageAvailability(state: .page(sheet, connection: 1)) == .excluded)
+        #expect(NextInputPageAvailability(state: .page(doc, connection: 1)) == .available)
+        #expect(NextInputPageAvailability(state: .page(nil, connection: 1)) == .available)
+        #expect(NextInputPageAvailability(state: .unknown) == .available)
+        #expect(NextInputPageAvailability(state: .pending) == .pending)
     }
 }

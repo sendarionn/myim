@@ -1513,7 +1513,6 @@ final class InputController: IMKInputController {
                 toggleTranslationLanguage(_:)
             ),
             toggleNextInputPrediction: #selector(toggleNextInputPrediction(_:)),
-            configureNextInputExclusionURLs: #selector(configureNextInputExclusionURLs(_:)),
             toggleFuzzyCandidates: #selector(toggleFuzzyCandidates(_:)),
             toggleDateTimeCandidates: #selector(toggleDateTimeCandidates(_:)),
             toggleLiveConversion: #selector(toggleLiveConversion(_:)),
@@ -2145,16 +2144,6 @@ final class InputController: IMKInputController {
             dismissNextInputCandidates(clearMarkedTextIn: client())
             nextInputCandidateCoordinator.breakSequence()
         }
-    }
-
-    /// Saved at once and followed by every input session without a restart
-    @objc
-    private func configureNextInputExclusionURLs(_ sender: Any?) {
-        guard let exclusions = NextInputExclusionURLController().run(
-            current: Self.featureSettings.nextInputExclusions
-        ) else { return }
-        Self.featureSettings.nextInputExclusions = exclusions
-        BrowserActivePageMonitor.shared.exclusionsDidChange()
     }
 
     @objc
@@ -8758,7 +8747,7 @@ final class InputController: IMKInputController {
         }
         lastNextInputPageState = state
         return (
-            NextInputPageAvailability(state: state, exclusions: monitor.exclusions),
+            NextInputPageAvailability(state: state),
             changed
         )
     }

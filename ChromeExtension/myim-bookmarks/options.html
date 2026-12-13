@@ -6,6 +6,7 @@
   label { display: block; margin-bottom: 12px; }
   input[type="text"] { width: 240px; }
   input[type="number"] { width: 64px; }
+  textarea { display: block; width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; }
   h2 { font-size: 14px; margin: 28px 0 12px; }
   .note { color: #5f6368; margin: -4px 0 12px; }
   .status { margin: 12px 0; white-space: pre-wrap; }
@@ -23,9 +24,11 @@
 <button id="syncHistory">今すぐ同期</button><button id="clearHistory">同期済み履歴を削除</button>
 <div id="historyStatus" class="status"></div>
 
-<h2>次入力候補</h2>
-<label><input id="activePageEnabled" type="checkbox"> 現在のページを判定に使う</label>
-<p class="note">myimの「次入力候補を無効にするURL」で表示中のページを判定するため、タブのURLへのアクセスが必要です。URLはクエリと#以降を除いてこのMacのmyimにだけ送られ、保存されません</p>
+<h2>次入力候補を無効にするURL</h2>
+<textarea id="exclusionURLs" rows="6" placeholder="https://docs.google.com/spreadsheets/"></textarea>
+<p class="note">1行に1つ。このURLで始まるページでは、myimの次入力候補を表示・学習しません。クエリと#以降は使いません。表示中のタブのURLを判定するため、タブへのアクセスが必要です。判定はこのブラウザの中で行い、myimへは判定結果だけを送ります</p>
+<button id="saveExclusions">保存</button>
 <div id="activePageStatus" class="status"></div>
 <script src="browser-api.js"></script>
+<script src="page-exclusion.js"></script>
 <script src="options.js"></script>

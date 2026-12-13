@@ -1,163 +1,83 @@
 import Foundation
 
-/// The part of an HTTP or HTTPS address that tells pages apart for the
-/// next input: the scheme, the host, the port and the path. The query, the
-/// fragment and any user name are left out, so they are never kept
-public struct WebPageAddress: Equatable, Hashable, Sendable {
-    public let scheme: String
-    public let host: String
-    public let port: Int
-    /// Percent-encoded, starting with "/"
-    public let path: String
+/// A page as the browser extension tells it: a number that changes when
+/// the page in front changes, and whether the page is one of the
+/// extension's addresses without the next input. The address itself stays
+/// in the browser
+public struct ActivePage: Equatable, Hashable, Sendable {
+    public let number: Int
+    public let isExcluded: Bool
 
-    /// The longest address taken from the browser or the settings
-    public static let maximumLength = 4096
-
-    public init?(string text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed.utf8.count <= Self.maximumLength,
-              !trimmed.unicodeScalars.contains(where: {
-                  CharacterSet.whitespacesAndNewlines.contains($0)
-                      || CharacterSet.controlCharacters.contains($0)
-              }),
-              let components = Self.components(of: trimmed),
-              let scheme = components.scheme?.lowercased(),
-              let defaultPort = ["http": 80, "https": 443][scheme],
-              let rawHost = components.percentEncodedHost,
-              Self.isValidHost(rawHost) else {
-            return nil
-        }
-        let port = components.port ?? defaultPort
-        guard (1...65535).contains(port) else { return nil }
-        let path = components.percentEncodedPath
-        guard path.isEmpty || path.hasPrefix("/") else { return nil }
-        self.scheme = scheme
-        self.host = rawHost.lowercased()
-        self.port = port
-        self.path = path.isEmpty ? "/" : path
-    }
-
-    /// The address as it is shown and stored, without the default port
-    public var string: String {
-        let defaultPort = scheme == "https" ? 443 : 80
-        let portText = port == defaultPort ? "" : ":\(port)"
-        return "\(scheme)://\(host)\(portText)\(path)"
-    }
-
-    /// Whether this registered address covers the page: the same scheme,
-    /// host and port, and a path that begins with this one at a "/".
-    /// `/spreadsheets/` covers `/spreadsheets` and everything under it but
-    /// not `/spreadsheets2`
-    public func covers(_ page: WebPageAddress) -> Bool {
-        guard scheme == page.scheme, host == page.host, port == page.port else {
-            return false
-        }
-        if path == "/" { return true }
-        if path.hasSuffix("/") {
-            return page.path.hasPrefix(path) || page.path == String(path.dropLast())
-        }
-        return page.path == path || page.path.hasPrefix(path + "/")
-    }
-
-    private static func components(of text: String) -> URLComponents? {
-        if let components = URLComponents(string: text) { return components }
-        // Letters outside ASCII in the path, as typed, are percent-encoded
-        if #available(macOS 14.0, *),
-           let url = URL(string: text, encodingInvalidCharacters: true) {
-            return URLComponents(url: url, resolvingAgainstBaseURL: false)
-        }
-        return nil
-    }
-
-    /// Letters, digits, hyphens and dots, or an IPv6 address in brackets.
-    /// A host outside ASCII is not taken, as browsers send it in Punycode
-    private static func isValidHost(_ host: String) -> Bool {
-        guard !host.isEmpty, host.utf8.count <= 255 else { return false }
-        if host.hasPrefix("["), host.hasSuffix("]") {
-            let inner = host.dropFirst().dropLast()
-            return !inner.isEmpty && inner.allSatisfy {
-                $0.isHexDigit || $0 == ":" || $0 == "."
-            }
-        }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        return labels.allSatisfy { label in
-            !label.isEmpty && label.count <= 63 && label.allSatisfy {
-                $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
-            }
-        }
-    }
-}
-
-/// The addresses where no next input is offered or learned
-public struct NextInputExclusionList: Equatable, Sendable {
-    public let addresses: [WebPageAddress]
-
-    public init(addresses: [WebPageAddress]) {
-        var seen = Set<WebPageAddress>()
-        self.addresses = addresses.filter { seen.insert($0).inserted }
-    }
-
-    /// Stored addresses that no longer read as one are left out
-    public init(strings: [String]) {
-        self.init(addresses: strings.compactMap(WebPageAddress.init(string:)))
-    }
-
-    public var strings: [String] { addresses.map(\.string) }
-
-    public func excludes(_ page: WebPageAddress) -> Bool {
-        addresses.contains { $0.covers(page) }
+    public init(number: Int, isExcluded: Bool) {
+        self.number = number
+        self.isExcluded = isExcluded
     }
 }
 
 /// What the browser extension tells myim about the page in front: whether
-/// a window of its profile has the focus, and the address of the tab shown
-/// there, which is nil for pages other than HTTP or HTTPS
+/// a window of its profile has the focus, and the page shown there
 public struct ActivePageReport: Equatable, Sendable {
     public static let messageType = "activePage"
+    /// Far above any report the extension makes
+    public static let maximumMessageLength = 256
+    /// The largest number JavaScript counts exactly
+    static let maximumPageNumber: Int64 = 9_007_199_254_740_991
 
     public let isFocused: Bool
-    public let page: WebPageAddress?
+    public let page: ActivePage?
 
-    public init(isFocused: Bool, page: WebPageAddress?) {
+    public init(isFocused: Bool, page: ActivePage?) {
         self.isFocused = isFocused
         self.page = isFocused ? page : nil
     }
 
     /// A report as the extension sends it, or nil when it is not one: the
-    /// type, a boolean `focused`, and `url` that is absent, null or a
-    /// string. An address that does not read as HTTP or HTTPS is a page
-    /// that is not excluded
+    /// type, a boolean `focused`, and while focused a whole `page` number
+    /// and a boolean `excluded`. Any other key, such as an address, is
+    /// refused
     public init?(message payload: Data) {
-        guard payload.count <= WebPageAddress.maximumLength + 256,
+        guard payload.count <= Self.maximumMessageLength,
               let object = try? JSONSerialization.jsonObject(with: payload),
               let message = object as? [String: Any],
+              Set(message.keys).isSubset(of: ["type", "focused", "page", "excluded"]),
               message["type"] as? String == Self.messageType,
-              let focused = message["focused"] as? NSNumber,
-              CFGetTypeID(focused) == CFBooleanGetTypeID() else {
+              let focused = Self.boolean(message["focused"]) else {
             return nil
         }
-        let page: WebPageAddress?
-        switch message["url"] {
-        case nil, is NSNull:
-            page = nil
-        case let text as String:
-            guard text.utf8.count <= WebPageAddress.maximumLength else { return nil }
-            page = WebPageAddress(string: text)
-        default:
+        guard focused else {
+            guard message["page"] == nil || message["page"] is NSNull,
+                  message["excluded"] == nil || Self.boolean(message["excluded"]) == false else {
+                return nil
+            }
+            self.init(isFocused: false, page: nil)
+            return
+        }
+        guard let number = message["page"] as? NSNumber,
+              CFGetTypeID(number) == CFNumberGetTypeID(),
+              !CFNumberIsFloatType(number),
+              (0...Self.maximumPageNumber).contains(number.int64Value),
+              let excluded = Self.boolean(message["excluded"]) else {
             return nil
         }
-        self.init(isFocused: focused.boolValue, page: page)
+        self.init(isFocused: true, page: ActivePage(number: Int(number.int64Value), isExcluded: excluded))
     }
 
-    /// The report as the host passes it on to myim, with only the parts
-    /// of the address that are compared
+    private static func boolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    /// The report as the host passes it on to myim
     public var message: Data {
         var object: [String: Any] = [
             "type": Self.messageType,
             "focused": isFocused
         ]
-        object["url"] = page?.string ?? NSNull()
+        if let page {
+            object["page"] = page.number
+            object["excluded"] = page.isExcluded
+        }
         return (try? JSONSerialization.data(
             withJSONObject: object,
             options: [.sortedKeys]
@@ -175,9 +95,9 @@ public struct ActivePageTracker: Sendable {
         /// The browser in front has an extension connected that has not
         /// told yet which page is shown
         case pending
-        /// The page shown, nil when it is not an HTTP or HTTPS page. The
-        /// connection keeps pages of different profiles apart
-        case page(WebPageAddress?, connection: Int)
+        /// The page shown. The connection keeps pages of different
+        /// profiles apart
+        case page(ActivePage?, connection: Int)
     }
 
     /// How long a browser that has just come to the front, or whose window
@@ -269,14 +189,14 @@ public enum NextInputPageAvailability: Equatable, Sendable {
     /// learned meanwhile
     case pending
 
-    public init(state: ActivePageTracker.State, exclusions: NextInputExclusionList) {
+    public init(state: ActivePageTracker.State) {
         switch state {
         case .unknown, .page(nil, _):
             self = .available
         case .pending:
             self = .pending
         case .page(let page?, _):
-            self = exclusions.excludes(page) ? .excluded : .available
+            self = page.isExcluded ? .excluded : .available
         }
     }
 }

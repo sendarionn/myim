@@ -17,12 +17,11 @@ final class BrowserActivePageMonitor: @unchecked Sendable {
         category: "active-page"
     )
     /// Longest report the host sends
-    private static let maximumFrameLength = WebPageAddress.maximumLength + 256
+    private static let maximumFrameLength = ActivePageReport.maximumMessageLength
 
     // Touched only on the main thread
     private var tracker = ActivePageTracker()
     private var nextConnection = 1
-    private var exclusionCache: NextInputExclusionList?
     private var pendingCheck: DispatchWorkItem?
     private var isStarted = false
 
@@ -63,8 +62,7 @@ final class BrowserActivePageMonitor: @unchecked Sendable {
     func availability(clientBundleIdentifier: String?) -> NextInputPageAvailability {
         dispatchPrecondition(condition: .onQueue(.main))
         return NextInputPageAvailability(
-            state: state(clientBundleIdentifier: clientBundleIdentifier),
-            exclusions: exclusions
+            state: state(clientBundleIdentifier: clientBundleIdentifier)
         )
     }
 
@@ -81,19 +79,6 @@ final class BrowserActivePageMonitor: @unchecked Sendable {
             frontmostProcess: application.processIdentifier,
             now: Self.now
         )
-    }
-
-    var exclusions: NextInputExclusionList {
-        if let exclusionCache { return exclusionCache }
-        let exclusions = InputFeatureSettings().nextInputExclusions
-        exclusionCache = exclusions
-        return exclusions
-    }
-
-    func exclusionsDidChange() {
-        dispatchPrecondition(condition: .onQueue(.main))
-        exclusionCache = nil
-        changed()
     }
 
     private func changed() {

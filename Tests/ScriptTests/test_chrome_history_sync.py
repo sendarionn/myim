@@ -38,6 +38,7 @@ const tabState = Object.assign({
   delays: []
 }, config.tabState || {})
 const ports = []
+const permissionsRemoved = []
 const realTimeout = setTimeout
 const chrome = {
   tabs: {
@@ -67,10 +68,15 @@ const chrome = {
     },
     async set(values) { Object.assign(storage, values) },
     async remove(key) { delete storage[key] }
-  } },
+  }, onChanged: event("storageChanged") },
   permissions: {
     async contains(query) {
       return (query.permissions || []).includes("tabs") ? Boolean(config.tabsGranted) : config.granted
+    },
+    async remove(query) {
+      permissionsRemoved.push(...(query.permissions || []))
+      if ((query.permissions || []).includes("tabs")) config.tabsGranted = false
+      return true
     },
     onAdded: event("permissionAdded"),
     onRemoved: event("permissionRemoved")
@@ -131,8 +137,8 @@ async function flushTimers() {
   }
 }
 vm.createContext(sandbox)
-// As Chrome's service worker imports it
-vm.runInContext(fs.readFileSync(config.shim, "utf8"), sandbox)
+// As Chrome's service worker imports them
+for (const shared of config.shared) vm.runInContext(fs.readFileSync(shared, "utf8"), sandbox)
 vm.runInContext(fs.readFileSync(config.script, "utf8"), sandbox)
 const wait = () => new Promise((resolve) => setTimeout(resolve, 20))
 async function fire(name, ...args) {
@@ -151,7 +157,12 @@ async function message(request) {
     if (step.message) step.reply = await message(step.message)
     else if (step.flush) await flushTimers()
     else if (step.tabState) Object.assign(tabState, step.tabState)
-    else if (step.storage) Object.assign(storage, step.storage)
+    else if (step.storage) {
+      Object.assign(storage, step.storage)
+      const changes = {}
+      for (const key of Object.keys(step.storage)) changes[key] = { newValue: step.storage[key] }
+      await fire("storageChanged", changes, "local")
+    }
     else if (step.grantTabs !== undefined) config.tabsGranted = step.grantTabs
     else if (step.hostClosed !== undefined) ports[step.hostClosed].hostClosed()
     else if (step.settle) await new Promise((resolve) => realTimeout(resolve, step.settle))
@@ -160,7 +171,7 @@ async function message(request) {
   }
   await flushTimers()
   process.stdout.write(JSON.stringify({
-    sent, searches, storage,
+    sent, searches, storage, permissionsRemoved,
     ports: ports.map((port) => ({ posted: port.posted, disconnected: port.disconnected }))
   }))
 })()
@@ -175,7 +186,7 @@ def run_background(steps, granted=True, enabled=True, items=None, host_fails=Fal
         "tabState": tab_state or {},
         "connectFails": connect_fails,
         "script": str(EXTENSION / "background.js"),
-        "shim": str(EXTENSION / "browser-api.js"),
+        "shared": [str(EXTENSION / "browser-api.js"), str(EXTENSION / "page-exclusion.js")],
         "granted": granted,
         "storage": dict({"historyEnabled": enabled}, **(storage or {})),
         "historyItems": items or [],
@@ -346,9 +357,11 @@ class BrowserNameTests(unittest.TestCase):
         self.assertFalse((EXTENSION / "manifest.firefox.json").exists())
         for name in ("background.js", "browser-api.js", "manifest.json"):
             self.assertNotRegex((EXTENSION / name).read_text(), r"(?i)firefox|gecko", name)
-        self.assertIn('importScripts("browser-api.js")', (EXTENSION / "background.js").read_text())
-        self.assertIn('<script src="browser-api.js"></script>',
-                      (EXTENSION / "options.html").read_text())
+        self.assertIn('importScripts("browser-api.js", "page-exclusion.js")',
+                      (EXTENSION / "background.js").read_text())
+        options = (EXTENSION / "options.html").read_text()
+        self.assertIn('<script src="browser-api.js"></script>', options)
+        self.assertIn('<script src="page-exclusion.js"></script>', options)
 
 
 if __name__ == "__main__":
