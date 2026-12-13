@@ -23,12 +23,14 @@ struct SelectionBracketClipboardTests {
         // accessibility had a single space selected
         #expect(Clipboard.selectionDiffers(
             inputMethodText: "plain bold link end\n\nsecond line\n\n",
-            accessibilityText: " "
+            accessibilityText: " ",
+            accessibilityCharacterCount: 1
         ))
         // The selection was gone, and accessibility had nothing selected
         #expect(Clipboard.selectionDiffers(
             inputMethodText: "plain bold link end\nsecond line",
-            accessibilityText: ""
+            accessibilityText: "",
+            accessibilityCharacterCount: 2
         ))
     }
 
@@ -36,11 +38,13 @@ struct SelectionBracketClipboardTests {
     func theSameSelectionIsTrusted() {
         #expect(!Clipboard.selectionDiffers(
             inputMethodText: "文章",
-            accessibilityText: "文章"
+            accessibilityText: "文章",
+            accessibilityCharacterCount: 5
         ))
         #expect(!Clipboard.selectionDiffers(
             inputMethodText: "一行目\n二行目",
-            accessibilityText: "一行目\r\n二行目"
+            accessibilityText: "一行目\r\n二行目",
+            accessibilityCharacterCount: 8
         ))
     }
 
@@ -48,7 +52,19 @@ struct SelectionBracketClipboardTests {
     func aSelectionAccessibilityCannotReadIsTrusted() {
         #expect(!Clipboard.selectionDiffers(
             inputMethodText: "文章",
-            accessibilityText: nil
+            accessibilityText: nil,
+            accessibilityCharacterCount: nil
+        ))
+    }
+
+    @Test
+    func aFieldWithoutTextForAccessibilityIsTrusted() {
+        // VS Code told accessibility of an empty field with nothing selected
+        // while it gave the input method the selection
+        #expect(!Clipboard.selectionDiffers(
+            inputMethodText: "文章",
+            accessibilityText: "",
+            accessibilityCharacterCount: 0
         ))
     }
 

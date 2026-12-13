@@ -124,6 +124,12 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
                             kAXSelectedTextAttribute as CFString,
                             from: focused
                         )
+                        : nil,
+                    characterCount: readsSelection
+                        ? Self.intAttribute(
+                            kAXNumberOfCharactersAttribute as CFString,
+                            from: focused
+                        )
                         : nil
                 )
             } else {
@@ -229,6 +235,21 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         return value as? String
     }
 
+    private static func intAttribute(
+        _ attribute: CFString,
+        from element: AXUIElement
+    ) -> Int? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element,
+            attribute,
+            &value
+        ) == .success else {
+            return nil
+        }
+        return value as? Int
+    }
+
     private static let callback: AXObserverCallback = {
         _, _, notification, context in
         guard notification as String
@@ -249,11 +270,20 @@ final class FocusedElement: @unchecked Sendable {
     /// The selection as the application tells accessibility, kept only in
     /// memory; nil when it cannot be read or the field is a password field
     let selectedText: String?
+    /// How many characters the field tells accessibility it has; nil when
+    /// it cannot be read
+    let characterCount: Int?
 
-    init(element: AXUIElement, kind: PasswordInputFocusKind, selectedText: String?) {
+    init(
+        element: AXUIElement,
+        kind: PasswordInputFocusKind,
+        selectedText: String?,
+        characterCount: Int?
+    ) {
         self.element = element
         self.kind = kind
         self.selectedText = selectedText
+        self.characterCount = characterCount
     }
 
     func isSame(as other: FocusedElement) -> Bool {

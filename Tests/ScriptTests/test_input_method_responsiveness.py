@@ -394,6 +394,20 @@ class SelectionBracketClipboardRouteTests(unittest.TestCase):
         monitor = (SOURCES / "AccessibilityFocusMonitor.swift").read_text(encoding="utf-8")
         self.assertIn("let readsSelection = kind != .secureText && kind != .unavailable", monitor)
 
+    def test_the_end_of_the_selection_follows_the_record_of_the_copy(self):
+        # Google Docs adds a break to the end of a copy over several
+        # paragraphs; the record it copies beside tells whether it was
+        # selected, and a selection whose end cannot be told is not wrapped
+        copy = self.body(self.route, "private static func copySelection(")
+        self.assertIn("SelectionBracketClipboard.chromiumCustomDataType", copy)
+        self.assertLess(copy.index("guard copy.pasteSource != nil else {"),
+                        copy.index("completion(.success(copy))"))
+        self.assertIn(".rejected(.unclearBoundary)", copy)
+        formats = self.body(self.route, "private static func wrappedFormats(")
+        self.assertIn("guard let source = copy.pasteSource", formats)
+        self.assertNotIn("copy.plainText", formats)
+        self.assertNotIn("copy.html", formats)
+
     def test_route_chosen_at_the_start_is_kept(self):
         command = self.body(self.controller, "private func handleSelectionBracketCommand(\n")
         taken = command.index("let clipboardRoute = selectionBracketClipboard")

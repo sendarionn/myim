@@ -67,7 +67,8 @@ final class SelectionBracketClipboardRoute {
         focusMonitor.focusedElement(processIdentifier: processIdentifier) { focus in
             completion(SelectionBracketClipboard.selectionDiffers(
                 inputMethodText: inputMethodText,
-                accessibilityText: focus?.selectedText
+                accessibilityText: focus?.selectedText,
+                accessibilityCharacterCount: focus?.characterCount
             ))
         }
     }
@@ -234,8 +235,22 @@ final class SelectionBracketClipboardRoute {
         let plainText: String
         let html: String?
         let rtf: Data?
+        /// The application's own record of the selection, read from its
+        /// format but never pasted
+        let record: SelectionBracketClipboard.SelectionRecord?
         let snapshot: PasteboardSnapshot
         let copiedChangeCount: Int
+
+        /// The formats the brackets go in, with the break at the end of the
+        /// selection matched to the application's record of it
+        var pasteSource: SelectionBracketClipboard.PasteSource? {
+            SelectionBracketClipboard.pasteSource(
+                plainText: plainText,
+                html: html,
+                hasRTF: rtf != nil,
+                record: record
+            )
+        }
 
         func restore(to pasteboard: NSPasteboard) {
             restore(to: pasteboard, ifStill: copiedChangeCount)
@@ -284,10 +299,14 @@ final class SelectionBracketClipboardRoute {
                 String(data: $0, encoding: .utf8)
             }
             let rtf = pasteboard.data(forType: .rtf)
+            let record = pasteboard.data(forType: NSPasteboard.PasteboardType(
+                SelectionBracketClipboard.chromiumCustomDataType
+            )).flatMap(SelectionBracketClipboard.selectionRecord(fromCustomData:))
             let copy = CopiedSelection(
                 plainText: plainText ?? "",
                 html: html,
                 rtf: rtf,
+                record: record,
                 snapshot: snapshot,
                 copiedChangeCount: copiedChangeCount
             )
@@ -299,6 +318,11 @@ final class SelectionBracketClipboardRoute {
             )) {
                 copy.restore(to: pasteboard)
                 return completion(.failure(.rejected(rejection)))
+            }
+            // A selection whose end cannot be told does not open the panel
+            guard copy.pasteSource != nil else {
+                copy.restore(to: pasteboard)
+                return completion(.failure(.rejected(.unclearBoundary)))
             }
             guard isCurrent() else {
                 copy.restore(to: pasteboard)
@@ -318,14 +342,18 @@ final class SelectionBracketClipboardRoute {
         of copy: CopiedSelection,
         in pair: SelectionBracketPair
     ) -> [NSPasteboard.PasteboardType: Data]? {
-        guard let plain = SelectionBracketClipboard.wrappedPlainText(copy.plainText, in: pair) else {
+        guard let source = copy.pasteSource,
+              let plain = SelectionBracketClipboard.wrappedPlainText(
+                source.plainText,
+                in: pair
+              ) else {
             return nil
         }
         var formats: [NSPasteboard.PasteboardType: Data] = [.string: Data(plain.utf8)]
-        if let html = copy.html {
+        if let html = source.html {
             guard let wrapped = SelectionBracketClipboard.wrappedHTML(
                 html,
-                plainText: copy.plainText,
+                plainText: source.plainText,
                 in: pair
             ) else { return nil }
             formats[.html] = Data(wrapped.utf8)
@@ -337,7 +365,7 @@ final class SelectionBracketClipboardRoute {
                 documentAttributes: nil
             ), let wrapped = SelectionBracketClipboard.wrappedAttributedText(
                 text,
-                plainText: copy.plainText,
+                plainText: source.plainText,
                 in: pair
             ), let data = wrapped.rtf(
                 from: NSRange(location: 0, length: wrapped.length),

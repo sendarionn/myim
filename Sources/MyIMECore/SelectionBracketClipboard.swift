@@ -12,6 +12,9 @@ public enum SelectionBracketClipboard {
         case unsupportedContent
         /// Formatting that could not be kept with the brackets added
         case unreadableFormatting
+        /// Where the selection ends could not be told from the copy, so the
+        /// paste could add or take away a paragraph break
+        case unclearBoundary
     }
 
     /// The parts of a copy that decide whether it can be wrapped
@@ -43,12 +46,16 @@ public enum SelectionBracketClipboard {
     /// one it gave the input method. Google Docs gives the input method the
     /// text copied last or the text without its formatting while
     /// accessibility has a single space, so the selection is copied instead.
-    /// A selection accessibility cannot read says nothing
+    /// A selection accessibility cannot read says nothing, and neither does
+    /// a field that tells accessibility it has no text, as VS Code does
     public static func selectionDiffers(
         inputMethodText: String,
-        accessibilityText: String?
+        accessibilityText: String?,
+        accessibilityCharacterCount: Int?
     ) -> Bool {
-        guard let accessibilityText else { return false }
+        guard let accessibilityText, accessibilityCharacterCount != 0 else {
+            return false
+        }
         return lineEndingsUnified(accessibilityText)
             != lineEndingsUnified(inputMethodText)
     }
