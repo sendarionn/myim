@@ -162,9 +162,10 @@ final class InputController: IMKInputController {
     private var userDictionaryStamp: DictionaryCache.FileStamp?
     private var dictionaryRuntime: ConversionDictionaryRuntime
     private let shortcutSettingsController = ShortcutSettingsController()
-    private lazy var javaScriptExtensionSettingsController =
+    /// One list for every input session, so one update dialog at a time
+    private static let javaScriptExtensionSettingsController =
         JavaScriptExtensionSettingsController(
-            client: Self.javaScriptExtensionClient
+            client: javaScriptExtensionClient
         )
     private let candidateSelectionHistoryStore: CandidateSelectionHistoryStore
     private let unselectedInputLearningStore: UnselectedInputLearningStore
@@ -1718,7 +1719,21 @@ final class InputController: IMKInputController {
 
     @objc
     private func manageJavaScriptExtensions(_ sender: Any?) {
-        javaScriptExtensionSettingsController.show()
+        Self.javaScriptExtensionSettingsController.show()
+    }
+
+    /// Text being composed in the session in front, which the update
+    /// dialog must not take the focus from
+    static var isComposingText: Bool {
+        activeController?.hasMarkedComposition == true
+    }
+
+    static var isPresentingExtensionUpdates: Bool {
+        javaScriptExtensionSettingsController.isPresentingUpdates
+    }
+
+    static func offerDefaultExtensionUpdates() {
+        javaScriptExtensionSettingsController.offerUpdates()
     }
 
     private func showJavaScriptExtensionDirectoryError(

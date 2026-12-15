@@ -36,6 +36,45 @@ public enum DefaultExtensionConflictResolution: Sendable {
     case keep
 }
 
+/// What the update dialog changed: the files after the choices, and the
+/// files that could not be updated, which stay in conflict
+public struct DefaultExtensionChoiceOutcome: Sendable {
+    public let report: DefaultExtensionInstallReport
+    public let failures: [String]
+
+    public init(report: DefaultExtensionInstallReport, failures: [String]) {
+        self.report = report
+        self.failures = failures
+    }
+}
+
+/// Whether the update dialog is shown now. It is shown once per launch of
+/// myim and only for bundled extensions in conflict, never while text is
+/// being composed or outside the user's own screen session
+public enum DefaultExtensionUpdatePrompt {
+    public enum Action: Equatable, Sendable {
+        case none
+        /// The user's session is not on the screen; asked again when it is
+        case waitForSession
+        /// Text is being composed; asked again a little later
+        case retryLater
+        case present([String])
+    }
+
+    public static func action(
+        conflicts: [String],
+        hasPresented: Bool,
+        isPresenting: Bool,
+        isSessionOnConsole: Bool,
+        isComposing: Bool
+    ) -> Action {
+        guard !hasPresented, !isPresenting, !conflicts.isEmpty else { return .none }
+        guard isSessionOnConsole else { return .waitForSession }
+        guard !isComposing else { return .retryLater }
+        return .present(conflicts.sorted())
+    }
+}
+
 public enum DefaultExtensionInstaller {
     /// Retained only to avoid repeating cleanup of retired bundled extensions
     public static let markerName = ".myim-default-extensions-installed-v22"
@@ -186,6 +225,64 @@ public enum DefaultExtensionInstaller {
             from: sourceDirectory,
             into: destinationDirectory,
             fileManager: fileManager
+        )
+    }
+
+    /// The choices made in the update dialog, file by file: a file chosen
+    /// for updating is backed up and replaced, a file chosen for keeping
+    /// is not asked about again until another bundled version comes. Only
+    /// files still in conflict are changed, so a file edited or resolved
+    /// while the dialog was open is left alone. A failed update records
+    /// nothing, and the file stays in conflict
+    public static func applyUpdateChoices(
+        updating: Set<String>,
+        keeping: Set<String>,
+        from sourceDirectory: URL,
+        into destinationDirectory: URL,
+        fileManager: FileManager = .default,
+        now: Date = Date()
+    ) throws -> DefaultExtensionChoiceOutcome {
+        let pending = Set(try installIfNeeded(
+            from: sourceDirectory,
+            into: destinationDirectory,
+            fileManager: fileManager
+        ).conflicts.map(\.fileName))
+        var failures: [String] = []
+        for fileName in updating.intersection(pending).sorted() {
+            do {
+                try resolveConflicts(
+                    fileNames: [fileName],
+                    resolution: .update,
+                    from: sourceDirectory,
+                    into: destinationDirectory,
+                    fileManager: fileManager,
+                    now: now
+                )
+            } catch {
+                failures.append("\(fileName): \(error.localizedDescription)")
+            }
+        }
+        for fileName in keeping.subtracting(updating).intersection(pending).sorted() {
+            do {
+                try resolveConflicts(
+                    fileNames: [fileName],
+                    resolution: .keep,
+                    from: sourceDirectory,
+                    into: destinationDirectory,
+                    fileManager: fileManager,
+                    now: now
+                )
+            } catch {
+                failures.append("\(fileName): \(error.localizedDescription)")
+            }
+        }
+        return DefaultExtensionChoiceOutcome(
+            report: try installIfNeeded(
+                from: sourceDirectory,
+                into: destinationDirectory,
+                fileManager: fileManager
+            ),
+            failures: failures
         )
     }
 

@@ -564,6 +564,138 @@ struct DefaultExtensionInstallerTests {
         #expect(report.statuses.first?.state == .bundledCurrent)
     }
 
+    // MARK: The update dialog
+
+    /// Two bundled extensions edited locally, each with a newer bundled
+    /// version, as after reinstalling over an old myim
+    private func makeTwoConflicts() throws -> (root: URL, source: URL, destination: URL) {
+        let directories = try makeDirectories()
+        for name in ["datetime.js", "time.js"] {
+            try Data("old \(name)".utf8).write(to: directories.source.appendingPathComponent(name))
+        }
+        try DefaultExtensionInstaller.installIfNeeded(
+            from: directories.source, into: directories.destination
+        )
+        for name in ["datetime.js", "time.js"] {
+            try Data("custom \(name)".utf8).write(to: directories.destination.appendingPathComponent(name))
+            try Data("new \(name)".utf8).write(to: directories.source.appendingPathComponent(name))
+        }
+        return directories
+    }
+
+    private func text(_ directory: URL, _ name: String) throws -> String {
+        try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    @Test
+    func eachFileIsUpdatedOrKeptAsChosen() throws {
+        let directories = try makeTwoConflicts()
+        defer { try? FileManager.default.removeItem(at: directories.root) }
+
+        let outcome = try DefaultExtensionInstaller.applyUpdateChoices(
+            updating: ["datetime.js"], keeping: ["time.js"],
+            from: directories.source, into: directories.destination
+        )
+
+        #expect(outcome.failures.isEmpty)
+        #expect(try text(directories.destination, "datetime.js") == "new datetime.js")
+        #expect(try text(directories.destination, "time.js") == "custom time.js")
+        let backups = try FileManager.default.contentsOfDirectory(atPath: directories.destination.path)
+            .filter { $0.hasPrefix("datetime.js.backup-") }
+        #expect(backups.count == 1)
+        #expect(try text(directories.destination, backups[0]) == "custom datetime.js")
+        #expect(outcome.report.conflicts.isEmpty)
+        let states = Dictionary(uniqueKeysWithValues: outcome.report.statuses.map { ($0.fileName, $0.state) })
+        #expect(states["datetime.js"] == .bundledCurrent)
+        #expect(states["time.js"] == .updateKept)
+    }
+
+    @Test
+    func aKeptFileIsAskedAgainOnlyForANewerBundledVersion() throws {
+        let directories = try makeTwoConflicts()
+        defer { try? FileManager.default.removeItem(at: directories.root) }
+        try DefaultExtensionInstaller.applyUpdateChoices(
+            updating: [], keeping: ["datetime.js", "time.js"],
+            from: directories.source, into: directories.destination
+        )
+        // Reinstalling the same myim asks nothing
+        #expect(try DefaultExtensionInstaller.installIfNeeded(
+            from: directories.source, into: directories.destination
+        ).conflicts.isEmpty)
+
+        try Data("newer time.js".utf8).write(to: directories.source.appendingPathComponent("time.js"))
+        let report = try DefaultExtensionInstaller.installIfNeeded(
+            from: directories.source, into: directories.destination
+        )
+        #expect(report.conflicts.map(\.fileName) == ["time.js"])
+        #expect(try text(directories.destination, "time.js") == "custom time.js")
+    }
+
+    /// Not answering, or an update that failed, is not taken for keeping
+    @Test
+    func aFailedUpdateIsNotKept() throws {
+        let directories = try makeTwoConflicts()
+        defer { try? FileManager.default.removeItem(at: directories.root) }
+        let local = directories.destination.appendingPathComponent("datetime.js")
+        // The local file cannot be replaced
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directories.destination.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directories.destination.path)
+        }
+
+        let outcome = try DefaultExtensionInstaller.applyUpdateChoices(
+            updating: ["datetime.js"], keeping: [],
+            from: directories.source, into: directories.destination
+        )
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directories.destination.path)
+
+        #expect(outcome.failures.count == 1)
+        #expect(try String(contentsOf: local, encoding: .utf8) == "custom datetime.js")
+        #expect(Set(try DefaultExtensionInstaller.installIfNeeded(
+            from: directories.source, into: directories.destination
+        ).conflicts.map(\.fileName)) == ["datetime.js", "time.js"])
+    }
+
+    /// A file edited back to the bundled version while the dialog was open
+    /// is no longer in conflict and is left alone
+    @Test
+    func onlyFilesStillInConflictAreChanged() throws {
+        let directories = try makeTwoConflicts()
+        defer { try? FileManager.default.removeItem(at: directories.root) }
+        try Data("new time.js".utf8).write(to: directories.destination.appendingPathComponent("time.js"))
+
+        let outcome = try DefaultExtensionInstaller.applyUpdateChoices(
+            updating: ["time.js", "../outside.js", "user.js"], keeping: ["datetime.js"],
+            from: directories.source, into: directories.destination
+        )
+
+        #expect(outcome.failures.isEmpty)
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: directories.destination.path)
+            .contains { $0.hasPrefix("time.js.backup-") })
+        let states = Dictionary(uniqueKeysWithValues: outcome.report.statuses.map { ($0.fileName, $0.state) })
+        #expect(states["time.js"] == .bundledCurrent)
+        #expect(states["datetime.js"] == .updateKept)
+    }
+
+    @Test
+    func theDialogIsShownOnceOnTheScreenAndNotWhileComposing() {
+        typealias Prompt = DefaultExtensionUpdatePrompt
+        func action(
+            _ conflicts: [String], presented: Bool = false, presenting: Bool = false,
+            console: Bool = true, composing: Bool = false
+        ) -> Prompt.Action {
+            Prompt.action(conflicts: conflicts, hasPresented: presented, isPresenting: presenting,
+                          isSessionOnConsole: console, isComposing: composing)
+        }
+        #expect(action(["time.js", "datetime.js"]) == .present(["datetime.js", "time.js"]))
+        #expect(action([]) == .none)
+        #expect(action(["time.js"], presented: true) == .none)
+        #expect(action(["time.js"], presenting: true) == .none)
+        #expect(action(["time.js"], console: false) == .waitForSession)
+        #expect(action(["time.js"], composing: true) == .retryLater)
+        #expect(action([], console: false) == .none)
+    }
+
     private func makeDirectories() throws -> (
         root: URL,
         source: URL,

@@ -19,6 +19,16 @@ final class JavaScriptExtensionSettingsController: NSObject {
         self.client = client
     }
 
+    /// Whether the update dialog is open, so another is not opened
+    var isPresentingUpdates: Bool { isPresentingUpdateConfirmation }
+
+    /// Opens the list with the update dialog for the bundled extensions in
+    /// conflict, as at launch after an update of myim
+    func offerUpdates() {
+        shouldOfferUpdateConfirmation = true
+        show()
+    }
+
     func show() {
         let isNewPresentation = panel?.isVisible != true
         let panel = panel ?? makePanel()
@@ -30,6 +40,8 @@ final class JavaScriptExtensionSettingsController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         panel.center()
         panel.makeKeyAndOrderFront(nil)
+        // Shown even when macOS keeps another app active, as at launch
+        panel.orderFrontRegardless()
     }
 
     @objc
@@ -136,6 +148,9 @@ final class JavaScriptExtensionSettingsController: NSObject {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.level = .normal
+        // Opened on the Space in use, also over an app in full screen, as
+        // when the update dialog opens by itself at launch
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.minSize = NSSize(width: 640, height: 300)
 
         let root = NSStackView()
@@ -316,25 +331,52 @@ final class JavaScriptExtensionSettingsController: NSObject {
               !isPresentingUpdateConfirmation,
               let panel else { return }
         isPresentingUpdateConfirmation = true
-        let fileNames = Set(conflicts.map(\.fileName))
+        let fileNames = conflicts.map(\.fileName).sorted()
         let alert = NSAlert()
         alert.messageText = "標準JavaScript拡張を更新しますか"
         alert.informativeText = """
-        ローカルで変更された標準拡張に更新があります
-
-        \(fileNames.sorted().joined(separator: "\n"))
-
-        更新すると同梱の新しい内容に置き換え、現在のファイルをバックアップします
-        更新しない場合は現在の内容を維持します
+        ローカルで変更された標準拡張に、同梱の新しい版があります
+        チェックしたファイルは新しい版に置き換え、現在のファイルを同じフォルダにバックアップします
+        チェックを外したファイルは現在の内容を維持し、同じ版では再確認しません
         """
-        alert.addButton(withTitle: "更新する")
-        alert.addButton(withTitle: "更新しない")
+        let choices = NSStackView()
+        choices.orientation = .vertical
+        choices.alignment = .leading
+        choices.spacing = 4
+        let boxes = fileNames.map { fileName in
+            let box = NSButton(checkboxWithTitle: fileName, target: nil, action: nil)
+            box.state = .on
+            choices.addArrangedSubview(box)
+            return (fileName, box)
+        }
+        choices.frame = NSRect(origin: .zero, size: choices.fittingSize)
+        alert.accessoryView = choices
+        // The dialog can open by itself while the user types elsewhere,
+        // so Return does not apply it; only a click does
+        alert.addButton(withTitle: "適用").keyEquivalent = ""
+        alert.addButton(withTitle: "後で")
         alert.beginSheetModal(for: panel) { [weak self] response in
             guard let self else { return }
-            self.isPresentingUpdateConfirmation = false
-            let resolution: DefaultExtensionConflictResolution =
-                response == .alertFirstButtonReturn ? .update : .keep
-            self.resolveExtensions(fileNames, as: resolution)
+            // Not answering changes nothing; it is asked again next time
+            guard response == .alertFirstButtonReturn else {
+                self.isPresentingUpdateConfirmation = false
+                return
+            }
+            let updating = Set(boxes.filter { $0.1.state == .on }.map(\.0))
+            let keeping = Set(fileNames).subtracting(updating)
+            Task { [weak self] in
+                guard let self else { return }
+                let error = await self.client.applyExtensionUpdateChoices(
+                    updating: updating,
+                    keeping: keeping
+                )
+                await MainActor.run {
+                    self.isPresentingUpdateConfirmation = false
+                    self.updateError = error
+                    self.selectedUpdateFileNames.removeAll()
+                    self.refresh()
+                }
+            }
         }
     }
 

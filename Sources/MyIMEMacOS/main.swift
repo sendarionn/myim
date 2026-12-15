@@ -41,6 +41,11 @@ if let command = CommandLine.arguments.dropFirst().first {
                     ]
                 )
             }
+            // Asked in the dialog when myim next starts on the screen
+            let conflicts = JavaScriptExtensionClient.defaultExtensionConflicts()
+            if !conflicts.isEmpty {
+                print("DEFAULT_EXTENSION_UPDATES_PENDING=\(conflicts.joined(separator: ","))")
+            }
         case "--verify-panel-runtime":
             try InputPanelRuntimeVerifier.verify()
         default:
@@ -76,6 +81,7 @@ MainThreadStallMonitor.shared.start()
 BrowserActivePageMonitor.shared.start()
 MyIMFeatureShortcut.removeRetiredSettings()
 SelectionServiceShortcutStore.setDefaultOnce()
+MainActor.assumeIsolated { DefaultExtensionUpdatePrompter.shared.start() }
 
 withExtendedLifetime((server, passwordInputSourceRecovery)) {
     application.run()

@@ -144,6 +144,43 @@ actor JavaScriptExtensionClient {
             + failures.joined(separator: "\n")
     }
 
+    /// The bundled extensions edited locally that have a newer bundled
+    /// version, after the usual automatic updates
+    nonisolated static func defaultExtensionConflicts() -> [String] {
+        guard let destination = userExtensionDirectory else { return [] }
+        return extensionUpdateStates(in: destination)
+            .filter { $0.value == .updateAvailable }
+            .map(\.key)
+            .sorted()
+    }
+
+    /// The choices of the update dialog; the host reads the files again,
+    /// so an updated extension is used from the next candidates
+    func applyExtensionUpdateChoices(
+        updating: Set<String>,
+        keeping: Set<String>
+    ) -> String? {
+        guard let source = Self.builtInExtensionDirectory,
+              let destination = Self.userExtensionDirectory else {
+            return "拡張フォルダが見つかりません"
+        }
+        let failures: [String]
+        do {
+            failures = try DefaultExtensionInstaller.applyUpdateChoices(
+                updating: updating,
+                keeping: keeping,
+                from: source,
+                into: destination
+            ).failures
+        } catch {
+            failures = [error.localizedDescription]
+        }
+        reload()
+        guard !failures.isEmpty else { return nil }
+        return "JavaScript拡張を更新できませんでした\n"
+            + failures.joined(separator: "\n")
+    }
+
     func reload() {
         latestStatuses.removeAll()
         latestRuntimeError = nil
