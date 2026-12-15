@@ -268,6 +268,76 @@ struct StandardConversionCandidateSourceTests {
         #expect(!candidates.contains { $0.storageText == "10/31(土)" })
     }
 
+    /// A dynamic date chosen on one day, learned as the app learns it, is
+    /// not offered on the next day; the chosen format comes first with the
+    /// next day's value
+    @Test(arguments: [
+        ("kyou", 0, "今日"),
+        ("ashita", 1, "明日"),
+        ("kinou", -1, "昨日")
+    ])
+    func dynamicDateChosenOnOneDayIsNotOfferedOnTheNext(
+        reading: String,
+        offset: Int,
+        word: String
+    ) throws {
+        func javaScriptCandidates(baseDay: Int) -> [JavaScriptExtensionCandidate] {
+            // December 2026 starts on a Tuesday
+            let day = baseDay + offset
+            let weekday = ["火", "水", "木", "金", "土", "日", "月"][(day - 1) % 7]
+            return [
+                .init(
+                    value: String(format: "202612%02d", day),
+                    kind: .dynamicDateTime,
+                    preferenceID: "dynamic_date:\(reading):YYYYMMDD"
+                ),
+                .init(
+                    value: "12/\(day)(\(weekday))",
+                    kind: .dynamicDateTime,
+                    preferenceID: "dynamic_date:\(reading):M/D(E)"
+                )
+            ]
+        }
+        let source = makeSource(basicEntries: [
+            DictionaryEntry(reading: reading, candidates: [word])
+        ])
+        var history = CandidateSelectionHistory()
+        func candidates(baseDay: Int) -> [Candidate] {
+            source.candidates(for: .init(
+                input: reading,
+                conversionReading: reading,
+                javaScriptCandidates: javaScriptCandidates(baseDay: baseDay),
+                selectionHistory: history
+            ))
+        }
+
+        let firstDay = candidates(baseDay: 15)
+        let chosen = try #require(firstDay.first {
+            $0.dynamicPreferenceID == "dynamic_date:\(reading):M/D(E)"
+        })
+        let chosenValue = chosen.storageText
+        // As InputController records a candidate without selection history
+        #expect(!chosen.allowsSelectionHistory)
+        history.record(try #require(chosen.selectionHistoryValue), readings: [])
+        history.record(word, reading: reading)
+        history.record(try #require(chosen.selectionHistoryValue), readings: [])
+        history = try JSONDecoder().decode(
+            CandidateSelectionHistory.self,
+            from: JSONEncoder().encode(history)
+        )
+        #expect(!history.recordedCandidates(for: reading).contains(chosenValue))
+
+        let nextDay = candidates(baseDay: 16).map(\.storageText)
+        let expected = javaScriptCandidates(baseDay: 16).map(\.value)
+        #expect(nextDay.first == expected[1])
+        #expect(nextDay.contains(expected[0]))
+        #expect(!nextDay.contains(chosenValue))
+        #expect(!nextDay.contains(
+            javaScriptCandidates(baseDay: 15)[0].value
+        ))
+        #expect(nextDay.contains(word))
+    }
+
     @Test
     func ordersNormalAndDynamicCandidatesByTheirSharedLastUse() throws {
         var history = CandidateSelectionHistory()
