@@ -127,10 +127,21 @@ struct MyIMShortcut {
     }
 
     init?(storageValue: String) {
-        let parts = storageValue.split(separator: "+").map(String.init)
-        guard let key = parts.last, !key.isEmpty else { return nil }
+        // The key "+" is stored after the separator, as in "option++"
+        let key: String
+        let modifierParts: [String]
+        if storageValue == "+" || storageValue.hasSuffix("++") {
+            key = "+"
+            modifierParts = storageValue.dropLast(2)
+                .split(separator: "+").map(String.init)
+        } else {
+            var parts = storageValue.split(separator: "+").map(String.init)
+            guard let last = parts.popLast(), !last.isEmpty else { return nil }
+            key = last
+            modifierParts = parts
+        }
         var modifiers: NSEvent.ModifierFlags = []
-        for part in parts.dropLast() {
+        for part in modifierParts {
             switch part {
             case "command": modifiers.insert(.command)
             case "option": modifiers.insert(.option)

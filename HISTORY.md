@@ -4003,6 +4003,12 @@
 - Self-hosted Runner（Apple SiliconのMac、ラベル`self-hosted`・`macOS`・`ARM64`）でClaude Codeを実行できるか確かめるため、手動実行だけの`.github/workflows/runner-test.yml`（Runner Test）を追加した。CPUアーキテクチャ、Swift、Gitのバージョンを出し、PATHに`$HOME/.local/bin`と`/opt/homebrew/bin`を加えて`claude --version`と`claude -p "OKとだけ回答してください"`を実行する。いずれかのコマンドが失敗するとジョブも失敗する
 - トークンの権限は付けず（`permissions: {}`）、リポジトリのチェックアウトもしない。認証はRunnerのMacに保存済みのClaude Codeのログインを使い、認証情報や環境変数はログに出さない。アプリ本体と既存の設定は変更していない
 
+### ショートカットの「+」キー
+
+- 機能のショートカットに「+」キーを設定すると、保存値「option++」を「+」で分割したときに空の要素が除かれ、修飾キー名がキーとして復元されていたため、末尾が「++」の保存値をキー「+」と修飾キーとして復元する
+- 保存形式は従来どおりとし、既存の設定値は変更しない
+- テストと実機確認は依頼の対象外で未実施
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する
