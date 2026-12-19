@@ -23,6 +23,8 @@ public struct InputFeatureSettings {
             "PasswordInputSourceRecoveryEnabled"
         static let disabledImportedDictionaries = "DisabledImportedDictionaries"
         static let selectionBracketClipboard = "SelectionBracketClipboardEnabled"
+        static let selectionReconversionClipboard =
+            "SelectionReconversionClipboardEnabled"
         /// Pages without the next input, which the browser extension took
         /// over
         static let retiredNextInputExclusionURLs = "NextInputExclusionURLs"
@@ -123,6 +125,26 @@ public struct InputFeatureSettings {
                 setFlag(Key.selectionBracketClipboard, newValue)
             } else {
                 defaults.removeObject(forKey: Key.selectionBracketClipboard)
+            }
+        }
+    }
+
+    /// Whether selections the application does not give the input method
+    /// are reconverted by copying them and pasting the chosen candidate; nil
+    /// until asked the first time it would be used. Asked apart from the
+    /// brackets, whose consent covered them alone
+    public var selectionReconversionClipboardConsent: Bool? {
+        get {
+            guard defaults.object(forKey: Key.selectionReconversionClipboard) != nil else {
+                return nil
+            }
+            return defaults.bool(forKey: Key.selectionReconversionClipboard)
+        }
+        nonmutating set {
+            if let newValue {
+                setFlag(Key.selectionReconversionClipboard, newValue)
+            } else {
+                defaults.removeObject(forKey: Key.selectionReconversionClipboard)
             }
         }
     }

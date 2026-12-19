@@ -45,7 +45,7 @@ class ReconversionShortcutTests(unittest.TestCase):
         self.assertLess(branch.index("dismissNextInputCandidates"),
                         branch.index("recordCommittedInput("))
         self.assertIn("} else if", branch[:branch.index("recordCommittedInput(")])
-        begin = self.body("private func beginReconversionIfPossible(")
+        begin = self.body("private func beginReconversion(of ")
         self.assertLess(begin.index("dismissNextInputCandidates"),
                         begin.index("reconversionOriginal = candidate"))
 
@@ -65,7 +65,7 @@ class ReconversionReadingChoiceTests(unittest.TestCase):
         return self.controller[start:self.controller.index("\n    }\n", start)]
 
     def test_the_first_input_is_not_taken_without_a_choice(self):
-        begin = self.body("private func beginReconversionIfPossible(")
+        begin = self.body("private func beginReconversion(of ")
         self.assertNotIn("readings.first", begin)
         self.assertIn("ReconversionReadingChoice.start(", begin)
         self.assertIn("case let .choose(choice):", begin)

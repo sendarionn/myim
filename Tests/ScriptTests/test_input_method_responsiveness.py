@@ -159,9 +159,9 @@ class BookmarkPanelKeyCaptureTests(unittest.TestCase):
             if line.strip().startswith("signature: 0x")
         ]
         self.assertEqual(len(signatures), len(set(signatures)))
-        # The bracket choice, the input history, the bookmark search and
-        # the map
-        self.assertEqual(len(signatures), 4)
+        # The bracket choice, the reconversion through the clipboard, the
+        # input history, the bookmark search and the map
+        self.assertEqual(len(signatures), 5)
 
     def test_the_panel_opens_only_with_every_key_taken(self):
         begin = self.body("private func beginBookmarkSearch(")
@@ -403,7 +403,7 @@ class SelectionBracketClipboardRouteTests(unittest.TestCase):
         self.assertLess(copy.index("guard copy.pasteSource != nil else {"),
                         copy.index("completion(.success(copy))"))
         self.assertIn(".rejected(.unclearBoundary)", copy)
-        formats = self.body(self.route, "private static func wrappedFormats(")
+        formats = self.body(self.route, "private static func editedFormats(")
         self.assertIn("guard let source = copy.pasteSource", formats)
         self.assertNotIn("copy.plainText", formats)
         self.assertNotIn("copy.html", formats)

@@ -37,7 +37,7 @@ private final class CalendarDayTrackingView: NSView {
     }
 }
 
-private final class CalendarGridView: NSView {
+private final class CalendarGridView: NSView, NSTextFieldDelegate {
     var confirmAction: (() -> Void)?
     var cancelAction: (() -> Void)?
     var passthroughAction: ((NSEvent) -> Void)?
@@ -69,6 +69,10 @@ private final class CalendarGridView: NSView {
     private let dayTrackingView = CalendarDayTrackingView()
     /// The day the mouse was pressed on, while the button is held
     private var dragAnchorDate: Date?
+    /// The Esc that cancelled the year and month input, so the same key
+    /// reaching the grid by another route does not also close the panel
+    private var cancelledEscapeTimestamp: TimeInterval?
+    private var isEditingYearMonth: Bool { !yearField.isHidden }
     var isDragging: Bool { dragAnchorDate != nil }
 
     override var acceptsFirstResponder: Bool { true }
@@ -96,6 +100,7 @@ private final class CalendarGridView: NSView {
             field.isHidden = true
             field.target = self
             field.action = #selector(applyEnteredYearMonth)
+            field.delegate = self
             addSubview(field)
         }
         yearField.placeholderString = "年"
@@ -155,6 +160,10 @@ private final class CalendarGridView: NSView {
     required init?(coder: NSCoder) { nil }
 
     func setDate(_ date: Date, range: CalendarDateRangeSelection? = nil) {
+        // A year and month input left open when the panel closed does not
+        // come back with the next display
+        endYearMonthInput()
+        cancelledEscapeTimestamp = nil
         self.range = range
         selectedDate = range?.focusDate ?? date
         displayedMonth = CalendarGridNavigator.monthStart(
@@ -281,7 +290,7 @@ private final class CalendarGridView: NSView {
         case 36, 76:
             confirmAction?()
         case 53:
-            handleEscape()
+            handleEscape(event)
         case 123, 124:
             let direction = event.keyCode == 123 ? -1 : 1
             if event.modifierFlags.contains(.option) {
@@ -316,9 +325,19 @@ private final class CalendarGridView: NSView {
         }
     }
 
-    /// Esc clears a range back to the day it started from and closes the
-    /// calendar only when no range is chosen
-    func handleEscape() {
+    /// Esc first cancels the year and month input, then clears a range back
+    /// to the day it started from, and closes the calendar only when no
+    /// range is chosen
+    func handleEscape(_ event: NSEvent? = nil) {
+        let timestamp = (event ?? NSApp.currentEvent)?.timestamp
+        if let timestamp, timestamp == cancelledEscapeTimestamp {
+            return
+        }
+        if isEditingYearMonth {
+            cancelledEscapeTimestamp = timestamp
+            cancelYearMonthInput()
+            return
+        }
         switch CalendarEscapeAction.action(for: range) {
         case let .clearRange(anchor):
             range = nil
@@ -425,6 +444,37 @@ private final class CalendarGridView: NSView {
         applyEnteredYearMonth()
     }
 
+    /// Esc in a field arrives here from the field editor and stops there,
+    /// so it neither reaches the panel nor the app being typed into
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else {
+            return false
+        }
+        handleEscape()
+        return true
+    }
+
+    /// Discards the typed year and month; the month, day and range shown
+    /// before the input stay
+    private func cancelYearMonthInput() {
+        yearField.abortEditing()
+        monthField.abortEditing()
+        endYearMonthInput()
+        window?.makeFirstResponder(self)
+        reload()
+    }
+
+    private func endYearMonthInput() {
+        titleLabel.isHidden = false
+        yearField.isHidden = true
+        monthField.isHidden = true
+        applyDateButton.isHidden = true
+    }
+
     @objc private func applyEnteredYearMonth() {
         guard let year = Int(yearField.stringValue),
               let month = Int(monthField.stringValue),
@@ -438,10 +488,7 @@ private final class CalendarGridView: NSView {
         range = nil
         selectedDate = move.date
         displayedMonth = move.displayedMonth
-        titleLabel.isHidden = false
-        yearField.isHidden = true
-        monthField.isHidden = true
-        applyDateButton.isHidden = true
+        endYearMonthInput()
         window?.makeFirstResponder(self)
         reload()
     }

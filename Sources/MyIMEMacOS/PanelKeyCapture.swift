@@ -47,6 +47,19 @@ final class PanelKeyCapture {
         handler: { InputController.handleSelectionBracketCommand($0) }
     )
 
+    /// The candidates of a selection reconverted through the clipboard,
+    /// with no marked text in the document; Space moves through them as in
+    /// any conversion
+    static let clipboardReconversion = PanelKeyCapture(
+        category: "clipboard-reconversion",
+        signature: 0x4D_59_52_43,
+        keys: navigationKeys + [
+            (kVK_Space, 0, .next),
+            (kVK_Space, shiftKey, .previous)
+        ],
+        handler: { InputController.handleClipboardReconversionCommand($0) }
+    )
+
     static let inputHistory = PanelKeyCapture(
         category: "input-history",
         signature: 0x4D_59_49_48,

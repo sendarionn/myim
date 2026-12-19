@@ -60,6 +60,38 @@ public enum SelectionBracketClipboard {
             != lineEndingsUnified(inputMethodText)
     }
 
+    /// Where a reconversion reads the selection from
+    public enum SelectionSource: Equatable, Sendable {
+        /// The text the input method was given, which accessibility agrees
+        /// with or cannot tell
+        case inputMethod(String)
+        /// The selection is copied instead
+        case clipboard
+        /// Accessibility reads no selection in the field
+        case noSelection
+    }
+
+    /// The input method's selection is used unless it is missing, white
+    /// space alone, or not the one accessibility reads; a missing one is
+    /// copied unless accessibility says nothing is selected
+    public static func reconversionSource(
+        inputMethodText: String?,
+        accessibilityText: String?,
+        accessibilityCharacterCount: Int?
+    ) -> SelectionSource {
+        if let inputMethodText, SelectionBracketWrapper.canWrap(inputMethodText) {
+            return selectionDiffers(
+                inputMethodText: inputMethodText,
+                accessibilityText: accessibilityText,
+                accessibilityCharacterCount: accessibilityCharacterCount
+            ) ? .clipboard : .inputMethod(inputMethodText)
+        }
+        if accessibilityText?.isEmpty == true, accessibilityCharacterCount != 0 {
+            return .noSelection
+        }
+        return .clipboard
+    }
+
     private static func lineEndingsUnified(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -246,6 +278,128 @@ public enum SelectionBracketClipboard {
             at: first.location
         )
         return result
+    }
+
+    // MARK: Replacing
+
+    /// What is pasted in place of a copied selection: the selection in
+    /// brackets, or other text such as a reconverted candidate
+    public enum Edit: Equatable, Sendable {
+        case wrap(SelectionBracketPair)
+        case replace(String)
+    }
+
+    public static func editedPlainText(_ text: String, by edit: Edit) -> String? {
+        switch edit {
+        case let .wrap(pair): wrappedPlainText(text, in: pair)
+        case let .replace(replacement): replacedPlainText(text, with: replacement)
+        }
+    }
+
+    public static func editedHTML(_ html: String, plainText: String, by edit: Edit) -> String? {
+        switch edit {
+        case let .wrap(pair): wrappedHTML(html, plainText: plainText, in: pair)
+        case let .replace(replacement):
+            replacedHTML(html, plainText: plainText, with: replacement)
+        }
+    }
+
+    public static func editedAttributedText(
+        _ text: NSAttributedString,
+        plainText: String,
+        by edit: Edit
+    ) -> NSAttributedString? {
+        switch edit {
+        case let .wrap(pair):
+            wrappedAttributedText(text, plainText: plainText, in: pair)
+        case let .replace(replacement):
+            replacedAttributedText(text, plainText: plainText, with: replacement)
+        }
+    }
+
+    /// The text with all of it but the white space at either end replaced
+    public static func replacedPlainText(
+        _ text: String,
+        with replacement: String
+    ) -> String? {
+        guard !replacement.isEmpty,
+              let first = text.firstIndex(where: { !$0.isWhitespace }),
+              let last = text.lastIndex(where: { !$0.isWhitespace }) else {
+            return nil
+        }
+        return String(text[..<first]) + replacement
+            + String(text[text.index(after: last)...])
+    }
+
+    /// The selection with its text replaced inside the element holding it,
+    /// so the replacement takes its formatting. Nil when the text is not in
+    /// one run of characters, as when part of it has other formatting, or
+    /// the HTML is not what `wrappedHTML` reads
+    public static func replacedHTML(
+        _ html: String,
+        plainText: String,
+        with replacement: String
+    ) -> String? {
+        let characters = Array(html)
+        guard !replacement.isEmpty,
+              let units = textUnits(in: characters) else { return nil }
+        let text = units.map(\.text).joined()
+        guard withoutWhiteSpace(text) == withoutWhiteSpace(plainText),
+              let first = units.firstIndex(where: { !isWhiteSpace($0.text) }),
+              let last = units.lastIndex(where: { !isWhiteSpace($0.text) }) else {
+            return nil
+        }
+        // A tag or comment inside the text would be lost with it
+        for index in first..<last where units[index].end != units[index + 1].start {
+            return nil
+        }
+        return withoutIdentifiers(
+            String(characters[..<units[first].start]) + escapedHTML(replacement)
+                + String(characters[units[last].end...])
+        )
+    }
+
+    /// The formatted text with its text replaced, taking the formatting it
+    /// had; nil when that formatting changes partway
+    public static func replacedAttributedText(
+        _ text: NSAttributedString,
+        plainText: String,
+        with replacement: String
+    ) -> NSAttributedString? {
+        let string = text.string as NSString
+        guard !replacement.isEmpty,
+              withoutWhiteSpace(text.string) == withoutWhiteSpace(plainText),
+              !containsAttachment(text) else { return nil }
+        let whiteSpace = CharacterSet.whitespacesAndNewlines.inverted
+        let first = string.rangeOfCharacter(from: whiteSpace)
+        let last = string.rangeOfCharacter(from: whiteSpace, options: .backwards)
+        guard first.location != NSNotFound, last.location != NSNotFound else {
+            return nil
+        }
+        let range = NSRange(
+            location: first.location,
+            length: NSMaxRange(last) - first.location
+        )
+        var effective = NSRange(location: NSNotFound, length: 0)
+        let attributes = text.attributes(
+            at: range.location,
+            longestEffectiveRange: &effective,
+            in: range
+        )
+        guard effective == range else { return nil }
+        let result = NSMutableAttributedString(attributedString: text)
+        result.replaceCharacters(
+            in: range,
+            with: NSAttributedString(string: replacement, attributes: attributes)
+        )
+        return result
+    }
+
+    private static func escapedHTML(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     // MARK: Types

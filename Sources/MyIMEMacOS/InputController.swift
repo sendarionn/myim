@@ -157,6 +157,13 @@ final class InputController: IMKInputController {
     private var inputHistorySelection: Int?
     /// The inputs offered for the reconverted text before converting it
     private var reconversionReadingChoice: ReconversionReadingChoice?
+    /// A selection the application does not give the input method,
+    /// reconverted in the candidate panel alone until a candidate is pasted
+    private var clipboardReconversion: ClipboardReconversion?
+    /// Counts the starts of reading the selection for a reconversion, so a
+    /// result of one ended since is dropped
+    private var selectionReconversionGeneration: UInt = 0
+    private var isReadingSelectionForReconversion = false
     /// The input and the English correction F9 or F10 last converted
     private var inputFormEnglishCorrection: (input: String, word: String, reading: String)?
     private var fuzzyCandidateSession = FuzzyCandidateSession()
@@ -551,6 +558,10 @@ final class InputController: IMKInputController {
            !Self.isClipboardCommand(event) {
             finishSelectionBracketChoice()
         }
+        if isReadingSelectionForReconversion,
+           !Self.isClipboardCommand(event) {
+            finishClipboardReconversion()
+        }
         trace(
             "keyDown",
             sender: sender,
@@ -575,6 +586,11 @@ final class InputController: IMKInputController {
 
         if reconversionReadingChoice != nil {
             return handleReconversionReadingKey(event, client: sender)
+        }
+
+        if clipboardReconversion != nil,
+           let handled = handleClipboardReconversionKey(event, client: sender) {
+            return handled
         }
 
         if isEmojiShortcut(event) {
@@ -1491,6 +1507,8 @@ final class InputController: IMKInputController {
                     == .accessibilityPermissionRequired,
             selectionBracketClipboard:
                 Self.featureSettings.selectionBracketClipboardConsent == true,
+            selectionReconversionClipboard:
+                Self.featureSettings.selectionReconversionClipboardConsent == true,
             externalInformationPanel: Self.featureSettings.isExternalInformationPanelEnabled,
             systemDictionaryPreview: Self.featureSettings.isSystemDictionaryPreviewEnabled,
             webSearch: Self.featureSettings.isWebSearchEnabled,
@@ -1529,6 +1547,9 @@ final class InputController: IMKInputController {
             ),
             toggleSelectionBracketClipboard: #selector(
                 toggleSelectionBracketClipboard(_:)
+            ),
+            toggleSelectionReconversionClipboard: #selector(
+                toggleSelectionReconversionClipboard(_:)
             ),
             clearNextInputHistory: #selector(clearNextInputPredictionHistory(_:)),
             clearInputHistory: #selector(clearInputHistory(_:)),
@@ -2021,6 +2042,7 @@ final class InputController: IMKInputController {
         CandidateDeletionGlobalHotKey.shared.deactivate()
         EmojiGlobalHotKey.shared.deactivate()
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         finishInputHistory()
         if Self.activeController === self {
             Self.activeController = nil
@@ -2231,6 +2253,19 @@ final class InputController: IMKInputController {
             current: Self.featureSettings.selectionBracketClipboardConsent == true
         )
         Self.featureSettings.selectionBracketClipboardConsent = enabled
+        if enabled {
+            SelectionBracketClipboardRoute.requestPermissions()
+        }
+        refreshSettingsWindow()
+    }
+
+    @objc
+    private func toggleSelectionReconversionClipboard(_ sender: Any?) {
+        let enabled = checkboxValue(
+            sender,
+            current: Self.featureSettings.selectionReconversionClipboardConsent == true
+        )
+        Self.featureSettings.selectionReconversionClipboardConsent = enabled
         if enabled {
             SelectionBracketClipboardRoute.requestPermissions()
         }
@@ -2798,8 +2833,58 @@ final class InputController: IMKInputController {
         return selectCandidate(index: nextIndex, client: sender)
     }
 
+    /// An application can give the input method a selection other than the
+    /// one shown, or none: Google Docs gives white space or the text copied
+    /// last. The selection is first compared with the one accessibility
+    /// reads; a missing or different one is reconverted through the
+    /// clipboard, which asks for its use and permissions when they are
+    /// missing. Without the accessibility permission a given selection is
+    /// reconverted as given
     private func beginReconversionIfPossible(client sender: Any) -> Bool {
-        guard let candidate = selectedText(from: sender) else { return false }
+        finishClipboardReconversion()
+        let inputMethodText = selectedText(from: sender)
+        guard let application = NSWorkspace.shared.frontmostApplication,
+              application.processIdentifier
+                != ProcessInfo.processInfo.processIdentifier else {
+            guard let inputMethodText else { return false }
+            return beginReconversion(of: inputMethodText, client: sender)
+        }
+        let generation = selectionReconversionGeneration
+        // A key typed meanwhile ends the check, as it ends the copy
+        isReadingSelectionForReconversion = true
+        SelectionBracketClipboardRoute.reconversionSource(
+            inputMethodText: inputMethodText,
+            processIdentifier: application.processIdentifier
+        ) { [weak self] source in
+            guard let self,
+                  self.selectionReconversionGeneration == generation else {
+                return
+            }
+            self.isReadingSelectionForReconversion = false
+            let client = self.activeInputClient ?? sender
+            switch source {
+            case let .inputMethod(text):
+                // The selection changed, or typing began, while it was
+                // checked
+                guard self.inputBuffer.isEmpty,
+                      self.reconversionOriginal == nil,
+                      self.selectedText(from: client) == text else {
+                    return
+                }
+                _ = self.beginReconversion(of: text, client: client)
+            case .clipboard:
+                Self.lifecycleLogger.notice(
+                    "reconversion selection read through the clipboard"
+                )
+                self.beginClipboardReconversion(client: client)
+            case .noSelection, nil:
+                return
+            }
+        }
+        return true
+    }
+
+    private func beginReconversion(of candidate: String, client sender: Any) -> Bool {
         let start = ReconversionReadingChoice.start(
             readings: reconversionReadings(for: candidate)
         )
@@ -2929,6 +3014,336 @@ final class InputController: IMKInputController {
         primaryCandidatePanel.hide()
     }
 
+    // MARK: Reconversion through the clipboard
+
+    /// The selection copied for a reconversion, its input while one is
+    /// chosen, and then its candidates
+    private final class ClipboardReconversion {
+        let route: SelectionBracketClipboardRoute
+        let original: String
+        var readingChoice: ReconversionReadingChoice?
+        var reading = ""
+        var candidates: [Candidate] = []
+        var selectedIndex = 0
+
+        init(route: SelectionBracketClipboardRoute, original: String) {
+            self.route = route
+            self.original = original
+        }
+    }
+
+    /// The controller whose reconversion the captured keys operate
+    private static weak var clipboardReconversionController: InputController?
+
+    /// Copies the selection to read it; the clipboard is put back before
+    /// the candidates are shown. The document is not touched until a
+    /// candidate is committed
+    private func beginClipboardReconversion(client sender: Any) {
+        guard inputBuffer.isEmpty,
+              reconversionOriginal == nil,
+              dictionaryRegistrationSession == nil,
+              sender is IMKTextInput,
+              !SecureInputDetector.isEnabled,
+              let application = NSWorkspace.shared.frontmostApplication,
+              application.processIdentifier
+                != ProcessInfo.processInfo.processIdentifier else {
+            NSSound.beep()
+            return
+        }
+        let readiness = SelectionBracketClipboardRoute.readiness(
+            for: .reconversion,
+            settings: Self.featureSettings
+        )
+        guard readiness == .ready else {
+            // Shown once the key has been handled
+            DispatchQueue.main.async {
+                SelectionBracketClipboardRoute.explain(
+                    readiness,
+                    for: .reconversion,
+                    settings: Self.featureSettings
+                )
+            }
+            return
+        }
+        selectionReconversionGeneration &+= 1
+        let generation = selectionReconversionGeneration
+        isReadingSelectionForReconversion = true
+        SelectionBracketClipboardRoute.begin(
+            processIdentifier: application.processIdentifier,
+            isCurrent: { [weak self] in
+                self?.selectionReconversionGeneration == generation
+            }
+        ) { [weak self] result in
+            guard let self,
+                  self.selectionReconversionGeneration == generation else {
+                if case let .success(route) = result { route.cancel() }
+                return
+            }
+            self.isReadingSelectionForReconversion = false
+            switch result {
+            case let .failure(failure):
+                Self.lifecycleLogger.notice(
+                    "clipboard reconversion not started reason=\(String(describing: failure), privacy: .public)"
+                )
+                NSSound.beep()
+            case let .success(route):
+                self.showClipboardReconversion(
+                    route,
+                    client: self.activeInputClient ?? sender
+                )
+            }
+        }
+    }
+
+    /// Offers the inputs of the copied text, or its candidates when it has
+    /// one input, in the candidate panel with its keys taken
+    private func showClipboardReconversion(
+        _ route: SelectionBracketClipboardRoute,
+        client sender: Any
+    ) {
+        let original = route.selectedText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // A selection over several lines is not one word to reconvert
+        let readings = original.contains(where: \.isNewline)
+            ? []
+            : reconversionReadings(for: original)
+        let start = ReconversionReadingChoice.start(readings: readings)
+        guard start != .none,
+              inputBuffer.isEmpty,
+              reconversionOriginal == nil else {
+            route.cancel()
+            NSSound.beep()
+            return
+        }
+        dismissNextInputCandidates(clearMarkedTextIn: nil)
+        finishSelectionBracketChoice()
+        finishInputHistory()
+        // The emoji, bookmark and map panels take the same keys while shown
+        if emojiWindow.isVisible {
+            toggleEmojiWindow(client: sender)
+        }
+        clearBookmarkSearch()
+        clearMapSearch()
+        guard PanelKeyCapture.clipboardReconversion.begin() else {
+            route.cancel()
+            NSSound.beep()
+            return
+        }
+        let session = ClipboardReconversion(route: route, original: original)
+        clipboardReconversion = session
+        Self.clipboardReconversionController = self
+        primaryCandidatePanel.onSelectionChanged = nil
+        route.onCancelledByClick = { [weak self] in
+            self?.finishClipboardReconversion()
+        }
+        switch start {
+        case .none:
+            finishClipboardReconversion()
+        case let .reconvert(reading):
+            showClipboardReconversionCandidates(for: reading, client: sender)
+        case let .choose(choice):
+            session.readingChoice = choice
+            showClipboardReconversionPanel(client: sender)
+        }
+    }
+
+    /// The candidates converted from the input as a reconversion marked in
+    /// the document would offer them first
+    private func clipboardReconversionCandidates(for reading: String) -> [Candidate] {
+        reloadUserDictionaryFromDiskIfNeeded()
+        let candidates = makeStandardConversionCandidateSource().candidates(for: .init(
+            input: reading,
+            conversionReading: reading,
+            englishCandidates: Self.featureSettings.isEnglishCompletionEnabled
+                ? englishCompletions(for: reading)
+                : [],
+            japaneseEnglishCandidates: Self.featureSettings.isJapaneseEnglishCandidatesEnabled
+                ? Self.japaneseEnglishDictionary.words(for: reading)
+                : [],
+            selectionHistory: candidateSelectionHistoryStore.snapshot,
+            learningEnabled: Self.diagnosticConfiguration.enables(.learning)
+        ))
+        return EmojiSearchCandidateFilter.withoutEmoji(candidates)
+    }
+
+    private func showClipboardReconversionCandidates(
+        for reading: String,
+        client sender: Any
+    ) {
+        guard let session = clipboardReconversion else { return }
+        let candidates = clipboardReconversionCandidates(for: reading)
+        guard !candidates.isEmpty else {
+            finishClipboardReconversion()
+            NSSound.beep()
+            return
+        }
+        session.readingChoice = nil
+        session.reading = reading
+        session.candidates = candidates
+        session.selectedIndex = 0
+        showClipboardReconversionPanel(client: sender)
+    }
+
+    /// A page of the inputs or candidates holding the selected one
+    private func showClipboardReconversionPanel(client sender: Any) {
+        guard let session = clipboardReconversion else { return }
+        let labels: [String]
+        let selectedIndex: Int
+        if let choice = session.readingChoice {
+            labels = choice.readings
+            selectedIndex = choice.selectedIndex
+        } else {
+            labels = session.candidates.map(\.displayText)
+            selectedIndex = session.selectedIndex
+        }
+        let pageRange = LinearCandidateNavigator.pageRange(
+            containing: selectedIndex,
+            pageSize: Self.maximumCandidateCount,
+            candidateCount: labels.count
+        )
+        primaryCandidatePanel.show(
+            candidates: Array(labels[pageRange]),
+            selectedIndex: selectedIndex - pageRange.lowerBound,
+            near: inputLocation(for: sender)
+        )
+    }
+
+    /// Keys taken as hot keys reach here instead of the application
+    static func handleClipboardReconversionCommand(_ key: PanelKeyCommand) {
+        guard let controller = clipboardReconversionController,
+              controller.clipboardReconversion != nil,
+              let client = controller.activeInputClient
+                ?? (controller.client() as Any?) else {
+            PanelKeyCapture.clipboardReconversion.end()
+            return
+        }
+        controller.handleClipboardReconversionCommand(key, client: client)
+    }
+
+    private func handleClipboardReconversionCommand(
+        _ key: PanelKeyCommand,
+        client sender: Any
+    ) {
+        guard let session = clipboardReconversion else { return }
+        let offset: Int
+        switch key {
+        case .previous, .backTab:
+            offset = -1
+        case .next, .tab:
+            offset = 1
+        case .apply:
+            if let reading = session.readingChoice?.selectedReading {
+                showClipboardReconversionCandidates(for: reading, client: sender)
+            } else {
+                commitClipboardReconversion()
+            }
+            return
+        case .cancel:
+            finishClipboardReconversion()
+            return
+        case .deleteBackward:
+            return
+        }
+        if session.readingChoice != nil {
+            session.readingChoice?.move(by: offset)
+        } else if !session.candidates.isEmpty {
+            let count = session.candidates.count
+            session.selectedIndex = (session.selectedIndex + offset + count) % count
+        }
+        showClipboardReconversionPanel(client: sender)
+    }
+
+    /// The panel's keys that reach here rather than the hot keys are
+    /// handled the same way; the shortcut again is taken, and any other key
+    /// ends the reconversion, leaving the document as it was, and is
+    /// handled as usual
+    private func handleClipboardReconversionKey(
+        _ event: NSEvent,
+        client sender: Any
+    ) -> Bool? {
+        let shift = event.modifierFlags.contains(.shift)
+        let command: PanelKeyCommand? = switch event.keyCode {
+        case 123, 126: .previous
+        case 124, 125: .next
+        case 48, 49: shift ? .previous : .next
+        case 36, 76: .apply
+        case 53: .cancel
+        default: nil
+        }
+        if let command,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            handleClipboardReconversionCommand(command, client: sender)
+            return true
+        }
+        if MyIMFeatureShortcut.reconversion.shortcut.matches(event) {
+            return true
+        }
+        finishClipboardReconversion()
+        return nil
+    }
+
+    /// Pastes the candidate over the selection once the same selection is
+    /// copied again in the same place; it is learned as a reconverted
+    /// candidate is, only once the application has read what was pasted.
+    /// The same text as selected is learned without pasting
+    private func commitClipboardReconversion() {
+        guard let session = clipboardReconversion,
+              session.candidates.indices.contains(session.selectedIndex) else {
+            return
+        }
+        let candidate = session.candidates[session.selectedIndex]
+        let value = candidate.commitText
+        let reading = CandidateSelectionReading.resolve(
+            conversionReading: session.reading,
+            originalInput: session.reading
+        )
+        let route = session.route
+        finishClipboardReconversion(cancelsRoute: false)
+        let learn = { [weak self] in
+            guard let self else { return }
+            self.recordCandidateSelectionForCurrentInput(candidate, reading: reading)
+            if !SecureInputDetector.isEnabled {
+                Self.inputHistory.record(text: value)
+            }
+            // A reconversion replaces text already in the document, so no
+            // next input is offered or learned after it
+            self.nextInputCandidateCoordinator.breakSequence()
+        }
+        guard value != session.original else {
+            route.cancel()
+            learn()
+            return
+        }
+        route.apply(.replace(value)) { result in
+            switch result {
+            case .success:
+                learn()
+            case let .failure(failure):
+                Self.lifecycleLogger.notice(
+                    "clipboard reconversion not applied reason=\(String(describing: failure), privacy: .public)"
+                )
+                NSSound.beep()
+            }
+        }
+    }
+
+    /// Every way the reconversion ends releases the captured keys, and a
+    /// copy still under way ends too; the document is left as it was
+    private func finishClipboardReconversion(cancelsRoute: Bool = true) {
+        selectionReconversionGeneration &+= 1
+        isReadingSelectionForReconversion = false
+        guard let session = clipboardReconversion else { return }
+        clipboardReconversion = nil
+        if cancelsRoute {
+            session.route.cancel()
+        }
+        PanelKeyCapture.clipboardReconversion.end()
+        if Self.clipboardReconversionController === self {
+            Self.clipboardReconversionController = nil
+        }
+        primaryCandidatePanel.hide()
+    }
+
     private func selectedText(from sender: Any) -> String? {
         guard let textClient = sender as? IMKTextInput else { return nil }
         let range = textClient.selectedRange()
@@ -3020,6 +3435,7 @@ final class InputController: IMKInputController {
     ) {
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         finishInputHistory()
         guard let selection = bracketableSelection(in: sender) else {
             beginSelectionBracketClipboardChoice(client: sender)
@@ -3121,6 +3537,7 @@ final class InputController: IMKInputController {
             return
         }
         let readiness = SelectionBracketClipboardRoute.readiness(
+            for: .bracket,
             settings: Self.featureSettings
         )
         guard readiness == .ready else {
@@ -3128,6 +3545,7 @@ final class InputController: IMKInputController {
             DispatchQueue.main.async {
                 SelectionBracketClipboardRoute.explain(
                     readiness,
+                    for: .bracket,
                     settings: Self.featureSettings
                 )
             }
@@ -3183,7 +3601,7 @@ final class InputController: IMKInputController {
         _ route: SelectionBracketClipboardRoute,
         pair: SelectionBracketPair
     ) {
-        route.apply(pair) { result in
+        route.apply(.wrap(pair)) { result in
             switch result {
             case .success:
                 SelectionBracketPreference().remember(pair)
@@ -3307,6 +3725,7 @@ final class InputController: IMKInputController {
     private func beginInputHistory(client sender: Any) {
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         // The emoji and bookmark panels take the same keys while shown
         if emojiWindow.isVisible {
             toggleEmojiWindow(client: sender)
@@ -3844,6 +4263,7 @@ final class InputController: IMKInputController {
         }
         // Every panel takes the same keys while shown
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         finishInputHistory()
         clearBookmarkSearch()
         clearMapSearch()
@@ -4504,6 +4924,7 @@ final class InputController: IMKInputController {
         clearCalendarSelection()
         clearTimeSelection()
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         finishInputHistory()
         clearBookmarkSearch()
         clearMapSearch()
@@ -5086,6 +5507,7 @@ final class InputController: IMKInputController {
         clearCalendarSelection()
         clearTimeSelection()
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         finishInputHistory()
         clearBookmarkSearch()
         clearMapSearch()
@@ -8076,8 +8498,12 @@ final class InputController: IMKInputController {
         )
     }
 
+    /// `reading` is the input the candidate was converted from when it is
+    /// not the composition's, as for a selection reconverted through the
+    /// clipboard
     private func recordCandidateSelectionForCurrentInput(
-        _ candidate: Candidate
+        _ candidate: Candidate,
+        reading: String? = nil
     ) {
         // A whole sentence from live conversion is not learned as a word
         guard !candidate.hasSource(.liveConversion),
@@ -8116,6 +8542,7 @@ final class InputController: IMKInputController {
         } else {
             recordCandidateSelection(
                 candidate.storageText,
+                reading: reading,
                 isLearnable: candidate.isLearnable,
                 inflectionBase: candidate.uniqueInflectionBase
             )
@@ -8550,6 +8977,7 @@ final class InputController: IMKInputController {
     private func resetTransientInteractionState() {
         finishReconversionReadingChoice()
         finishSelectionBracketChoice()
+        finishClipboardReconversion()
         finishInputHistory()
         clearBookmarkSearch()
         clearMapSearch()

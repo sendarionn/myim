@@ -3,13 +3,20 @@ import ApplicationServices
 import MyIMECore
 import OSLog
 
-/// Puts brackets around a selection by copying it with ⌘C and pasting it
-/// back wrapped with ⌘V, for applications such as Google Docs that do not
-/// give input methods the selected text. The clipboard is put back as it was
-/// whenever the route ends; what it held is kept in memory only while the
-/// route runs, and is never logged, saved or learned
+/// Reads a selection by copying it with ⌘C and replaces it by pasting with
+/// ⌘V, for applications such as Google Docs that do not give input methods
+/// the selected text: the selection put in brackets, or a reconverted
+/// candidate put in its place. The clipboard is put back as it was whenever
+/// the route ends; what it held is kept in memory only while the route runs,
+/// and is never logged, saved or learned
 /// Runs on the main thread only
 final class SelectionBracketClipboardRoute {
+    /// What the route is used for; each is agreed to on its own
+    enum Purpose {
+        case bracket
+        case reconversion
+    }
+
     enum Failure: Error {
         case cancelled
         case targetChanged
@@ -36,15 +43,24 @@ final class SelectionBracketClipboardRoute {
     let processIdentifier: pid_t
     private let focus: FocusedElement
     private let copiedText: String
+    /// The selected text as it is pasted over, without a break the copy
+    /// added at its end
+    let selectedText: String
     private var isCancelled = false
     private var mouseMonitor: Any?
     /// Told when a click ends the route, so the panel closes with it
     var onCancelledByClick: (() -> Void)?
 
-    private init(processIdentifier: pid_t, focus: FocusedElement, copiedText: String) {
+    private init(
+        processIdentifier: pid_t,
+        focus: FocusedElement,
+        copiedText: String,
+        selectedText: String
+    ) {
         self.processIdentifier = processIdentifier
         self.focus = focus
         self.copiedText = copiedText
+        self.selectedText = selectedText
     }
 
     /// Ends the route at its next step; the clipboard is still put back.
@@ -73,8 +89,26 @@ final class SelectionBracketClipboardRoute {
         }
     }
 
+    /// Where a reconversion reads the selection: the text the input method
+    /// was given, unless it is missing or not the one accessibility reads.
+    /// Nil for a password field, which is never copied
+    static func reconversionSource(
+        inputMethodText: String?,
+        processIdentifier: pid_t,
+        completion: @escaping (SelectionBracketClipboard.SelectionSource?) -> Void
+    ) {
+        focusMonitor.focusedElement(processIdentifier: processIdentifier) { focus in
+            guard focus?.kind != .secureText else { return completion(nil) }
+            completion(SelectionBracketClipboard.reconversionSource(
+                inputMethodText: inputMethodText,
+                accessibilityText: focus?.selectedText,
+                accessibilityCharacterCount: focus?.characterCount
+            ))
+        }
+    }
+
     /// Copies the selection of the frontmost application to check it can be
-    /// wrapped, and puts the clipboard back before the bracket panel opens
+    /// pasted over, and puts the clipboard back before the panel opens
     static func begin(
         processIdentifier: pid_t,
         isCurrent: @escaping () -> Bool,
@@ -98,7 +132,8 @@ final class SelectionBracketClipboardRoute {
                         let route = SelectionBracketClipboardRoute(
                             processIdentifier: processIdentifier,
                             focus: focus,
-                            copiedText: copy.plainText
+                            copiedText: copy.plainText,
+                            selectedText: copy.pasteSource?.plainText ?? copy.plainText
                         )
                         route.installMouseMonitor()
                         completion(.success(route))
@@ -111,14 +146,14 @@ final class SelectionBracketClipboardRoute {
     // MARK: Applying
 
     /// Copies the selection again and, when it is still the one copied at
-    /// the start in the same place, pastes it back in brackets. Success means
+    /// the start in the same place, pastes it back edited. Success means
     /// the application read the pasted formats
     func apply(
-        _ pair: SelectionBracketPair,
+        _ edit: SelectionBracketClipboard.Edit,
         completion: @escaping (Result<Void, Failure>) -> Void
     ) {
         removeMouseMonitor()
-        Self.logger.notice("selection bracket clipboard applying")
+        Self.logger.notice("selection clipboard applying")
         verifyTarget { [self] verified in
             guard verified else { return completion(.failure(.targetChanged)) }
             Self.copySelection(
@@ -130,7 +165,7 @@ final class SelectionBracketClipboardRoute {
                 case let .failure(failure):
                     completion(.failure(failure))
                 case let .success(copy):
-                    paste(copy, in: pair, completion: completion)
+                    paste(copy, by: edit, completion: completion)
                 }
             }
         }
@@ -138,7 +173,7 @@ final class SelectionBracketClipboardRoute {
 
     private func paste(
         _ copy: CopiedSelection,
-        in pair: SelectionBracketPair,
+        by edit: SelectionBracketClipboard.Edit,
         completion: @escaping (Result<Void, Failure>) -> Void
     ) {
         let pasteboard = NSPasteboard.general
@@ -146,7 +181,7 @@ final class SelectionBracketClipboardRoute {
             copy.restore(to: pasteboard)
             return completion(.failure(.selectionChanged))
         }
-        guard let formats = Self.wrappedFormats(of: copy, in: pair) else {
+        guard let formats = Self.editedFormats(of: copy, by: edit) else {
             copy.restore(to: pasteboard)
             return completion(.failure(.formattingUnwrappable))
         }
@@ -158,7 +193,7 @@ final class SelectionBracketClipboardRoute {
             let provider = PasteProvider(formats: formats)
             let item = NSPasteboardItem()
             item.setDataProvider(provider, forTypes: Array(formats.keys))
-            // Clipboard managers that honour these leave the bracketed text
+            // Clipboard managers that honour these leave the pasted text
             // out of their history
             for marker in ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"] {
                 item.setData(Data(), forType: NSPasteboard.PasteboardType(marker))
@@ -185,7 +220,7 @@ final class SelectionBracketClipboardRoute {
                     copy.restore(to: pasteboard, ifStill: written)
                     withExtendedLifetime(provider) {}
                     Self.logger.notice(
-                        "selection bracket clipboard pasted delivered=\(delivered, privacy: .public)"
+                        "selection clipboard pasted delivered=\(delivered, privacy: .public)"
                     )
                     completion(delivered ? .success(()) : .failure(.pasteUnconfirmed))
                 }
@@ -215,7 +250,7 @@ final class SelectionBracketClipboardRoute {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
             guard let self, !self.isCancelled else { return }
-            Self.logger.notice("selection bracket clipboard ended by a click")
+            Self.logger.notice("selection clipboard ended by a click")
             self.cancel()
             self.onCancelledByClick?()
         }
@@ -335,40 +370,40 @@ final class SelectionBracketClipboardRoute {
         }
     }
 
-    /// Plain text, and the HTML and RTF where copied, all wrapped alike; nil
-    /// when a format with formatting cannot be wrapped, rather than pasting
+    /// Plain text, and the HTML and RTF where copied, all edited alike; nil
+    /// when a format with formatting cannot be edited, rather than pasting
     /// plain text in its place
-    private static func wrappedFormats(
+    private static func editedFormats(
         of copy: CopiedSelection,
-        in pair: SelectionBracketPair
+        by edit: SelectionBracketClipboard.Edit
     ) -> [NSPasteboard.PasteboardType: Data]? {
         guard let source = copy.pasteSource,
-              let plain = SelectionBracketClipboard.wrappedPlainText(
+              let plain = SelectionBracketClipboard.editedPlainText(
                 source.plainText,
-                in: pair
+                by: edit
               ) else {
             return nil
         }
         var formats: [NSPasteboard.PasteboardType: Data] = [.string: Data(plain.utf8)]
         if let html = source.html {
-            guard let wrapped = SelectionBracketClipboard.wrappedHTML(
+            guard let edited = SelectionBracketClipboard.editedHTML(
                 html,
                 plainText: source.plainText,
-                in: pair
+                by: edit
             ) else { return nil }
-            formats[.html] = Data(wrapped.utf8)
+            formats[.html] = Data(edited.utf8)
         }
         if let rtf = copy.rtf {
             guard let text = try? NSAttributedString(
                 data: rtf,
                 options: [.documentType: NSAttributedString.DocumentType.rtf],
                 documentAttributes: nil
-            ), let wrapped = SelectionBracketClipboard.wrappedAttributedText(
+            ), let edited = SelectionBracketClipboard.editedAttributedText(
                 text,
                 plainText: source.plainText,
-                in: pair
-            ), let data = wrapped.rtf(
-                from: NSRange(location: 0, length: wrapped.length),
+                by: edit
+            ), let data = edited.rtf(
+                from: NSRange(location: 0, length: edited.length),
                 documentAttributes: [:]
             ) else { return nil }
             formats[.rtf] = data
@@ -422,8 +457,32 @@ final class SelectionBracketClipboardRoute {
         case needsPasteAccess
     }
 
-    static func readiness(settings: InputFeatureSettings) -> Readiness {
-        switch settings.selectionBracketClipboardConsent {
+    static func consent(
+        for purpose: Purpose,
+        settings: InputFeatureSettings
+    ) -> Bool? {
+        switch purpose {
+        case .bracket: settings.selectionBracketClipboardConsent
+        case .reconversion: settings.selectionReconversionClipboardConsent
+        }
+    }
+
+    static func setConsent(
+        _ consent: Bool,
+        for purpose: Purpose,
+        settings: InputFeatureSettings
+    ) {
+        switch purpose {
+        case .bracket: settings.selectionBracketClipboardConsent = consent
+        case .reconversion: settings.selectionReconversionClipboardConsent = consent
+        }
+    }
+
+    static func readiness(
+        for purpose: Purpose,
+        settings: InputFeatureSettings
+    ) -> Readiness {
+        switch consent(for: purpose, settings: settings) {
         case nil: return .notAsked
         case false?: return .declined
         case true?: break
@@ -438,35 +497,50 @@ final class SelectionBracketClipboardRoute {
 
     private static var shownGuidance: Set<Readiness> = []
 
-    /// Explains the route the first time it would be used and asks whether
-    /// to use it; later, says once a launch what permission it still needs
-    static func explain(_ readiness: Readiness, settings: InputFeatureSettings) {
+    /// Explains the route the first time it would be used for the purpose
+    /// and asks whether to use it; later, says once a launch what permission
+    /// it still needs
+    static func explain(
+        _ readiness: Readiness,
+        for purpose: Purpose,
+        settings: InputFeatureSettings
+    ) {
         guard readiness != .ready, readiness != .declined,
               shownGuidance.insert(readiness).inserted || readiness == .notAsked else {
             NSSound.beep()
             return
         }
+        let feature = switch purpose {
+        case .bracket: "括弧囲み"
+        case .reconversion: "再変換"
+        }
         let previous = NSWorkspace.shared.frontmostApplication
         let alert = NSAlert()
         switch readiness {
         case .notAsked:
-            alert.messageText = "クリップボードを使って括弧で囲みますか？"
+            let usage = switch purpose {
+            case .bracket:
+                "選択範囲を⌘Cでコピーし、括弧を付けて⌘Vで貼り付けます。"
+            case .reconversion:
+                "選択範囲を⌘Cでコピーして変換候補を表示し、候補を確定したときだけ⌘Vで貼り付けて選択範囲を置き換えます。"
+            }
+            alert.messageText = "クリップボードを使って\(feature)しますか？"
             alert.informativeText = """
-                このアプリは選択文字列をmyimに渡しません。代わりに、選択範囲を⌘Cでコピーし、括弧を付けて⌘Vで貼り付けます。クリップボードの内容は終わった後に元へ戻します。
+                このアプリは選択文字列をmyimに渡しません。代わりに、\(usage)クリップボードの内容は終わった後に元へ戻します。
 
                 クリップボードの同期や履歴を残すアプリには、コピーした内容が一時的に見えることがあります。
 
-                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「アクセシビリティ」と「ペースト」の許可が必要です。許可した後、もう一度選択して括弧囲みを使ってください。この設定は設定画面の「選択範囲の括弧囲み」で変えられます。
+                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「アクセシビリティ」と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。この設定は設定画面の「クリップボードの利用」で変えられます。
                 """
             alert.addButton(withTitle: "使用する")
             alert.addButton(withTitle: "使用しない")
         case .needsAccessibility:
             alert.messageText = "myimにアクセシビリティの許可が必要です"
-            alert.informativeText = "システム設定の「プライバシーとセキュリティ」>「アクセシビリティ」でmyimを許可してから、もう一度括弧囲みを使ってください。"
+            alert.informativeText = "システム設定の「プライバシーとセキュリティ」>「アクセシビリティ」でmyimを許可してから、もう一度\(feature)を使ってください。"
             alert.addButton(withTitle: "OK")
         case .needsPasteAccess:
             alert.messageText = "myimにペーストの許可が必要です"
-            alert.informativeText = "システム設定の「プライバシーとセキュリティ」>「ペースト」でmyimを「許可」にしてから、もう一度括弧囲みを使ってください。"
+            alert.informativeText = "システム設定の「プライバシーとセキュリティ」>「ペースト」でmyimを「許可」にしてから、もう一度\(feature)を使ってください。"
             alert.addButton(withTitle: "OK")
         case .ready, .declined:
             return
@@ -475,7 +549,7 @@ final class SelectionBracketClipboardRoute {
         let response = alert.runModal()
         if readiness == .notAsked {
             let agreed = response == .alertFirstButtonReturn
-            settings.selectionBracketClipboardConsent = agreed
+            setConsent(agreed, for: purpose, settings: settings)
             if agreed {
                 requestPermissions()
             }

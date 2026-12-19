@@ -87,6 +87,7 @@ enum SettingsWindowBuilder {
         let passwordInputSourceRecoveryStatus: String
         let passwordInputSourceRecoveryNeedsPermission: Bool
         let selectionBracketClipboard: Bool
+        let selectionReconversionClipboard: Bool
         let externalInformationPanel: Bool
         let systemDictionaryPreview: Bool
         let webSearch: Bool
@@ -107,6 +108,7 @@ enum SettingsWindowBuilder {
         let togglePasswordInputSourceRecovery: Selector
         let requestAccessibilityPermission: Selector
         let toggleSelectionBracketClipboard: Selector
+        let toggleSelectionReconversionClipboard: Selector
         let clearNextInputHistory: Selector
         let clearInputHistory: Selector
         let toggleExternalInformationPanel: Selector
@@ -208,12 +210,17 @@ enum SettingsWindowBuilder {
             ], target: target, to: stack)
         }
 
-        addSection("選択範囲の括弧囲み", to: stack)
+        addSection("クリップボードの利用", to: stack)
         addCheckboxes([
             (
-                "選択文字列を取得できないアプリではクリップボードを使う",
+                "選択文字列を取得できないアプリで括弧囲みに使う",
                 actions.toggleSelectionBracketClipboard,
                 states.selectionBracketClipboard
+            ),
+            (
+                "選択文字列を取得できないアプリで再変換に使う",
+                actions.toggleSelectionReconversionClipboard,
+                states.selectionReconversionClipboard
             )
         ], target: target, to: stack)
 
