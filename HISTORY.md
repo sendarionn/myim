@@ -3991,6 +3991,13 @@
 - 英語の誤字補完で使うスペル辞書の修正候補を、辞書アプリの辞書に見出しとして完全に一致する語（`DCSGetTermRangeInString`）に限った。appple、receive、environment、information、weird、informs、Galloなどは見出しとして引け、apppleeは引けないことを確認した。編集距離、重み、候補数、大文字小文字の復元、F9・F10、学習は変えていない
 - ユーザーの指示により自動テストの追加・実行と実機確認は行っていない
 
+### Chrome拡張機能のNative host切断エラー
+
+- Chrome拡張機能のエラー画面に`Unchecked runtime.lastError: Native host has exited.`が出ていた。DiagnosticReportsに`myim-bookmark-host`のクラッシュ記録はなく、Host自体が異常終了した形跡はない。`Scripts/install-macos-im.sh`は再インストールのたびに実行中の`myim-bookmark-host`を終了させるため、現在のページを伝えるために保っている接続が切れ、Chromeが`onDisconnect`に`runtime.lastError`を付けて知らせていた。拡張機能の`onDisconnect`はこれを読んでいなかったため未処理のエラーとして記録されていた（本日は再インストールを繰り返しており、その後に再接続したHostが動いていることを確認した）
+- `onDisconnect`の中で最初に`runtime.lastError`を読み、理由をコンソールの情報として残すようにした。接続し直しの予定を1か所（`scheduleActivePageRetry`）にまとめ、接続の失敗と`postMessage`の失敗でも5秒後に接続し直す。拡張機能側から閉じる場合は予定していた接続し直しも取りやめる。置き換え済みの古い接続の通知で新しい接続を捨てない処理と、接続し直した後に現在のページを送る処理は従来どおり
+- Host側の`exit(1)`は壊れたフレームを受けた場合だけで、myimとのソケットの自動復旧も含めて変更していない。拡張機能のバージョンは1.4.1にした
+- ユーザーの指示により自動テストの追加・実行と実機確認は行っていない
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する

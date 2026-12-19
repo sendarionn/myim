@@ -326,11 +326,25 @@ async function activePageExclusions() {
 
 function closeActivePagePort() {
   lastActivePage = null
+  if (activePageRetryTimer) {
+    clearTimeout(activePageRetryTimer)
+    activePageRetryTimer = null
+  }
   if (activePagePort) {
     const port = activePagePort
     activePagePort = null
+    // Closed here on purpose, so its own disconnection is not reported
     port.disconnect()
   }
+}
+
+// Tries again after a while, once, however many failures led here
+function scheduleActivePageRetry() {
+  if (activePageRetryTimer) return
+  activePageRetryTimer = setTimeout(() => {
+    activePageRetryTimer = null
+    reportActivePage()
+  }, ACTIVE_PAGE_RETRY_MS)
 }
 
 function activePagePortOrNull() {
@@ -339,18 +353,23 @@ function activePagePortOrNull() {
   try {
     const port = extensionAPI.runtime.connectNative(HOST_NAME)
     port.onDisconnect.addListener(() => {
+      // Read before anything else, so the reason is handled here and not
+      // left unchecked. The host ends when myim is reinstalled or quits,
+      // and a missing host ends the connection at once; both are tried
+      // again later
+      const error = extensionAPI.runtime.lastError
+      // A connection replaced or closed here already is not this one
       if (activePagePort !== port) return
       activePagePort = null
       lastActivePage = null
-      // A missing host or a myim being reinstalled is tried again later
-      activePageRetryTimer = setTimeout(() => {
-        activePageRetryTimer = null
-        reportActivePage()
-      }, ACTIVE_PAGE_RETRY_MS)
+      if (error) console.info("myim host connection ended:", error.message)
+      scheduleActivePageRetry()
     })
     activePagePort = port
     return port
-  } catch (_error) {
+  } catch (error) {
+    console.info("myim host connection failed:", errorText(error))
+    scheduleActivePageRetry()
     return null
   }
 }
@@ -400,7 +419,13 @@ async function reportActivePage() {
     port.postMessage(report)
     lastActivePage = report
   } catch (_error) {
-    closeActivePagePort()
+    // The connection ended under it; the page is told again on the next one
+    if (activePagePort === port) {
+      activePagePort = null
+      lastActivePage = null
+      port.disconnect()
+    }
+    scheduleActivePageRetry()
   }
 }
 
