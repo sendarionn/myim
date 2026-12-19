@@ -73,9 +73,13 @@ public enum SelectionBracketClipboard {
 
     /// The input method's selection is used unless it is missing, white
     /// space alone, or not the one accessibility reads; a missing one is
-    /// copied unless accessibility says nothing is selected
+    /// copied. Nothing is selected only when the input method is told an
+    /// empty selection and accessibility reads none either: an empty
+    /// selection read by accessibility alone is not trusted, as Google Docs
+    /// tells it an empty selection or a single space while text is selected
     public static func reconversionSource(
         inputMethodText: String?,
+        inputMethodSelectionIsEmpty: Bool,
         accessibilityText: String?,
         accessibilityCharacterCount: Int?
     ) -> SelectionSource {
@@ -86,7 +90,8 @@ public enum SelectionBracketClipboard {
                 accessibilityCharacterCount: accessibilityCharacterCount
             ) ? .clipboard : .inputMethod(inputMethodText)
         }
-        if accessibilityText?.isEmpty == true, accessibilityCharacterCount != 0 {
+        if inputMethodSelectionIsEmpty,
+           accessibilityText.map({ !SelectionBracketWrapper.canWrap($0) }) ?? true {
             return .noSelection
         }
         return .clipboard

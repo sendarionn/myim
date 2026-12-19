@@ -94,6 +94,7 @@ final class SelectionBracketClipboardRoute {
     /// Nil for a password field, which is never copied
     static func reconversionSource(
         inputMethodText: String?,
+        inputMethodSelectionIsEmpty: Bool,
         processIdentifier: pid_t,
         completion: @escaping (SelectionBracketClipboard.SelectionSource?) -> Void
     ) {
@@ -101,6 +102,7 @@ final class SelectionBracketClipboardRoute {
             guard focus?.kind != .secureText else { return completion(nil) }
             completion(SelectionBracketClipboard.reconversionSource(
                 inputMethodText: inputMethodText,
+                inputMethodSelectionIsEmpty: inputMethodSelectionIsEmpty,
                 accessibilityText: focus?.selectedText,
                 accessibilityCharacterCount: focus?.characterCount
             ))
@@ -495,7 +497,9 @@ final class SelectionBracketClipboardRoute {
         return .ready
     }
 
-    private static var shownGuidance: Set<Readiness> = []
+    /// Kept apart for each purpose, so guidance shown for one does not
+    /// leave the other with a beep alone
+    private static var shownGuidance: [Purpose: Set<Readiness>] = [:]
 
     /// Explains the route the first time it would be used for the purpose
     /// and asks whether to use it; later, says once a launch what permission
@@ -505,8 +509,12 @@ final class SelectionBracketClipboardRoute {
         for purpose: Purpose,
         settings: InputFeatureSettings
     ) {
+        logger.notice(
+            "selection clipboard not ready purpose=\(String(describing: purpose), privacy: .public) readiness=\(String(describing: readiness), privacy: .public)"
+        )
         guard readiness != .ready, readiness != .declined,
-              shownGuidance.insert(readiness).inserted || readiness == .notAsked else {
+              shownGuidance[purpose, default: []].insert(readiness).inserted
+                || readiness == .notAsked else {
             NSSound.beep()
             return
         }

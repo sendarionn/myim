@@ -2852,8 +2852,12 @@ final class InputController: IMKInputController {
         let generation = selectionReconversionGeneration
         // A key typed meanwhile ends the check, as it ends the copy
         isReadingSelectionForReconversion = true
+        let inputMethodRange = (sender as? IMKTextInput)?.selectedRange()
         SelectionBracketClipboardRoute.reconversionSource(
             inputMethodText: inputMethodText,
+            inputMethodSelectionIsEmpty: inputMethodRange.map {
+                $0.location != NSNotFound && $0.length == 0
+            } ?? false,
             processIdentifier: application.processIdentifier
         ) { [weak self] source in
             guard let self,
@@ -2877,8 +2881,10 @@ final class InputController: IMKInputController {
                     "reconversion selection read through the clipboard"
                 )
                 self.beginClipboardReconversion(client: client)
-            case .noSelection, nil:
-                return
+            case .noSelection:
+                Self.lifecycleLogger.notice("reconversion not started reason=noSelection")
+            case nil:
+                Self.lifecycleLogger.notice("reconversion not started reason=secureText")
             }
         }
         return true
@@ -3117,6 +3123,10 @@ final class InputController: IMKInputController {
         }
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         finishSelectionBracketChoice()
+        // A bracket panel another controller opened takes the same keys
+        if let owner = Self.selectionBracketController, owner !== self {
+            owner.finishSelectionBracketChoice()
+        }
         finishInputHistory()
         // The emoji, bookmark and map panels take the same keys while shown
         if emojiWindow.isVisible {
@@ -3344,6 +3354,17 @@ final class InputController: IMKInputController {
         primaryCandidatePanel.hide()
     }
 
+    /// Ends a reconversion through the clipboard whichever controller
+    /// started it, so its keys are not still taken when the bracket panel
+    /// takes the same keys
+    private func finishClipboardReconversionOfAnyController() {
+        finishClipboardReconversion()
+        if let owner = Self.clipboardReconversionController, owner !== self {
+            owner.finishClipboardReconversion()
+        }
+        PanelKeyCapture.clipboardReconversion.end()
+    }
+
     private func selectedText(from sender: Any) -> String? {
         guard let textClient = sender as? IMKTextInput else { return nil }
         let range = textClient.selectedRange()
@@ -3435,7 +3456,7 @@ final class InputController: IMKInputController {
     ) {
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         finishSelectionBracketChoice()
-        finishClipboardReconversion()
+        finishClipboardReconversionOfAnyController()
         finishInputHistory()
         guard let selection = bracketableSelection(in: sender) else {
             beginSelectionBracketClipboardChoice(client: sender)
@@ -3513,6 +3534,7 @@ final class InputController: IMKInputController {
     /// Closes the panels that take the same keys, and takes the keys, as
     /// the panel opened from a selection read from the application does
     private func prepareSelectionBracketPanel(client sender: Any) -> Bool {
+        finishClipboardReconversionOfAnyController()
         if emojiWindow.isVisible {
             toggleEmojiWindow(client: sender)
         }
