@@ -3985,6 +3985,12 @@
 - 確定後の学習は読みreceiveの下にｒｅｃｅｉｖｅとRECEIVEが記録され、選択履歴・次入力・未選択入力の学習のどこにも`recieve`はなかった。テストで増えた学習項目は削除した
 - 日本語の補正候補と英語の補正候補が同時に出る場合の順序は単体テストで確認し、実機では確認していない
 
+### 英語の誤字補完に学習済みの誤綴りが混ざる不具合
+
+- `appple`の曖昧候補にappleと並んでapppleeが出ていた件の原因を調べた。macOSのスペル辞書（言語`en`、実際はen_US）が`appple`の修正候補としてapple、apppleeを返し、`checkSpelling`もapppleeを正しい語と判定していた。en_GBやMultilingualでは返らず、`~/Library/Spelling`のユーザー辞書にもないため、スペル辞書が入力から学習した語と判断した。myimの学習データにもユーザーが確定したapppleeがある。日本語の誤入力補完の経路（`FuzzyCandidateRanking.rankedMatch`など）は原因ではない
+- 英語の誤字補完で使うスペル辞書の修正候補を、辞書アプリの辞書に見出しとして完全に一致する語（`DCSGetTermRangeInString`）に限った。appple、receive、environment、information、weird、informs、Galloなどは見出しとして引け、apppleeは引けないことを確認した。編集距離、重み、候補数、大文字小文字の復元、F9・F10、学習は変えていない
+- ユーザーの指示により自動テストの追加・実行と実機確認は行っていない
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する

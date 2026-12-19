@@ -2,6 +2,7 @@
 @preconcurrency import InputMethodKit
 import MyIMECore
 import MyIMELiveConversion
+import CoreServices
 import NaturalLanguage
 import OSLog
 
@@ -6961,6 +6962,10 @@ final class InputController: IMKInputController {
 
     /// Words the spelling service offers for a misspelled word; none for a
     /// word it knows, so a correct word is not corrected
+    ///
+    /// The service also learns words from what the user types and then
+    /// offers them, as `appplee` for `appple`; a guess is kept only when a
+    /// dictionary of Dictionary.app has it as a whole term
     private static func englishSpellingGuesses(for input: String) -> [String] {
         let word = input.lowercased()
         return englishSpellingGuessCache.value(for: word) {
@@ -6975,13 +6980,19 @@ final class InputController: IMKInputController {
                 wordCount: nil
             )
             guard misspelled.location != NSNotFound else { return [] }
-            return checker.guesses(
+            return (checker.guesses(
                 forWordRange: range,
                 in: word,
                 language: "en",
                 inSpellDocumentWithTag: 0
-            ) ?? []
+            ) ?? []).filter(isDictionaryTerm)
         }
+    }
+
+    private static func isDictionaryTerm(_ word: String) -> Bool {
+        let length = word.utf16.count
+        let range = DCSGetTermRangeInString(nil, word as CFString, 0)
+        return range.location == 0 && range.length == length
     }
 
     private func englishCompletions(for input: String) -> [String] {
