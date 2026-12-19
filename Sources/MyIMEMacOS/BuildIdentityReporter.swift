@@ -71,6 +71,34 @@ enum BuildIdentityReporter {
         }
     }
 
+    /// What the running process last decided about the clipboard route of
+    /// selections, with the permission checks it made itself. Holds no
+    /// selected, copied or typed text
+    static func writeClipboardRouteStatus(_ fields: [String: String]) {
+        var status = currentIdentity()
+        status["pid"] = String(ProcessInfo.processInfo.processIdentifier)
+        status["bundle-id"] = Bundle.main.bundleIdentifier ?? "unknown"
+        status["os-version"] = ProcessInfo.processInfo
+            .operatingSystemVersionString
+        status["recorded-at"] = ISO8601DateFormatter().string(from: Date())
+        status.merge(fields) { _, new in new }
+        do {
+            let url = try statusDirectoryURL().appendingPathComponent(
+                "clipboard-route-status.json"
+            )
+            let data = try JSONSerialization.data(
+                withJSONObject: status,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            try data.write(to: url, options: .atomic)
+        } catch {
+            NSLog(
+                "myim: clipboard route status write failed error=%@",
+                error.localizedDescription
+            )
+        }
+    }
+
     private static func currentIdentity() -> [String: String] {
         let info = Bundle.main.infoDictionary ?? [:]
         return [

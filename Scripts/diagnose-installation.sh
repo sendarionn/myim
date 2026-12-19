@@ -104,6 +104,25 @@ inspect_application() {
         echo "  CODE_SIGNATURE=invalid"
         problems=$((problems + 1))
     fi
+    # Permissions in System Settings are kept against the designated
+    # requirement; an ad-hoc one is the cdhash and changes with every build
+    local signature_details
+    signature_details=$(codesign --display --verbose=2 "$application" 2>&1)
+    if [[ "$signature_details" == *"Signature=adhoc"* ]]; then
+        echo "  CODE_SIGN_KIND=adhoc"
+    else
+        echo "  CODE_SIGN_KIND=identity"
+        print -r -- "$signature_details" \
+            | sed -n 's/^Authority=/  CODE_SIGN_AUTHORITY=/p' | head -1
+        print -r -- "$signature_details" \
+            | sed -n 's/^TeamIdentifier=/  CODE_SIGN_TEAM=/p'
+    fi
+    print -r -- "$signature_details" \
+        | sed -n 's/^Identifier=/  CODE_SIGN_IDENTIFIER=/p'
+    print -r -- "$signature_details" \
+        | sed -n 's/^CDHash=/  CODE_SIGN_CDHASH=/p'
+    codesign --display -r - "$application" 2>&1 \
+        | sed -n 's/^designated => /  CODE_SIGN_DESIGNATED_REQUIREMENT=/p'
 }
 
 echo "[インストール済みアプリ]"
@@ -411,6 +430,30 @@ else
         problems=$((problems + 1))
         run_state="diagnostic-unavailable"
     fi
+fi
+
+echo "[クリップボード経路]"
+clipboard_route_status="$HOME/Library/Caches/myim/clipboard-route-status.json"
+if [[ -f "$clipboard_route_status" ]] \
+    && plutil -p "$clipboard_route_status" >/dev/null 2>&1; then
+    clipboard_route_pid=$(json_value "$clipboard_route_status" pid)
+    echo "CLIPBOARD_ROUTE_STATUS=$clipboard_route_status"
+    if [[ -n "$current_process_pid" \
+        && "$clipboard_route_pid" == "$current_process_pid" ]]; then
+        echo "  RECORDED_BY=current-process"
+    else
+        echo "  RECORDED_BY=other-process"
+    fi
+    for key in \
+        pid executable-path build git-commit os-version recorded-at \
+        purpose stage outcome consent \
+        ax-is-process-trusted cg-preflight-post-event-access \
+        paste-access-behavior request-ax-trusted-with-prompt \
+        request-post-event-access request-paste-listing; do
+        echo "  ${(U)key//-/_}=$(json_value "$clipboard_route_status" "$key")"
+    done
+else
+    echo "CLIPBOARD_ROUTE_STATUS=none"
 fi
 
 echo "[入力セッション]"

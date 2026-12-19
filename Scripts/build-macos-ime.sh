@@ -22,7 +22,25 @@ browser_executable="$browser_executable_directory/myim-external-browser"
 extension_host="$helpers_directory/myim-extension-host"
 bookmark_host="$helpers_directory/myim-bookmark-host"
 selection_service_executable="$selection_service_executable_directory/myim-selection-service"
-code_sign_identity=${MYIM_CODE_SIGN_IDENTITY:--}
+# MYIM_CODE_SIGN_IDENTITY (release) takes precedence; otherwise a local
+# development identity saved in the file below is used, so builds run by
+# hand and by agents are signed alike. Ad-hoc signing is used only when
+# neither is set: its designated requirement is the build's cdhash, so
+# permissions granted to one build do not match the next
+development_identity_file=${MYIM_CODE_SIGN_IDENTITY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/myim/code-sign-identity}
+code_sign_mode=adhoc
+code_sign_identity=-
+if [[ -n "${MYIM_CODE_SIGN_IDENTITY:-}" && "${MYIM_CODE_SIGN_IDENTITY}" != "-" ]]; then
+    code_sign_mode=release
+    code_sign_identity=$MYIM_CODE_SIGN_IDENTITY
+elif [[ -z "${MYIM_CODE_SIGN_IDENTITY:-}" && -f "$development_identity_file" ]]; then
+    code_sign_identity=$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p;}' "$development_identity_file")
+    if [[ -z "$code_sign_identity" ]]; then
+        echo "署名IDのファイルが空です: $development_identity_file" >&2
+        exit 1
+    fi
+    code_sign_mode=development
+fi
 architectures=(${=MYIM_ARCHITECTURES:-})
 version=${MYIM_VERSION:-}
 build_number=${MYIM_BUILD_NUMBER:-}
@@ -296,16 +314,21 @@ xattr -cr "$selection_service_bundle"
 plutil -lint "$contents_directory/Info.plist"
 plutil -lint "$browser_contents/Info.plist"
 plutil -lint "$selection_service_contents/Info.plist"
-if [[ "$code_sign_identity" == "-" ]]; then
-    codesign --force --sign - "$selection_service_bundle"
-    codesign --force --sign - "$extension_host"
-    codesign --force --sign - "$bookmark_host"
-    codesign --force --sign - "$browser_bundle"
+if [[ "$code_sign_mode" != release ]]; then
+    # A failure to sign with the development identity stops the build
+    # rather than falling back to ad-hoc signing
+    codesign --force --sign "$code_sign_identity" "$selection_service_bundle"
+    codesign --force --sign "$code_sign_identity" "$extension_host"
+    codesign --force --sign "$code_sign_identity" "$bookmark_host"
+    codesign --force --sign "$code_sign_identity" "$browser_bundle"
     codesign \
         --force \
-        --sign - \
+        --sign "$code_sign_identity" \
         --entitlements "macOS/myim.entitlements" \
         "$application_bundle"
+    if [[ "$code_sign_mode" == adhoc ]]; then
+        echo "CODE_SIGN=adhoc 再ビルドごとに署名の要件が変わり、アクセシビリティ等の許可が新しいビルドに一致しなくなる場合があります（$development_identity_file に署名IDを書くと固定できます）" >&2
+    fi
 else
     codesign \
         --force \
@@ -338,6 +361,9 @@ else
         --timestamp \
         "$application_bundle"
 fi
+echo "CODE_SIGN_MODE=$code_sign_mode"
+codesign --display -r - "$application_bundle" 2>&1 \
+    | sed -n 's/^designated => /CODE_SIGN_DESIGNATED_REQUIREMENT=/p'
 
 echo "$application_bundle"
 echo "$selection_service_bundle"

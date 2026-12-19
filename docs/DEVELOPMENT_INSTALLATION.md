@@ -49,6 +49,75 @@ git pull
 
 入力先アプリの強制終了はインストール処理から行わない
 
+## コード署名と許可
+
+システム設定の許可は、許可した時点のアプリの署名の要件（designated requirement）と照合される
+アドホック署名の要件はビルドごとのcdhashになるため、再ビルドしてインストールするたびに、許可済みと表示されたままで新しいビルドには一致しなくなる場合がある
+
+`build-macos-ime.sh`の署名IDは次の順に決める
+
+1. `MYIM_CODE_SIGN_IDENTITY`（リリース用、Hardened Runtimeとタイムスタンプ付き）
+2. `~/.config/myim/code-sign-identity`の1行目（開発用、`MYIM_CODE_SIGN_IDENTITY_FILE`で場所を変更可）
+3. どちらもない場合はアドホック署名（`CODE_SIGN=adhoc`を警告として表示）
+
+開発用の署名IDを固定する手順
+
+```sh
+security find-identity -v -p codesigning
+mkdir -p ~/.config/myim
+echo 'Apple Development: 名前 (XXXXXXXXXX)' > ~/.config/myim/code-sign-identity
+./Scripts/install-macos-im.sh
+```
+
+- 署名IDのファイルがあれば、手動のインストールとエージェントの実装後処理で同じ署名IDを使う
+- 指定した署名IDで署名できない場合はビルドを中止し、アドホック署名へ切り替えない
+- 署名IDを変えた後の最初のインストールでは、システム設定での再許可が必要になる場合がある
+- ビルド出力の`CODE_SIGN_MODE`と`CODE_SIGN_DESIGNATED_REQUIREMENT`、診断結果の`CODE_SIGN_KIND`と`CODE_SIGN_DESIGNATED_REQUIREMENT`で署名を確認できる
+
+### インストール時の署名の確認
+
+`install-macos-im.sh`は、ビルド後、実行中のmyimを終了する前に、インストール済みの`myim.app`と新しいビルドの署名を比べる
+
+| インストール済み | 新しいビルド | 結果 |
+| --- | --- | --- |
+| 署名ID | 署名ID（インストール済みの署名要件を満たす） | 続行 |
+| 署名ID | 署名ID（署名要件を満たさない） | 中止（`requirement-not-satisfied`） |
+| 署名ID | アドホック | 中止（`identity-to-adhoc`） |
+| アドホック | 署名ID | 続行（再許可が必要な場合がある） |
+| アドホック | アドホック | 続行（従来どおり） |
+| Bundle IDが異なる | | 中止（`bundle-identifier-changed`） |
+
+- 再ビルドによるcdhashや実行ファイルのハッシュの変化だけでは中止しない
+- 中止した場合は`RESULT=code-signature-changed:<理由>`を表示し、インストール済みのmyimと実行中のプロセスはそのまま残る
+- 署名IDの移行など意図した変更なら`MYIM_ACCEPT_CODE_SIGN_CHANGE=1 ./Scripts/install-macos-im.sh`で続行する。移行後はシステム設定での再許可が必要になる場合がある
+- 署名IDを読めずにアドホックになった場合は、`MYIM_CODE_SIGN_IDENTITY`か`~/.config/myim/code-sign-identity`を確認して再実行する
+
+### キー送信の許可の復旧
+
+システム設定で許可を求めた後も`CG_PREFLIGHT_POST_EVENT_ACCESS=false`が続く場合、システム設定でmyimを登録し直すだけでは解消しない場合がある
+先に診断結果で`CODE_SIGN_KIND`と実行中プロセスのビルドがインストールしたものと一致することを確認し、それでも続く場合だけ次の手順でmyimのキー送信の許可（PostEvent）だけをリセットする
+
+1. 入力ソースをABCへ切り替える
+2. myimを終了する（`pkill -x myim`）
+3. `tccutil reset PostEvent io.github.sendarionn.inputmethod.myime`を実行する
+4. 入力ソースをmyimへ切り替え、括弧囲みか再変換を使い、表示された許可を承認する
+
+- リセットするのはmyimのPostEventの許可だけ。アクセシビリティ、ペースト、他のアプリの許可は変えない
+- インストールやmyimの起動時にリセットは自動で行わない
+
+## クリップボード経路の判定
+
+括弧囲み・再変換のクリップボード経路が止まった場合、実行中のmyimが最後に記録した判定を診断結果の`[クリップボード経路]`で確認する
+
+- `RECORDED_BY=current-process`は現在のmyimプロセスの記録。`other-process`は以前のプロセスの記録
+- `AX_IS_PROCESS_TRUSTED`は入力欄の確認、`CG_PREFLIGHT_POST_EVENT_ACCESS`はキー送信の判定
+- `PASTE_ACCESS_BEHAVIOR`はペーストの許可状態（`always-allow`で利用可能）
+- `STAGE`と`OUTCOME`は止まった段階と理由（`readiness`の`needs-accessibility`、`begin`の`focusUnreadable`など）
+- `REQUEST_*`はシステムへの許可要求の戻り値
+
+システム設定で許可済みなのに`AX_IS_PROCESS_TRUSTED`か`CG_PREFLIGHT_POST_EVENT_ACCESS`が`false`の場合は、`CODE_SIGN_KIND`と実行中プロセスのビルドを確認する
+`CG_PREFLIGHT_POST_EVENT_ACCESS`だけが`false`のまま続く場合は「キー送信の許可の復旧」を参照する
+
 ## 実行中プロセスの更新の確認
 
 インストールの成功は、ファイルの配置だけでなく、実行中のmyimがインストールしたビルドへ切り替わったことまで確認して判定する

@@ -2254,7 +2254,7 @@ final class InputController: IMKInputController {
         )
         Self.featureSettings.selectionBracketClipboardConsent = enabled
         if enabled {
-            SelectionBracketClipboardRoute.requestPermissions()
+            SelectionBracketClipboardRoute.requestPermissions(for: .bracket)
         }
         refreshSettingsWindow()
     }
@@ -2267,7 +2267,7 @@ final class InputController: IMKInputController {
         )
         Self.featureSettings.selectionReconversionClipboardConsent = enabled
         if enabled {
-            SelectionBracketClipboardRoute.requestPermissions()
+            SelectionBracketClipboardRoute.requestPermissions(for: .reconversion)
         }
         refreshSettingsWindow()
     }
@@ -3075,6 +3075,7 @@ final class InputController: IMKInputController {
         let generation = selectionReconversionGeneration
         isReadingSelectionForReconversion = true
         SelectionBracketClipboardRoute.begin(
+            purpose: .reconversion,
             processIdentifier: application.processIdentifier,
             isCurrent: { [weak self] in
                 self?.selectionReconversionGeneration == generation
@@ -3577,6 +3578,7 @@ final class InputController: IMKInputController {
         let generation = selectionBracketClipboardGeneration
         isCopyingSelectionForBrackets = true
         SelectionBracketClipboardRoute.begin(
+            purpose: .bracket,
             processIdentifier: application.processIdentifier,
             isCurrent: { [weak self] in
                 self?.selectionBracketClipboardGeneration == generation

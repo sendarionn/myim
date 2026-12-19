@@ -476,6 +476,96 @@ restore_input_source_registration() {
     fi
 }
 
+signature_kind() {
+    local application=$1
+    local details
+    details=$(codesign --display --verbose=2 "$application" 2>&1) \
+        || { echo unsigned; return 0; }
+    if [[ "$details" == *"Signature=adhoc"* ]]; then
+        echo adhoc
+    else
+        echo identity
+    fi
+}
+
+designated_requirement() {
+    local application=$1
+    codesign --display -r - "$application" 2>/dev/null \
+        | sed -n 's/^designated => //p' || true
+}
+
+# System Settings keeps permissions against the designated requirement of
+# the installed app. A new bundle that still satisfies it keeps them; a
+# changed cdhash or binary hash alone is not a change of identity. Stops
+# before the running app is touched when an identity-signed app would be
+# replaced by an ad-hoc one or by one its requirement rejects, unless
+# MYIM_ACCEPT_CODE_SIGN_CHANGE=1 confirms the change
+check_code_signature_continuity() {
+    local installed=$1
+    local candidate=$2
+    local installed_kind candidate_kind installed_identifier
+    local candidate_identifier requirement reason=""
+    [[ -d "$installed" ]] || return 0
+    installed_kind=$(signature_kind "$installed")
+    candidate_kind=$(signature_kind "$candidate")
+    installed_identifier=$(bundle_identifier "$installed")
+    candidate_identifier=$(bundle_identifier "$candidate")
+    echo "CODE_SIGN_INSTALLED=$installed_kind"
+    echo "CODE_SIGN_CANDIDATE=$candidate_kind"
+    if [[ "$candidate_kind" == unsigned ]]; then
+        echo "新しいmyim.appの署名を確認できません: $candidate" >&2
+        echo "RESULT=code-signature-unverifiable" >&2
+        exit 1
+    fi
+    if [[ "$installed_identifier" != "$candidate_identifier" ]]; then
+        reason="bundle-identifier-changed"
+    elif [[ "$installed_kind" == identity && "$candidate_kind" == adhoc ]]; then
+        reason="identity-to-adhoc"
+    elif [[ "$installed_kind" == identity ]]; then
+        requirement=$(designated_requirement "$installed")
+        if [[ -z "$requirement" ]]; then
+            reason="installed-requirement-unreadable"
+        elif ! codesign --verify --test-requirement="=$requirement" \
+            "$candidate" >/dev/null 2>&1; then
+            reason="requirement-not-satisfied"
+        fi
+    elif [[ "$installed_kind" == adhoc && "$candidate_kind" == identity ]]; then
+        # Moving from ad-hoc to a fixed identity is the intended setup
+        echo "CODE_SIGN_CHANGE=adhoc-to-identity システム設定での再許可が必要になる場合があります"
+    fi
+    if [[ -z "$reason" ]]; then
+        log_install "code signature continuity installed=$installed_kind candidate=$candidate_kind result=compatible"
+        echo "CODE_SIGN_CONTINUITY=compatible"
+        return 0
+    fi
+    log_install "code signature continuity installed=$installed_kind candidate=$candidate_kind result=$reason accepted=${MYIM_ACCEPT_CODE_SIGN_CHANGE:-0}"
+    if [[ "${MYIM_ACCEPT_CODE_SIGN_CHANGE:-}" == 1 ]]; then
+        echo "CODE_SIGN_CONTINUITY=changed:$reason（MYIM_ACCEPT_CODE_SIGN_CHANGE=1 により続行）"
+        echo "システム設定でmyimの許可をやり直す必要がある場合があります"
+        return 0
+    fi
+    echo "インストール済みのmyimと署名が一致しないため、置換前に中止しました（実行中のmyimはそのままです）" >&2
+    case "$reason" in
+        bundle-identifier-changed)
+            echo "Bundle IDが異なります: $installed_identifier → $candidate_identifier" >&2
+            ;;
+        identity-to-adhoc)
+            echo "署名IDで署名されたmyimを、アドホック署名のビルドで置き換えようとしています" >&2
+            echo "MYIM_CODE_SIGN_IDENTITY または ~/.config/myim/code-sign-identity の署名IDが読めているか確認してください" >&2
+            ;;
+        installed-requirement-unreadable)
+            echo "インストール済みのmyimの署名要件を読み取れません" >&2
+            ;;
+        requirement-not-satisfied)
+            echo "新しいビルドがインストール済みのmyimの署名要件（designated requirement）を満たしません" >&2
+            echo "署名IDが変わっていないか確認してください" >&2
+            ;;
+    esac
+    echo "署名の変更が意図したものなら MYIM_ACCEPT_CODE_SIGN_CHANGE=1 を付けて再実行してください（許可の再設定が必要になる場合があります）" >&2
+    echo "RESULT=code-signature-changed:$reason" >&2
+    exit 1
+}
+
 if [[ "${ZSH_EVAL_CONTEXT:-}" == *:file* ]]; then
     return 0
 fi
@@ -523,6 +613,7 @@ trim_install_log
 log_install "install start build=$next_build_number installed-build=$installed_build_number"
 MYIM_BUILD_NUMBER="$next_build_number" \
     "$repository_root/Scripts/build-macos-ime.sh"
+check_code_signature_continuity "$app_destination" "$app_source"
 
 source_executable="$app_source/Contents/MacOS/myim"
 was_registered=$(status_value "$source_executable" registered)

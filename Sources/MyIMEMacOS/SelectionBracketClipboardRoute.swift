@@ -20,6 +20,8 @@ final class SelectionBracketClipboardRoute {
     enum Failure: Error {
         case cancelled
         case targetChanged
+        /// Accessibility could not read the focused element
+        case focusUnreadable
         case clipboardUnreadable
         case copyTimedOut
         case rejected(SelectionBracketClipboard.Rejection)
@@ -41,6 +43,7 @@ final class SelectionBracketClipboardRoute {
     private static let focusMonitor = AccessibilityFocusMonitor { _, _ in }
 
     let processIdentifier: pid_t
+    let purpose: Purpose
     private let focus: FocusedElement
     private let copiedText: String
     /// The selected text as it is pasted over, without a break the copy
@@ -53,11 +56,13 @@ final class SelectionBracketClipboardRoute {
 
     private init(
         processIdentifier: pid_t,
+        purpose: Purpose,
         focus: FocusedElement,
         copiedText: String,
         selectedText: String
     ) {
         self.processIdentifier = processIdentifier
+        self.purpose = purpose
         self.focus = focus
         self.copiedText = copiedText
         self.selectedText = selectedText
@@ -81,11 +86,18 @@ final class SelectionBracketClipboardRoute {
         completion: @escaping (Bool) -> Void
     ) {
         focusMonitor.focusedElement(processIdentifier: processIdentifier) { focus in
-            completion(SelectionBracketClipboard.selectionDiffers(
+            let differs = SelectionBracketClipboard.selectionDiffers(
                 inputMethodText: inputMethodText,
                 accessibilityText: focus?.selectedText,
                 accessibilityCharacterCount: focus?.characterCount
-            ))
+            )
+            record(
+                purpose: .bracket,
+                stage: "selection-check",
+                outcome: focus == nil ? "focus-unreadable"
+                    : (differs ? "differs" : "matches-or-unknown")
+            )
+            completion(differs)
         }
     }
 
@@ -99,27 +111,52 @@ final class SelectionBracketClipboardRoute {
         completion: @escaping (SelectionBracketClipboard.SelectionSource?) -> Void
     ) {
         focusMonitor.focusedElement(processIdentifier: processIdentifier) { focus in
-            guard focus?.kind != .secureText else { return completion(nil) }
-            completion(SelectionBracketClipboard.reconversionSource(
+            guard focus?.kind != .secureText else {
+                record(purpose: .reconversion, stage: "selection-check", outcome: "secure-text")
+                return completion(nil)
+            }
+            let source = SelectionBracketClipboard.reconversionSource(
                 inputMethodText: inputMethodText,
                 inputMethodSelectionIsEmpty: inputMethodSelectionIsEmpty,
                 accessibilityText: focus?.selectedText,
                 accessibilityCharacterCount: focus?.characterCount
-            ))
+            )
+            let outcome = switch source {
+            case .inputMethod: "input-method"
+            case .clipboard: "clipboard"
+            case .noSelection: "no-selection"
+            }
+            record(
+                purpose: .reconversion,
+                stage: "selection-check",
+                outcome: (focus == nil ? "focus-unreadable " : "") + outcome
+            )
+            completion(source)
         }
     }
 
     /// Copies the selection of the frontmost application to check it can be
     /// pasted over, and puts the clipboard back before the panel opens
     static func begin(
+        purpose: Purpose,
         processIdentifier: pid_t,
         isCurrent: @escaping () -> Bool,
-        completion: @escaping (Result<SelectionBracketClipboardRoute, Failure>) -> Void
+        completion originalCompletion: @escaping (Result<SelectionBracketClipboardRoute, Failure>) -> Void
     ) {
+        let completion = { (result: Result<SelectionBracketClipboardRoute, Failure>) in
+            switch result {
+            case let .failure(failure):
+                recordEnd(purpose: purpose, stage: "begin", failure: failure)
+            case .success:
+                recordEnd(purpose: purpose, stage: "begin", failure: nil)
+            }
+            originalCompletion(result)
+        }
         focusMonitor.focusedElement(processIdentifier: processIdentifier) { focus in
             do {
                 guard isCurrent() else { return completion(.failure(.cancelled)) }
-                guard let focus, focus.kind != .secureText,
+                guard let focus else { return completion(.failure(.focusUnreadable)) }
+                guard focus.kind != .secureText,
                       focus.kind != .unavailable else {
                     return completion(.failure(.targetChanged))
                 }
@@ -133,6 +170,7 @@ final class SelectionBracketClipboardRoute {
                     case let .success(copy):
                         let route = SelectionBracketClipboardRoute(
                             processIdentifier: processIdentifier,
+                            purpose: purpose,
                             focus: focus,
                             copiedText: copy.plainText,
                             selectedText: copy.pasteSource?.plainText ?? copy.plainText
@@ -152,8 +190,18 @@ final class SelectionBracketClipboardRoute {
     /// the application read the pasted formats
     func apply(
         _ edit: SelectionBracketClipboard.Edit,
-        completion: @escaping (Result<Void, Failure>) -> Void
+        completion originalCompletion: @escaping (Result<Void, Failure>) -> Void
     ) {
+        let purpose = purpose
+        let completion = { (result: Result<Void, Failure>) in
+            switch result {
+            case let .failure(failure):
+                Self.recordEnd(purpose: purpose, stage: "apply", failure: failure)
+            case .success:
+                Self.recordEnd(purpose: purpose, stage: "apply", failure: nil)
+            }
+            originalCompletion(result)
+        }
         removeMouseMonitor()
         Self.logger.notice("selection clipboard applying")
         verifyTarget { [self] verified in
@@ -451,12 +499,54 @@ final class SelectionBracketClipboardRoute {
 
     // MARK: Permissions
 
-    enum Readiness: Equatable {
+    enum Readiness: Hashable {
         case ready
         case notAsked
         case declined
-        case needsAccessibility
+        /// `focus`: accessibility cannot read the focused element and its
+        /// selection (`AXIsProcessTrusted`). `keyEvents`: ⌘C and ⌘V cannot
+        /// be sent (`CGPreflightPostEventAccess`). Each is checked by itself
+        case needsAccessibility(focus: Bool, keyEvents: Bool)
         case needsPasteAccess
+    }
+
+    /// The permission checks as this process makes them, never taken from
+    /// another process
+    private struct PermissionChecks {
+        let accessibilityTrusted: Bool
+        let postEventAccess: Bool
+        let pasteAccess: String
+        let pasteAllowed: Bool
+
+        static func current() -> PermissionChecks {
+            var pasteAccess = "not-applicable"
+            var pasteAllowed = true
+            if #available(macOS 15.4, *) {
+                let behavior = NSPasteboard.general.accessBehavior
+                pasteAllowed = behavior == .alwaysAllow
+                pasteAccess = switch behavior {
+                case .default: "default"
+                case .ask: "ask"
+                case .alwaysAllow: "always-allow"
+                case .alwaysDeny: "always-deny"
+                @unknown default: "unknown-\(behavior.rawValue)"
+                }
+            }
+            return PermissionChecks(
+                accessibilityTrusted: AXIsProcessTrusted(),
+                postEventAccess: CGPreflightPostEventAccess(),
+                pasteAccess: pasteAccess,
+                pasteAllowed: pasteAllowed
+            )
+        }
+
+        var fields: [String: String] {
+            [
+                "ax-is-process-trusted": String(accessibilityTrusted),
+                "cg-preflight-post-event-access": String(postEventAccess),
+                "paste-access-behavior": pasteAccess
+            ]
+        }
     }
 
     static func consent(
@@ -480,40 +570,154 @@ final class SelectionBracketClipboardRoute {
         }
     }
 
+    /// Checked again at every use, so a permission granted or taken away
+    /// in System Settings counts from the next use
     static func readiness(
         for purpose: Purpose,
         settings: InputFeatureSettings
     ) -> Readiness {
-        switch consent(for: purpose, settings: settings) {
-        case nil: return .notAsked
-        case false?: return .declined
-        case true?: break
+        let consent = consent(for: purpose, settings: settings)
+        let checks = PermissionChecks.current()
+        let readiness: Readiness
+        switch consent {
+        case nil:
+            readiness = .notAsked
+        case false?:
+            readiness = .declined
+        case true?:
+            if !checks.accessibilityTrusted || !checks.postEventAccess {
+                readiness = .needsAccessibility(
+                    focus: !checks.accessibilityTrusted,
+                    keyEvents: !checks.postEventAccess
+                )
+            } else if !checks.pasteAllowed {
+                readiness = .needsPasteAccess
+            } else {
+                readiness = .ready
+            }
         }
-        guard CGPreflightPostEventAccess() else { return .needsAccessibility }
-        if #available(macOS 15.4, *),
-           NSPasteboard.general.accessBehavior != .alwaysAllow {
-            return .needsPasteAccess
+        record(
+            purpose: purpose,
+            stage: "readiness",
+            outcome: describe(readiness),
+            checks: checks,
+            consent: .some(consent)
+        )
+        return readiness
+    }
+
+    // MARK: Diagnostics
+
+    /// What permissions were asked of the system in this process, and what
+    /// the calls returned
+    private static var requestResults: [String: String] = [:]
+
+    private static func describe(_ readiness: Readiness) -> String {
+        switch readiness {
+        case .ready: "ready"
+        case .notAsked: "not-asked"
+        case .declined: "declined"
+        case let .needsAccessibility(focus, keyEvents):
+            "needs-accessibility focus=\(focus) key-events=\(keyEvents)"
+        case .needsPasteAccess: "needs-paste-access"
         }
-        return .ready
+    }
+
+    private static func name(of purpose: Purpose?) -> String {
+        switch purpose {
+        case .bracket?: "bracket"
+        case .reconversion?: "reconversion"
+        case nil: "none"
+        }
+    }
+
+    /// Logs and saves where the route stopped, with the checks this
+    /// process made. No selected, copied or typed text is included
+    private static func record(
+        purpose: Purpose?,
+        stage: String,
+        outcome: String,
+        checks: PermissionChecks = .current(),
+        consent: Bool?? = nil
+    ) {
+        var fields = checks.fields
+        fields["stage"] = stage
+        fields["outcome"] = outcome
+        fields["purpose"] = name(of: purpose)
+        if let consent {
+            fields["consent"] = consent.map { String($0) } ?? "not-asked"
+        }
+        fields.merge(requestResults) { _, new in new }
+        let requests = requestResults
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ",")
+        logger.notice(
+            "selection clipboard \(stage, privacy: .public) purpose=\(name(of: purpose), privacy: .public) outcome=\(outcome, privacy: .public) ax=\(checks.accessibilityTrusted, privacy: .public) postEvent=\(checks.postEventAccess, privacy: .public) paste=\(checks.pasteAccess, privacy: .public) requests=\(requests, privacy: .public)"
+        )
+        BuildIdentityReporter.writeClipboardRouteStatus(fields)
+    }
+
+    /// Where a started route ended, for the purpose it was started for
+    static func recordEnd(
+        purpose: Purpose,
+        stage: String,
+        failure: Failure?
+    ) {
+        record(
+            purpose: purpose,
+            stage: stage,
+            outcome: failure.map { String(describing: $0) } ?? "success"
+        )
+    }
+
+    // MARK: Guidance
+
+    /// The System Settings item where myim is allowed to control the
+    /// computer. macOS 27 before 27.3 calls it Device Control and Data
+    /// Access; 27.3 splits it into two items
+    static var accessibilitySettingName: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        if version.majorVersion == 27, version.minorVersion < 3 {
+            return "デバイスの制御とデータへのアクセス"
+        }
+        return "アクセシビリティ"
+    }
+
+    private static var accessibilitySettingNote: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        guard version.majorVersion > 27
+                || (version.majorVersion == 27 && version.minorVersion >= 3) else {
+            return ""
+        }
+        return "（項目が分かれている場合は、myimが表示される項目）"
     }
 
     /// Kept apart for each purpose, so guidance shown for one does not
     /// leave the other with a beep alone
-    private static var shownGuidance: [Purpose: Set<Readiness>] = [:]
+    private static var shownGuidance: [Purpose: Set<String>] = [:]
+    /// Accessibility was asked of the system in this process
+    private static var requestedAccessibility = false
 
     /// Explains the route the first time it would be used for the purpose
     /// and asks whether to use it; later, says once a launch what permission
-    /// it still needs
+    /// it still needs, and once more if it is still missing after it was
+    /// asked for
     static func explain(
         _ readiness: Readiness,
         for purpose: Purpose,
         settings: InputFeatureSettings
     ) {
-        logger.notice(
-            "selection clipboard not ready purpose=\(String(describing: purpose), privacy: .public) readiness=\(String(describing: readiness), privacy: .public)"
-        )
+        let stillMissingAfterRequest: Bool
+        if case .needsAccessibility = readiness {
+            stillMissingAfterRequest = requestedAccessibility
+        } else {
+            stillMissingAfterRequest = false
+        }
+        let guidanceKey = describe(readiness)
+            + (stillMissingAfterRequest ? " after-request" : "")
         guard readiness != .ready, readiness != .declined,
-              shownGuidance[purpose, default: []].insert(readiness).inserted
+              shownGuidance[purpose, default: []].insert(guidanceKey).inserted
                 || readiness == .notAsked else {
             NSSound.beep()
             return
@@ -522,6 +726,7 @@ final class SelectionBracketClipboardRoute {
         case .bracket: "括弧囲み"
         case .reconversion: "再変換"
         }
+        let setting = accessibilitySettingName
         let previous = NSWorkspace.shared.frontmostApplication
         let alert = NSAlert()
         switch readiness {
@@ -538,13 +743,39 @@ final class SelectionBracketClipboardRoute {
 
                 クリップボードの同期や履歴を残すアプリには、コピーした内容が一時的に見えることがあります。
 
-                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「アクセシビリティ」と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。この設定は設定画面の「クリップボードの利用」で変えられます。
+                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「\(setting)」\(accessibilitySettingNote)と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。この設定は設定画面の「クリップボードの利用」で変えられます。
                 """
             alert.addButton(withTitle: "使用する")
             alert.addButton(withTitle: "使用しない")
-        case .needsAccessibility:
-            alert.messageText = "myimにアクセシビリティの許可が必要です"
-            alert.informativeText = "システム設定の「プライバシーとセキュリティ」>「アクセシビリティ」でmyimを許可してから、もう一度\(feature)を使ってください。"
+        case let .needsAccessibility(focus, keyEvents):
+            var missing: [String] = []
+            if focus { missing.append("・選択範囲とフォーカスの確認") }
+            if keyEvents { missing.append("・⌘Cと⌘Vの送信") }
+            let missingList = missing.joined(separator: "\n")
+            alert.messageText = "myimに「\(setting)」の許可が必要です"
+            if stillMissingAfterRequest {
+                // The key event permission can stay denied however often
+                // it is registered again in System Settings; only that
+                // permission of myim is reset by hand, never automatically
+                let keyEventsRecovery = keyEvents ? """
+
+
+                    ⌘Cと⌘Vの送信は、システム設定でmyimを登録し直しても解消しない場合があります。Scripts/diagnose-installation.sh で署名と実行中のビルドを確認し、必要な場合だけ docs/DEVELOPMENT_INSTALLATION.md の「キー送信の許可の復旧」の手順でmyimのキー送信の許可だけをリセットしてください。
+                    """ : ""
+                alert.informativeText = """
+                    許可を求めた後も、実行中のmyimでは次の操作が許可されていません。
+                    \(missingList)
+
+                    システム設定で許可済みと表示される場合は、許可した登録が実行中のmyimの署名と一致していない可能性があります。判定結果は ~/Library/Caches/myim/clipboard-route-status.json に記録しています。
+                    """ + keyEventsRecovery
+            } else {
+                alert.informativeText = """
+                    次の操作が許可されていません。
+                    \(missingList)
+
+                    システム設定の「プライバシーとセキュリティ」>「\(setting)」\(accessibilitySettingNote)でmyimを許可してから、もう一度\(feature)を使ってください。
+                    """
+            }
             alert.addButton(withTitle: "OK")
         case .needsPasteAccess:
             alert.messageText = "myimにペーストの許可が必要です"
@@ -559,26 +790,45 @@ final class SelectionBracketClipboardRoute {
             let agreed = response == .alertFirstButtonReturn
             setConsent(agreed, for: purpose, settings: settings)
             if agreed {
-                requestPermissions()
+                requestPermissions(for: purpose)
             }
-        } else if readiness == .needsAccessibility {
-            _ = CGRequestPostEventAccess()
+        } else if case .needsAccessibility = readiness, !stillMissingAfterRequest {
+            requestAccessibility(for: purpose)
         }
         previous?.activate()
     }
 
-    /// Asks the system for the permissions the route needs, once each
-    static func requestPermissions() {
-        if !CGPreflightPostEventAccess() {
-            _ = CGRequestPostEventAccess()
-        }
+    /// Asks the system for the permissions the route needs, each only when
+    /// this process does not have it
+    static func requestPermissions(for purpose: Purpose? = nil) {
+        requestAccessibility(for: purpose)
         // Reading the clipboard once lists myim under Paste in System
         // Settings, where it can be allowed
         if #available(macOS 15.4, *),
            NSPasteboard.general.accessBehavior == .default {
             _ = NSPasteboard.general.types
             _ = NSPasteboard.general.string(forType: .string)
+            requestResults["request-paste-listing"] = "read"
+            record(purpose: purpose, stage: "request-paste", outcome: "requested")
         }
+    }
+
+    /// Reading the focus and sending keys are asked for apart: one being
+    /// allowed is not taken to mean the other is
+    private static func requestAccessibility(for purpose: Purpose?) {
+        requestedAccessibility = true
+        if !AXIsProcessTrusted() {
+            let trusted = AXIsProcessTrustedWithOptions([
+                kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true
+            ] as CFDictionary)
+            requestResults["request-ax-trusted-with-prompt"] = String(trusted)
+        }
+        if !CGPreflightPostEventAccess() {
+            requestResults["request-post-event-access"] = String(
+                CGRequestPostEventAccess()
+            )
+        }
+        record(purpose: purpose, stage: "request-accessibility", outcome: "requested")
     }
 }
 
