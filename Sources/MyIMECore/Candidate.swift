@@ -73,6 +73,9 @@ public struct CandidateOrigin: Equatable, Sendable {
 
 public struct Candidate: Equatable, Sendable {
     public static let dynamicPreferenceIDMetadataKey = "dynamicPreferenceID"
+    /// The corrected reading of a candidate made from an English typo
+    /// correction, learned in place of the misspelled input
+    public static let correctedReadingMetadataKey = "correctedReading"
 
     public let storageText: String
     public private(set) var origins: [CandidateOrigin]
@@ -144,6 +147,10 @@ public struct Candidate: Equatable, Sendable {
 
     public var dynamicPreferenceID: String? {
         contextualMetadata[Self.dynamicPreferenceIDMetadataKey]
+    }
+
+    public var correctedReading: String? {
+        contextualMetadata[Self.correctedReadingMetadataKey]
     }
 
     public var selectionHistoryValue: String? {

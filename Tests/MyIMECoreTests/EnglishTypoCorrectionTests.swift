@@ -22,7 +22,7 @@ struct EnglishTypoCorrectionTests {
         )
         #expect(matches.map(\.candidates) == [[word]])
         #expect(matches.first?.reading == word)
-        #expect(matches.first?.origin == .typoCorrection)
+        #expect(matches.first?.origin == .englishCorrection)
     }
 
     @Test
@@ -92,7 +92,36 @@ struct EnglishTypoCorrectionTests {
     }
 
     @Test
-    func englishCorrectionsJoinTheTierOfTheirDistance() async {
+    func englishCorrectionsComeBeforeJapaneseOnes() async {
+        let source = FuzzyCandidateSource(
+            query: "kouhp",
+            visibleCandidates: [],
+            userDictionary: LayeredConversionEngine(engines: []),
+            basicDictionary: ConversionEngine(entries: [
+                DictionaryEntry(reading: "kouho", candidates: ["候補"])
+            ]),
+            mozcDictionary: IndexedDictionaryEngine(),
+            fuzzyRepository: FuzzyEngineRepository(),
+            learnedCompounds: [LearnedCompoundPrediction(
+                text: "候補者",
+                reading: "kouhosha",
+                sourceTokens: ["候補", "者"],
+                sourceReadings: ["kouho", "sha"]
+            )]
+        )
+        let tiers = await source.matchTiers(englishCorrections: [
+            FuzzyConversionMatch(reading: "kouho", candidates: ["Kouho"], distance: 1),
+            FuzzyConversionMatch(reading: "koupe", candidates: ["Koupe"], distance: 2)
+        ])
+        var session = FuzzyCandidateSession()
+        // History of the Japanese correction does not move it ahead
+        session.replace(matchTiers: tiers, recencyRanks: ["候補": 10])
+        #expect(session.candidates.map(\.storageText).prefix(4)
+            == ["候補者", "Kouho", "Koupe", "候補"])
+    }
+
+    @Test
+    func englishCorrectionIsLearnedOnlyAsItsCorrectedSpelling() async {
         let source = FuzzyCandidateSource(
             query: "recieve",
             visibleCandidates: [],
@@ -105,21 +134,15 @@ struct EnglishTypoCorrectionTests {
             FuzzyConversionMatch(reading: "receive", candidates: ["receive"], distance: 1),
             FuzzyConversionMatch(reading: "relieved", candidates: ["relieved"], distance: 2)
         ])
-        #expect(tiers.count == 4)
-        #expect(tiers[1].map(\.reading) == ["receive"])
-        #expect(tiers[2].map(\.reading) == ["relieved"])
-
         var session = FuzzyCandidateSession()
-        session.replace(matchTiers: tiers, recencyRanks: [:])
+        session.replace(matchTiers: tiers, recencyRanks: ["relieved": 5])
         #expect(session.candidates.map(\.storageText) == ["receive", "relieved"])
         #expect(session.candidates.first?.userDictionaryEntry == nil)
-        #expect(FuzzySelectionLearning.historyReadings(
+        let readings = FuzzySelectionLearning.historyReadings(
             for: session.candidates[0],
             query: "recieve"
-        ).contains("receive"))
-        #expect(!FuzzySelectionLearning.historyReadings(
-            for: session.candidates[0],
-            query: "recieve"
-        ).contains("recieve"))
+        )
+        #expect(readings.contains("receive"))
+        #expect(!readings.contains("recieve"))
     }
 }

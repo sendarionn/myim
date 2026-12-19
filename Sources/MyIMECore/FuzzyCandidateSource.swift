@@ -34,8 +34,8 @@ public struct FuzzyCandidateSource: Sendable {
     }
 
     /// - Parameter englishCorrections: English words corrected from the
-    ///   input, placed among the corrections of the same distance after the
-    ///   Japanese ones, without the Japanese filters and ranking
+    ///   input, placed after the learned phrases and before the Japanese
+    ///   corrections, without the Japanese filters and ranking
     public func matchTiers(
         includesTypoCorrections: Bool = true,
         englishCorrections: [FuzzyConversionMatch] = []
@@ -101,7 +101,7 @@ public struct FuzzyCandidateSource: Sendable {
                 directTypoMatches: filtered,
                 multipleKeyMatches: multipleKeyMatches
             )
-            var rankedTiers = ranking?.ranked(
+            let rankedTiers = ranking?.ranked(
                 typoTiers,
                 for: query,
                 excluding: visibleCandidates
@@ -109,9 +109,14 @@ public struct FuzzyCandidateSource: Sendable {
             let english = englishCorrections.filter {
                 !$0.candidates.contains(where: visibleCandidates.contains)
             }
-            rankedTiers[0] += english.filter { $0.distance <= 1 }
-            rankedTiers[1] += english.filter { $0.distance > 1 }
-            return [learnedMatches] + rankedTiers
+            // English corrections come before the Japanese ones, nearer
+            // first; history reorders each tier but never moves between them
+            return [learnedMatches]
+                + [
+                    english.filter { $0.distance <= 1 },
+                    english.filter { $0.distance > 1 }
+                ]
+                + rankedTiers
         }.value
     }
 

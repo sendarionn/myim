@@ -6,6 +6,10 @@ public enum FuzzyCandidateOrigin: Equatable, Sendable {
     /// committing it is not a request to register the word, and only the
     /// corrected reading is learned
     case typoCorrection
+    /// An English word the spelling service corrected the input to, such
+    /// as `receive` for `recieve`; learned and registered as a corrected
+    /// typo is, and converted by F9 and F10 in place of the input
+    case englishCorrection
     /// A phrase learned from units committed in a row, found without any
     /// correction
     case learnedCompound

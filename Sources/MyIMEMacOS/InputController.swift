@@ -156,6 +156,8 @@ final class InputController: IMKInputController {
     private var inputHistorySelection: Int?
     /// The inputs offered for the reconverted text before converting it
     private var reconversionReadingChoice: ReconversionReadingChoice?
+    /// The input and the English correction F9 or F10 last converted
+    private var inputFormEnglishCorrection: (input: String, word: String, reading: String)?
     private var fuzzyCandidateSession = FuzzyCandidateSession()
     private let userDictionaryStore: UserDictionaryStore
     /// The dictionary file as last read, so typing does not read it again
@@ -2639,27 +2641,46 @@ final class InputController: IMKInputController {
         let selectedText = selectedCandidateIndex.flatMap {
             currentCandidates.indices.contains($0) ? currentCandidates[$0] : nil
         }
-        // Only the part converted changes; the input typed stays as it is
-        let reading = moraicNInputFormToggle.reading(
-            for: form,
-            of: conversionInput,
-            selectedText: selectedText
-        )
-        guard let candidate = InputFormConverter.convert(reading, to: form) else {
-            moraicNInputFormToggle.reset()
-            return true
+        let englishCorrection = form == .fullWidthAlphanumeric
+            || form == .halfWidthUppercaseAlphanumeric
+            ? englishCorrectionForInputForm()
+            : nil
+        let candidate: String
+        if let englishCorrection {
+            // The corrected word is converted, never the misspelled input
+            guard let converted = InputFormConverter.convert(
+                englishCorrection.word,
+                to: form
+            ) else { return true }
+            candidate = converted
+        } else {
+            // Only the part converted changes; the input typed stays as it is
+            let reading = moraicNInputFormToggle.reading(
+                for: form,
+                of: conversionInput,
+                selectedText: selectedText
+            )
+            guard let converted = InputFormConverter.convert(reading, to: form) else {
+                moraicNInputFormToggle.reset()
+                return true
+            }
+            moraicNInputFormToggle.didShow(converted)
+            candidate = converted
         }
-        moraicNInputFormToggle.didShow(candidate)
         let model = Candidate(
             storageText: candidate,
             source: .specialConversion,
-            reading: conversionReading,
-            attributes: [.replacesWholeConversionUnit]
+            reading: englishCorrection?.reading ?? conversionReading,
+            attributes: [.replacesWholeConversionUnit],
+            contextualMetadata: englishCorrection.map {
+                [Candidate.correctedReadingMetadataKey: $0.reading]
+            } ?? [:]
         )
         let index: Int
         if let existingIndex = currentCandidates.firstIndex(of: candidate) {
-            currentCandidateModels[existingIndex] = currentCandidateModels[existingIndex]
-                .mergingOrigins(from: model)
+            currentCandidateModels[existingIndex] = englishCorrection == nil
+                ? currentCandidateModels[existingIndex].mergingOrigins(from: model)
+                : model.mergingOrigins(from: currentCandidateModels[existingIndex])
             index = existingIndex
         } else {
             candidateSession.insert(model, at: 0)
@@ -2683,6 +2704,34 @@ final class InputController: IMKInputController {
             selectionOffset: (compositionPrefix + candidate).utf16.count
         )
         return true
+    }
+
+    /// The English correction F9 and F10 convert: the one chosen in the
+    /// second panel, or the one a previous F9 or F10 converted, so pressing
+    /// them again never goes back to the misspelled input
+    private func englishCorrectionForInputForm() -> (word: String, reading: String)? {
+        if let index = selectedFuzzyCandidateIndex,
+           fuzzyCandidateSession.candidates.indices.contains(index) {
+            let fuzzy = fuzzyCandidateSession.candidates[index]
+            guard fuzzy.origin == .englishCorrection else {
+                inputFormEnglishCorrection = nil
+                return nil
+            }
+            inputFormEnglishCorrection = (
+                conversionInput, fuzzy.storageText, fuzzy.reading
+            )
+            return (fuzzy.storageText, fuzzy.reading)
+        }
+        guard let stored = inputFormEnglishCorrection,
+              stored.input == conversionInput,
+              let index = selectedCandidateIndex,
+              currentCandidateModels.indices.contains(index),
+              currentCandidateModels[index].correctedReading == stored.reading
+        else {
+            inputFormEnglishCorrection = nil
+            return nil
+        }
+        return (stored.word, stored.reading)
     }
 
     private func shouldDismissNextInputCandidates(
@@ -8028,6 +8077,15 @@ final class InputController: IMKInputController {
         guard let selectionHistoryValue = candidate.selectionHistoryValue else {
             return
         }
+        // A form of an English correction is learned for the corrected
+        // word, not for the misspelled input
+        if let correctedReading = candidate.correctedReading {
+            recordCandidateSelection(
+                candidate.storageText,
+                reading: correctedReading
+            )
+            return
+        }
         if !candidate.allowsSelectionHistory {
             guard Self.diagnosticConfiguration.enables(.learning) else {
                 return
@@ -8347,9 +8405,11 @@ final class InputController: IMKInputController {
         trace("insertText.request", sender: sender, detail: "value=\(value)")
 
         let inputHistoryValue = historyValue ?? value
-        let inputHistoryReading = historyReading ?? (!inputBuffer.isEmpty
-            ? candidateSelectionReading
-            : nil)
+        let inputHistoryReading = historyReading
+            ?? candidateSession.selectedCandidate?.correctedReading
+            ?? (!inputBuffer.isEmpty
+                ? candidateSelectionReading
+                : nil)
         let isPendingClosingBracket = !closingBracketTracker
             .shouldRecordAsNextInput(inputHistoryValue)
         if isPendingClosingBracket {

@@ -47,7 +47,8 @@ public enum EnglishTypoCorrection {
                 FuzzyConversionMatch(
                     reading: corrected,
                     candidates: [text],
-                    distance: distance
+                    distance: distance,
+                    origin: .englishCorrection
                 ),
                 weight,
                 order

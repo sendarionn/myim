@@ -43,7 +43,9 @@ extension FuzzyCandidate {
     /// input it was found from, and not at all while a reading is missing
     public var userDictionaryEntry: UserDictionaryRegistration? {
         // A corrected typo is never registered, even a dictionary word
-        guard origin != .typoCorrection else { return nil }
+        guard origin != .typoCorrection, origin != .englishCorrection else {
+            return nil
+        }
         guard !sourceTokens.isEmpty else {
             return isLearnable
                 ? UserDictionaryRegistration(
@@ -277,7 +279,7 @@ public enum FuzzySelectionLearning {
         query: String
     ) -> [String] {
         switch candidate.origin {
-        case .typoCorrection:
+        case .typoCorrection, .englishCorrection:
             CandidateSelectionReading.historyReadings(for: candidate.reading)
         case .learnedCompound:
             [query, candidate.reading]
