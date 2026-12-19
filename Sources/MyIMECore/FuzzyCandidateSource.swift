@@ -33,8 +33,12 @@ public struct FuzzyCandidateSource: Sendable {
         self.ranking = ranking
     }
 
+    /// - Parameter englishCorrections: English words corrected from the
+    ///   input, placed among the corrections of the same distance after the
+    ///   Japanese ones, without the Japanese filters and ranking
     public func matchTiers(
-        includesTypoCorrections: Bool = true
+        includesTypoCorrections: Bool = true,
+        englishCorrections: [FuzzyConversionMatch] = []
     ) async -> [[FuzzyConversionMatch]] {
         await Task.detached(priority: .userInitiated) {
             let learnedMatches: [FuzzyConversionMatch] = learnedCompounds
@@ -97,11 +101,17 @@ public struct FuzzyCandidateSource: Sendable {
                 directTypoMatches: filtered,
                 multipleKeyMatches: multipleKeyMatches
             )
-            return [learnedMatches] + (ranking?.ranked(
+            var rankedTiers = ranking?.ranked(
                 typoTiers,
                 for: query,
                 excluding: visibleCandidates
-            ) ?? typoTiers)
+            ) ?? typoTiers
+            let english = englishCorrections.filter {
+                !$0.candidates.contains(where: visibleCandidates.contains)
+            }
+            rankedTiers[0] += english.filter { $0.distance <= 1 }
+            rankedTiers[1] += english.filter { $0.distance > 1 }
+            return [learnedMatches] + rankedTiers
         }.value
     }
 

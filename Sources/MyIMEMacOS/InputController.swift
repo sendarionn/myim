@@ -6424,6 +6424,14 @@ final class InputController: IMKInputController {
         guard let asyncSnapshot = currentInputSessionSnapshot() else {
             return
         }
+        // English is corrected only for a word typed as letters alone, with
+        // the case it was typed in
+        let englishEnabled = Self.featureSettings.isEnglishCompletionEnabled
+        let englishInput = conversionInput
+        let correctsEnglish = englishEnabled
+            && includesTypoCorrections
+            && englishInput.lowercased() == query.lowercased()
+            && EnglishTypoCorrection.accepts(englishInput)
         trace("candidateGeneration.start", sender: client(), detail: "source=fuzzy")
         candidateSearchCoordinator.start(
             .fuzzy,
@@ -6432,8 +6440,16 @@ final class InputController: IMKInputController {
                 if includesTypoCorrections {
                     try await Task.sleep(for: .milliseconds(80))
                 }
+                let englishCorrections = correctsEnglish
+                    ? EnglishTypoCorrection.matches(
+                        typedInput: englishInput,
+                        guesses: Self.englishSpellingGuesses(for: englishInput),
+                        excluding: visibleCandidates
+                    )
+                    : []
                 let matchTiers = await source.matchTiers(
-                    includesTypoCorrections: includesTypoCorrections
+                    includesTypoCorrections: includesTypoCorrections,
+                    englishCorrections: englishCorrections
                 )
                 if includesTypoCorrections {
                     try await Task.sleep(for: Self.fuzzyCandidateDisplayDelay)
@@ -6444,6 +6460,8 @@ final class InputController: IMKInputController {
                 guard let self else { return false }
                 return self.fuzzyQuery == query
                     && Self.featureSettings.isFuzzyCandidatesEnabled
+                    && Self.featureSettings.isEnglishCompletionEnabled
+                        == englishEnabled
                     && self.acceptsAsyncResult(
                         asyncSnapshot,
                         source: "fuzzy",
@@ -6887,6 +6905,35 @@ final class InputController: IMKInputController {
     private static let englishCompletionCache = RecentValueCache<String, [String]>(
         capacity: 64
     )
+
+    private static let englishSpellingGuessCache = RecentValueCache<String, [String]>(
+        capacity: 64
+    )
+
+    /// Words the spelling service offers for a misspelled word; none for a
+    /// word it knows, so a correct word is not corrected
+    private static func englishSpellingGuesses(for input: String) -> [String] {
+        let word = input.lowercased()
+        return englishSpellingGuessCache.value(for: word) {
+            let checker = NSSpellChecker.shared
+            let range = NSRange(location: 0, length: word.utf16.count)
+            let misspelled = checker.checkSpelling(
+                of: word,
+                startingAt: 0,
+                language: "en",
+                wrap: false,
+                inSpellDocumentWithTag: 0,
+                wordCount: nil
+            )
+            guard misspelled.location != NSNotFound else { return [] }
+            return checker.guesses(
+                forWordRange: range,
+                in: word,
+                language: "en",
+                inSpellDocumentWithTag: 0
+            ) ?? []
+        }
+    }
 
     private func englishCompletions(for input: String) -> [String] {
         guard
