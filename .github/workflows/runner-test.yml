@@ -1,0 +1,33 @@
+name: Runner Test
+
+# Started by hand only, to check that the self-hosted Mac runner can run
+# Claude Code with the login it already has
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  runner-test:
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    steps:
+      - name: Add tool paths
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+
+      - name: Show environment
+        run: |
+          uname -m
+          swift --version
+          git --version
+
+      - name: Show Claude Code version
+        run: claude --version
+
+      - name: Run Claude Code
+        run: claude -p "OKとだけ回答してください"

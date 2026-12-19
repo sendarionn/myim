@@ -3998,6 +3998,11 @@
 - Host側の`exit(1)`は壊れたフレームを受けた場合だけで、myimとのソケットの自動復旧も含めて変更していない。拡張機能のバージョンは1.4.1にした
 - ユーザーの指示により自動テストの追加・実行と実機確認は行っていない
 
+### Runner動作確認用ワークフロー
+
+- Self-hosted Runner（Apple SiliconのMac、ラベル`self-hosted`・`macOS`・`ARM64`）でClaude Codeを実行できるか確かめるため、手動実行だけの`.github/workflows/runner-test.yml`（Runner Test）を追加した。CPUアーキテクチャ、Swift、Gitのバージョンを出し、PATHに`$HOME/.local/bin`と`/opt/homebrew/bin`を加えて`claude --version`と`claude -p "OKとだけ回答してください"`を実行する。いずれかのコマンドが失敗するとジョブも失敗する
+- トークンの権限は付けず（`permissions: {}`）、リポジトリのチェックアウトもしない。認証はRunnerのMacに保存済みのClaude Codeのログインを使い、認証情報や環境変数はログに出さない。アプリ本体と既存の設定は変更していない
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する
