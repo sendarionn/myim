@@ -1851,7 +1851,7 @@ Delete（keyCode 51）はIME経由でもパネルへ直接届いても、単一�
 - `asatte` → 2日後
 - `ima`、`jikoku`、`genzaijikoku` → 現在時刻
 - `9/1`、`0901` → 現在年の指定日
-- `20260901` → 年を含む指定日
+- `20260901`、`2026/09/01`、`2026/9/1` → 年を含む指定日
 - `nichi`、`nichiyou`、`nichiyoubi` → `(日)`
 - `ka`、`kayou`、`kayoubi` → `(火)`
 

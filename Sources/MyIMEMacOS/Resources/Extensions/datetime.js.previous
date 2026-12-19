@@ -145,3 +145,83 @@ function format(date, formats) {
 function pad(value, length) {
   return String(value).padStart(length, "0")
 }
+
+// Formats of days chosen on the calendar with Shift and the arrow keys.
+// `start` and `end` are each end's format, written as `format` takes them;
+// `crossYear` is used instead when the range crosses a year, so the dates
+// cannot be read as the wrong year, and `crossYear: null` leaves the format
+// out there. `separator` overrides `calendarRangeSeparator`, and `id` is
+// what the selection history keeps
+const calendarRangeSeparator = "〜"
+const calendarRangeFormatDefinitions = [
+  {
+    id: "short",
+    start: "M/D",
+    end: "M/D",
+    crossYear: null
+  },
+  { id: "year", start: "YYYY/M/D", end: "YYYY/M/D" },
+  {
+    id: "long",
+    start: "M月D日",
+    end: "M月D日",
+    crossYear: { start: "YYYY年M月D日", end: "YYYY年M月D日" }
+  },
+  {
+    id: "weekday",
+    start: "M/D(E)",
+    end: "M/D(E)",
+    crossYear: { start: "YYYY/M/D(E)", end: "YYYY/M/D(E)" }
+  }
+]
+
+function calendarRangeFormats(context) {
+  const parameters = context.parameters || {}
+  const start = parseCalendarDay(parameters.start)
+  const end = parseCalendarDay(parameters.end)
+  if (!start || !end || start > end) {
+    return []
+  }
+  const crossesYear = start.getFullYear() !== end.getFullYear()
+  const seen = {}
+  const results = []
+  for (const definition of calendarRangeFormatDefinitions) {
+    if (crossesYear && definition.crossYear === null) {
+      continue
+    }
+    const formats = crossesYear && definition.crossYear
+      ? definition.crossYear
+      : definition
+    const separator = definition.separator || calendarRangeSeparator
+    const value = format(start, [formats.start])[0] + separator +
+      format(end, [formats.end])[0]
+    if (seen[value]) {
+      continue
+    }
+    seen[value] = true
+    results.push({
+      value: value,
+      kind: "dynamic_date_time",
+      preferenceID: "dynamic_calendar:range:" + definition.id
+    })
+  }
+  return results
+}
+
+// A `YYYY-MM-DD` day as a local date, so the time zone does not move it
+function parseCalendarDay(text) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text || ""))
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(year, month - 1, day)
+  if (date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day) {
+    return null
+  }
+  return date
+}
