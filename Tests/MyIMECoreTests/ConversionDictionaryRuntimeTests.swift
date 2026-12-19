@@ -77,6 +77,28 @@ struct ConversionDictionaryRuntimeTests {
         #expect(runtime.readings(for: "候補") == ["kouho", "kôho"])
     }
 
+    /// SKK-JISYO.L keys 機能 by `function` as well as きのう; the English
+    /// key is not offered as an input, while one the user registered is
+    @Test
+    func reverseLookupSkipsTheEnglishKeysOfImportedDictionaries() {
+        var runtime = makeRuntime(
+            userEntries: [DictionaryEntry(reading: "kke", candidates: ["機能"])],
+            disabled: [],
+            basicEntries: [DictionaryEntry(reading: "kinou", candidates: ["機能"])]
+        )
+        runtime.replaceImported(
+            ImportedDictionaryRuntime(dictionaries: [
+                imported("SKK-JISYO.L.tsv", reading: "function", candidate: "機能"),
+                imported("SKK-JISYO.jinmei.tsv", reading: "きのう", candidate: "機能")
+            ]),
+            userEntries: [DictionaryEntry(reading: "kke", candidates: ["機能"])],
+            disabledImportedFilenames: []
+        )
+
+        #expect(runtime.readings(for: "機能") == ["kke", "きのう", "kinou"])
+        #expect(runtime.userEngine.candidates(for: "function") == ["機能"])
+    }
+
     @Test
     func keepsTheUsersOwnDictionarySeparateFromImportedDictionaries() {
         let runtime = makeRuntime(

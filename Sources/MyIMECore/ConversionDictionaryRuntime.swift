@@ -120,9 +120,14 @@ public struct ConversionDictionaryRuntime: Sendable {
         )
     }
 
+    /// An imported SKK dictionary keys words by kana; its ASCII keys are
+    /// abbreviations such as `function` for 機能, not the romaji typed
     public func readings(for candidate: String) -> [String] {
         var seen = Set<String>()
-        return (userEngine.readings(for: candidate)
+        return (userDictionaryEngine.readings(for: candidate)
+            + importedEngine.readings(for: candidate).filter {
+                !$0.allSatisfy(\.isASCII)
+            }
             + basicEngine.readings(for: candidate)
             + systemEngine.readings(for: candidate))
             .filter { seen.insert($0).inserted }
