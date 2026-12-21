@@ -2926,7 +2926,11 @@ final class InputController: IMKInputController {
     }
 
     private func reconversionReadings(for candidate: String) -> [String] {
-        dictionaryRuntime.readings(for: candidate)
+        // A kana-only text is its own reading, offered first; dictionary
+        // readings follow and duplicates are removed by the choice
+        let direct = ReconversionReadingChoice.kanaReading(of: candidate)
+            .map { [$0] } ?? []
+        return direct + dictionaryRuntime.readings(for: candidate)
     }
 
     // MARK: Reconversion input choice
