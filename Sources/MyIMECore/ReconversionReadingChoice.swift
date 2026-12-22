@@ -33,6 +33,28 @@ public struct ReconversionReadingChoice: Equatable, Sendable {
         }
     }
 
+    /// The text itself as a hiragana reading when all of it is hiragana or
+    /// katakana (katakana normalized to hiragana), else nil; whether it can
+    /// be typed is decided later by `start(readings:)`
+    public static func kanaReading(of text: String) -> String? {
+        guard !text.isEmpty else { return nil }
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x3041...0x3096, 0x309D, 0x309E, 0x30FC:
+                result.append(scalar)
+            case 0x30A1...0x30F6, 0x30FD, 0x30FE:
+                guard let hira = Unicode.Scalar(scalar.value - 0x60) else {
+                    return nil
+                }
+                result.append(hira)
+            default:
+                return nil
+            }
+        }
+        return String(result)
+    }
+
     /// The romaji typed for a reading: a romaji reading as it is, and a
     /// kana one only as romaji that myim reads back as the same kana, which
     /// finds the kana-keyed entry too, or nil
