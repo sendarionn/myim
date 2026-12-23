@@ -64,6 +64,11 @@ public struct VerbConjugationDictionary: Sendable {
         entriesByReading[reading] ?? []
     }
 
+    /// Every entry, in no particular order
+    var allEntries: [Entry] {
+        entriesByReading.values.flatMap { $0 }
+    }
+
     /// Adds the suru verbs a dictionary lists as a word followed by する,
     /// such as `kentousuru` 検討する, which the Mozc verb table leaves out
     /// because Mozc keeps them as nouns
@@ -936,6 +941,50 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             )
         }
     }
+
+    /// The part of a base form that its conjugated forms keep, such as 演
+    /// and `ya` of 演る; the 来 of 来る is left out, as its reading changes
+    /// with the form
+    static func stem(
+        of entry: VerbConjugationDictionary.Entry
+    ) -> (reading: String, surface: String)? {
+        switch entry.conjugationClass {
+        case .godan, .godanIku:
+            guard let row = GodanRow.rows.first(where: {
+                entry.reading.hasSuffix($0.reading)
+                    && entry.surface.hasSuffix($0.kana)
+            }) else { return nil }
+            return (
+                String(entry.reading.dropLast(row.reading.count)),
+                String(entry.surface.dropLast(row.kana.count))
+            )
+        case .ichidan, .suru, .zuru:
+            let ending = nonGodanEnding(entry.conjugationClass, .terminal)
+            return replacingEnding(
+                of: entry,
+                reading: ending.reading,
+                kana: ending.kana,
+                with: ("", "")
+            )
+        case .kuru:
+            return replacingEnding(
+                of: entry,
+                reading: "kuru",
+                kana: entry.surface.hasSuffix("来る") ? "来る" : "くる",
+                with: ("", "")
+            )
+        }
+    }
+
+    /// The readings 来 takes in the forms of 来る: `ki`, `ko`, and `ku`
+    static let kuruKanjiReadings: [String] = {
+        var result: [String] = []
+        for form in VerbConjugationForm.allCases {
+            let reading = String(nonGodanEnding(.kuru, form).reading.prefix(2))
+            if !result.contains(reading) { result.append(reading) }
+        }
+        return result
+    }()
 
     /// Forms of the verb classes other than 五段, written in kana
     private static func nonGodanEnding(

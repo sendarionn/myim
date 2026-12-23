@@ -19,6 +19,8 @@ public struct JapaneseAdjectiveDictionary: Sendable {
 
     private let entries: Set<Key>
     private let surfacesByReadingAndClass: [ReadingClassKey: [String]]
+    /// The i-adjectives in the order of the source
+    let iAdjectiveEntries: [(reading: String, surface: String)]
 
     public init(text: String = "") {
         let parsedEntries: [Key] = text.split(
@@ -40,6 +42,9 @@ public struct JapaneseAdjectiveDictionary: Sendable {
             )
         }
         entries = Set(parsedEntries)
+        iAdjectiveEntries = parsedEntries
+            .filter { $0.adjectiveClass == .iAdjective }
+            .map { ($0.reading, $0.surface) }
         var grouped: [ReadingClassKey: [String]] = [:]
         for entry in parsedEntries {
             let key = ReadingClassKey(

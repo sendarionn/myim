@@ -88,6 +88,12 @@ final class InputController: IMKInputController {
     private static let sharedAdjectiveDictionary = JapaneseAdjectiveDictionary(
         text: InputMethodData.loadBundledText(resource: "mozc-adjective-classes") ?? ""
     )
+    /// Built on the first reconversion that needs it
+    private static let sharedInflectedFormReadingResolver =
+        InflectedFormReadingResolver(
+            verbConjugations: sharedVerbConjugations,
+            adjectiveDictionary: sharedAdjectiveDictionary
+        )
     private static let sharedVerbInflectionGenerator =
         VerbInflectionCandidateGenerator(entries: sharedBasicEntries)
     private static let sharedBasicFuzzyEntries = sharedBasicEntries
@@ -2927,10 +2933,16 @@ final class InputController: IMKInputController {
 
     private func reconversionReadings(for candidate: String) -> [String] {
         // A kana-only text is its own reading, offered first; dictionary
-        // readings follow and duplicates are removed by the choice
+        // readings follow, then those restored for an inflected verb or
+        // adjective, and duplicates are removed by the choice
         let direct = ReconversionReadingChoice.kanaReading(of: candidate)
             .map { [$0] } ?? []
-        return direct + dictionaryRuntime.readings(for: candidate)
+        let source = makeStandardConversionCandidateSource()
+        let inflected = Self.sharedInflectedFormReadingResolver.readings(
+            for: candidate,
+            generatedTexts: source.generatedInflectionTexts(for:)
+        )
+        return direct + dictionaryRuntime.readings(for: candidate) + inflected
     }
 
     // MARK: Reconversion input choice

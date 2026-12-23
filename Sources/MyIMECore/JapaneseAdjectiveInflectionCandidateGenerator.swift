@@ -34,6 +34,23 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
         Inflection(inputSuffix: "ku", surfaceSuffix: "く")
     ]
 
+    /// The い its inflections replace
+    private static let basicEnding = (reading: "i", kana: "い")
+
+    /// The part of a basic form its inflections keep, such as 早 and `haya`
+    /// of 早い
+    static func stem(
+        reading: String,
+        surface: String
+    ) -> (reading: String, surface: String)? {
+        guard reading.hasSuffix(basicEnding.reading),
+              surface.hasSuffix(basicEnding.kana) else { return nil }
+        return (
+            String(reading.dropLast(basicEnding.reading.count)),
+            String(surface.dropLast(basicEnding.kana.count))
+        )
+    }
+
     private let dictionary: JapaneseAdjectiveDictionary
 
     public init(dictionary: JapaneseAdjectiveDictionary = .init()) {
@@ -57,7 +74,7 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
         }
         let stem = input.dropLast(inflection.inputSuffix.count)
         guard !stem.isEmpty else { return [] }
-        let basicReading = String(stem) + "i"
+        let basicReading = String(stem) + Self.basicEnding.reading
         // いい uses the よい series; do not derive it from ikereba or ikunai
         guard basicReading != "ii" else { return [] }
         var results: [GeneratedInflectionCandidate] = []
@@ -66,7 +83,7 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
             reading: basicReading,
             class: .iAdjective
         ) {
-            guard surface.last == "い" else { continue }
+            guard surface.hasSuffix(Self.basicEnding.kana) else { continue }
             let inflected = surface.dropLast() + inflection.surfaceSuffix
             if seen.insert(String(inflected)).inserted {
                 results.append(GeneratedInflectionCandidate(

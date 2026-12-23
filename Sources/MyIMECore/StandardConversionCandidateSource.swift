@@ -287,28 +287,11 @@ public struct StandardConversionCandidateSource: Sendable {
                 for: context.conversionReading
             )
             : []
-        let conjugations = verbConjugationGenerator.generatedCandidates(
-            for: context.conversionReading
-        )
-        let adjectiveInflections = adjectiveInflectionGenerator
-            .generatedCandidates(
-                for: context.conversionReading
+        let (generatedVerbInflections, adjectiveInflections) =
+            generatedInflections(
+                for: context.conversionReading,
+                lookupReadings: lookupReadings
             )
-        let inflections = Self.mergingGeneratedInflections(
-            lookupReadings.flatMap { reading in
-                verbInflectionGenerator.generatedCandidates(
-                    for: reading,
-                    conjugations: verbConjugations
-                ) + VerbInflectionCandidateGenerator.generatedCandidates(
-                    for: reading,
-                    conjugations: verbConjugations,
-                    lookup: systemEngine.candidates
-                )
-            }
-        )
-        let generatedVerbInflections = Self.mergingGeneratedInflections(
-            conjugations + inflections
-        )
         let generatedVerbInflectionTexts = generatedVerbInflections.map(\.text)
         let adjectiveInflectionTexts = adjectiveInflections.map(\.text)
         let numericPrefixes = numericPrefixCandidates(
@@ -403,6 +386,51 @@ public struct StandardConversionCandidateSource: Sendable {
             longVowelNotationProtectedCandidates:
                 longVowelNotationProtectedCandidates
         ))
+    }
+
+    /// The verb and adjective forms a conversion of the reading generates,
+    /// such as 演っている for `yatteiru`, which tell a reconversion whether a
+    /// reading restored for an inflected text gives the text back
+    public func generatedInflectionTexts(for reading: String) -> [String] {
+        let (verbs, adjectives) = generatedInflections(
+            for: reading,
+            lookupReadings: RomajiCanonicalizer.dictionaryLookupInputs(
+                from: reading
+            )
+        )
+        return verbs.map(\.text) + adjectives.map(\.text)
+    }
+
+    private func generatedInflections(
+        for reading: String,
+        lookupReadings: [String]
+    ) -> (
+        verbs: [GeneratedInflectionCandidate],
+        adjectives: [GeneratedInflectionCandidate]
+    ) {
+        let conjugations = verbConjugationGenerator.generatedCandidates(
+            for: reading
+        )
+        let adjectiveInflections = adjectiveInflectionGenerator
+            .generatedCandidates(
+                for: reading
+            )
+        let inflections = Self.mergingGeneratedInflections(
+            lookupReadings.flatMap { reading in
+                verbInflectionGenerator.generatedCandidates(
+                    for: reading,
+                    conjugations: verbConjugations
+                ) + VerbInflectionCandidateGenerator.generatedCandidates(
+                    for: reading,
+                    conjugations: verbConjugations,
+                    lookup: systemEngine.candidates
+                )
+            }
+        )
+        return (
+            Self.mergingGeneratedInflections(conjugations + inflections),
+            adjectiveInflections
+        )
     }
 
     private static func mergingGeneratedInflections(
