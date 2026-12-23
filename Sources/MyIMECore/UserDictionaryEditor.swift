@@ -103,7 +103,7 @@ public enum UnselectedInputLearningPolicy {
         return isHiraganaOnly(normalized) || isKatakanaOnly(normalized)
     }
 
-    private static func isASCIIAlphanumeric(_ input: String) -> Bool {
+    public static func isASCIIAlphanumeric(_ input: String) -> Bool {
         input.unicodeScalars.allSatisfy { scalar in
             scalar.isASCII && (
                 CharacterSet.letters.contains(scalar)

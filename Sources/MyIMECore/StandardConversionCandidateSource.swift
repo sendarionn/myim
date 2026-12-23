@@ -99,6 +99,51 @@ public struct StandardConversionCandidateSource: Sendable {
         return candidates.filter { $0.storageText != context.input }
     }
 
+    /// Learned words of ASCII letters and digits alone that begin with the
+    /// input in any case, as `ChatGPT` for `chatg`, from the user
+    /// dictionary, where learning registers them, and the selection
+    /// history: the exact ones first, then the completions, each in their
+    /// existing order. An SKK conversion offers them after its Japanese
+    /// candidates, which leave out completions and read a capital in them
+    /// as okurigana
+    public func learnedAlphanumericCandidates(
+        for context: StandardConversionCandidateContext
+    ) -> [Candidate] {
+        let typed = context.input.lowercased()
+        guard !typed.isEmpty else { return [] }
+        func matches(_ candidate: String) -> Bool {
+            UnselectedInputLearningPolicy.isASCIIAlphanumeric(candidate)
+                && candidate.lowercased().hasPrefix(typed)
+        }
+        let lookupReadings = RomajiCanonicalizer.dictionaryLookupInputs(
+            from: context.conversionReading
+        )
+        let user = mergedGroups(
+            readings: RomajiCanonicalizer.legacyLongVowelLookupInputs(
+                from: UserDictionaryLookupReading.resolve(
+                    conversionReading: context.conversionReading,
+                    originalInput: context.input
+                )
+            ),
+            lookup: { userEngine.candidateGroups(matching: $0) }
+        )
+        let history = context.selectionHistory.candidates(for: lookupReadings)
+        let completions = context.selectionHistory.completions(
+            for: context.conversionReading,
+            limit: 8,
+            including: matches
+        )
+        func make(_ values: [String], source: CandidateSourceKind) -> [Candidate] {
+            values.filter(matches).map {
+                Candidate(storageText: $0, source: source, reading: context.conversionReading)
+            }
+        }
+        return make(user.exact, source: .userDictionary)
+            + make(history, source: .selectionHistory)
+            + make(completions, source: .selectionHistory)
+            + make(user.prefix, source: .userDictionary)
+    }
+
     private func assembledCandidates(
         for context: StandardConversionCandidateContext
     ) -> [Candidate] {

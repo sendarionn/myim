@@ -158,6 +158,24 @@ public enum SKKCandidateComposer {
         return ranked(result)
     }
 
+    /// Learned words of ASCII letters and digits the keys begin, after the
+    /// SKK candidates and whatever the okurigana: a capital in them is no
+    /// okurigana, as the G of ChatGPT. One already offered keeps its place;
+    /// one chosen before comes first among them
+    public static func appendingLearnedAlphanumerics(
+        _ learned: [Candidate],
+        to candidates: [Candidate],
+        recencyRanks: [String: Int] = [:]
+    ) -> [Candidate] {
+        let offered = Set(candidates.map(\.storageText))
+        let words = merged(learned.filter { !offered.contains($0.storageText) })
+        let byText = Dictionary(uniqueKeysWithValues: words.map { ($0.storageText, $0) })
+        return candidates + CandidateRecencyOrderer.ordered(
+            words.map(\.storageText),
+            ranks: recencyRanks
+        ).compactMap { byText[$0] }
+    }
+
     /// English completions of the keys as typed, after the SKK candidates:
     /// a capital in an English word is no okurigana, so they are not
     /// narrowed by it, and the Japanese candidates keep reading exactly as

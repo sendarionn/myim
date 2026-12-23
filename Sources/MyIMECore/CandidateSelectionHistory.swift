@@ -219,7 +219,13 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         }.map(\.key)
     }
 
-    public func completions(for readingPrefix: String, limit: Int = 14) -> [String] {
+    /// `including` picks the candidates before `limit` applies, so others
+    /// do not crowd them out
+    public func completions(
+        for readingPrefix: String,
+        limit: Int = 14,
+        including: (String) -> Bool = { _ in true }
+    ) -> [String] {
         let prefix = readingPrefix.lowercased()
         guard !prefix.isEmpty, limit > 0 else { return [] }
         var bestScores: [String: Double] = [:]
@@ -227,7 +233,8 @@ public struct CandidateSelectionHistory: Equatable, Codable, Sendable {
         where reading != prefix && reading.hasPrefix(prefix) {
             let remainingLength = reading.count - prefix.count
             for (candidate, stat) in candidates
-            where Self.isEstablished(candidate, count: stat.count) {
+            where Self.isEstablished(candidate, count: stat.count)
+                && including(candidate) {
                 let age = max(nextRank - stat.lastUsed, 1)
                 let score = log1p(Double(stat.count)) * 4
                     + 2 / log2(Double(age) + 2)

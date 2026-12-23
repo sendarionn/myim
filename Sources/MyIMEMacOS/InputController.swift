@@ -6184,7 +6184,7 @@ final class InputController: IMKInputController {
             : []
         let standardSource = makeStandardConversionCandidateSource()
         let sourceStart = performanceClock.now
-        let orderedCandidates = standardSource.candidates(for: .init(
+        let standardContext = StandardConversionCandidateContext(
             input: input,
             conversionReading: conversionReading,
             javaScriptCandidates: scriptCandidates,
@@ -6197,13 +6197,25 @@ final class InputController: IMKInputController {
             learningEnabled: Self.diagnosticConfiguration.enables(.learning),
             // An SKK conversion offers only what reads as it was typed
             exactReadingOnly: skkTypedText != nil
-        ))
+        )
+        let orderedCandidates = standardSource.candidates(for: standardContext)
+        // Learned alphanumerics, as ChatGPT, are completed apart from the
+        // okurigana a capital in them would mark
+        let learnedAlphanumerics = skkTypedText != nil
+            ? standardSource.learnedAlphanumericCandidates(for: standardContext)
+            : []
         sourceDuration = performanceClock.now - sourceStart
         let presentationStart = performanceClock.now
         var conversionCandidates = skkCandidates(standard: orderedCandidates)
         // The Japanese candidates of an SKK conversion read exactly as typed
-        // and leave English out; its English completions follow them
+        // and leave English out; the learned alphanumerics and English
+        // completions follow them
         if skkTypedText != nil {
+            conversionCandidates = SKKCandidateComposer.appendingLearnedAlphanumerics(
+                learnedAlphanumerics,
+                to: conversionCandidates,
+                recencyRanks: candidateSelectionRanks(for: candidateSelectionReading)
+            )
             conversionCandidates = SKKCandidateComposer.appendingEnglish(
                 englishCandidates,
                 to: conversionCandidates,

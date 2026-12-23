@@ -4070,6 +4070,17 @@
 - 判定は`ReconversionReadingChoice.kanaReading(of:)`で行い、ローマ字へは既存の`KanaReadingDictionaryKey`を使う`start(readings:)`で変換する。ローマ字から同じかなへ戻らない文字列は読みにしない。重複除去・件数による分岐・既存の辞書読みは変更しない
 - 未検証: 実機での再変換の動作。`swift build`はクラウドで実行できないためローカル検証に委ねる
 
+## 2026-12-23
+
+### SKK変換中の学習済み英数字の前方一致補完
+
+- SKK変換中に、学習済みの英数字だけの語（`ChatGPT`など）を入力に大文字小文字を区別せず前方一致で取り、日本語候補の後ろ、英語補完の前へ加えるようにした（`StandardConversionCandidateSource.learnedAlphanumericCandidates`、`SKKCandidateComposer.appendingLearnedAlphanumerics`）。SKK変換中は`exactReadingOnly`でユーザー辞書の前方一致と選択履歴の補完を除き、途中の大文字を送り仮名として扱うため、OSの英語辞書にない学習済みの語が`Chat`や`ChatG`で候補に出なかった。`ChatGPT`と入力し切った場合も送り仮名の判定で完全一致が失われていた
+- 取得元はユーザー辞書の完全一致・前方一致と選択履歴の完全一致・補完で、既存の学習成立条件（英数字は2回）を変えない。送り仮名による絞り込みや日本語候補の有無とは独立させ、重複を除いて選択履歴の順に並べる。表示と確定では学習した表記を使う
+- `CandidateSelectionHistory.completions`に件数制限の前に候補を絞る`including`を追加し、日本語の補完で英数字の補完が件数から漏れないようにした
+- 先頭が小文字の入力（`iPh`）はSKK変換を始めず、通常変換の前方一致補完の経路のままで変更していない
+- 未検証: 実機でのSKKモードの候補表示と確定、`iPh`での補完。`swift build`は成功。自動テストは追加・実行していない
+- `Scripts/update-history.sh`の実行が許可されなかったため、同じ形式で手動追記した
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する
