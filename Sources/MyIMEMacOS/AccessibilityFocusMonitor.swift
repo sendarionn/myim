@@ -139,6 +139,137 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         }
     }
 
+    /// The selection of the element still focused in the application and
+    /// where accessibility says it is drawn, read on the worker thread; nil
+    /// when the focus moved or any of it cannot be read. Only read, never set
+    func selectionGeometry(
+        processIdentifier: pid_t,
+        focus: FocusedElement,
+        completion: @escaping @Sendable (AccessibilitySelectionGeometry?) -> Void
+    ) {
+        perform {
+            let geometry = Self.readSelectionGeometry(
+                processIdentifier: processIdentifier,
+                focus: focus
+            )
+            DispatchQueue.main.async { completion(geometry) }
+        }
+    }
+
+    private static func readSelectionGeometry(
+        processIdentifier: pid_t,
+        focus: FocusedElement
+    ) -> AccessibilitySelectionGeometry? {
+        guard focus.kind != .secureText, focus.kind != .unavailable else {
+            return nil
+        }
+        let application = AXUIElementCreateApplication(processIdentifier)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            application,
+            kAXFocusedUIElementAttribute as CFString,
+            &value
+        ) == .success, let value,
+        CFGetTypeID(value) == AXUIElementGetTypeID(),
+        CFEqual(value, focus.element) else {
+            return nil
+        }
+        let element = focus.element
+        var rangeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &rangeValue
+        ) == .success,
+        let range = rangeValue.flatMap(cfRange(from:)),
+        range.location >= 0, range.length > 0,
+        let text = stringAttribute(kAXSelectedTextAttribute as CFString, from: element),
+        let rangeText = parameterizedString(
+            kAXStringForRangeParameterizedAttribute as CFString,
+            range: range,
+            from: element
+        ),
+        let bounds = parameterizedRect(range: range, from: element),
+        let first = parameterizedRect(
+            range: CFRange(location: range.location, length: 1),
+            from: element
+        ),
+        let last = parameterizedRect(
+            range: CFRange(location: range.location + range.length - 1, length: 1),
+            from: element
+        ) else {
+            return nil
+        }
+        return AccessibilitySelectionGeometry(
+            location: range.location,
+            length: range.length,
+            selectedText: text,
+            rangeText: rangeText,
+            bounds: bounds,
+            firstCharacterBounds: first,
+            lastCharacterBounds: last
+        )
+    }
+
+    private static func cfRange(from value: CFTypeRef) -> CFRange? {
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = value as! AXValue
+        var range = CFRange()
+        guard AXValueGetType(axValue) == .cfRange,
+              AXValueGetValue(axValue, .cfRange, &range) else {
+            return nil
+        }
+        return range
+    }
+
+    private static func parameterizedValue(
+        _ attribute: CFString,
+        range: CFRange,
+        from element: AXUIElement
+    ) -> CFTypeRef? {
+        var range = range
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            attribute,
+            parameter,
+            &value
+        ) == .success else {
+            return nil
+        }
+        return value
+    }
+
+    private static func parameterizedString(
+        _ attribute: CFString,
+        range: CFRange,
+        from element: AXUIElement
+    ) -> String? {
+        parameterizedValue(attribute, range: range, from: element) as? String
+    }
+
+    /// In screen points from the top left of the main screen
+    private static func parameterizedRect(
+        range: CFRange,
+        from element: AXUIElement
+    ) -> CGRect? {
+        guard let value = parameterizedValue(
+            kAXBoundsForRangeParameterizedAttribute as CFString,
+            range: range,
+            from: element
+        ), CFGetTypeID(value) == AXValueGetTypeID() else {
+            return nil
+        }
+        let axValue = value as! AXValue
+        var rect = CGRect.zero
+        guard AXValueGetType(axValue) == .cgRect,
+              AXValueGetValue(axValue, .cgRect, &rect) else {
+            return nil
+        }
+        return rect
+    }
+
     func stop(generation: UInt) {
         perform { [self] in
             self.generation = generation
@@ -260,6 +391,19 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
             .takeUnretainedValue()
             .scheduleRefresh()
     }
+}
+
+/// The selection of a focused element as accessibility reports it, with
+/// the bounds of the whole range and of its first and last characters, in
+/// screen points from the top left of the main screen. Kept only in memory
+struct AccessibilitySelectionGeometry: Equatable, Sendable {
+    let location: Int
+    let length: Int
+    let selectedText: String
+    let rangeText: String
+    let bounds: CGRect
+    let firstCharacterBounds: CGRect
+    let lastCharacterBounds: CGRect
 }
 
 /// A focused element read by the monitor, kept to tell whether the focus

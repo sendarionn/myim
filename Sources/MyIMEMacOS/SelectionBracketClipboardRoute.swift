@@ -75,6 +75,27 @@ final class SelectionBracketClipboardRoute {
         removeMouseMonitor()
     }
 
+    /// Where accessibility says the selection is drawn in the element
+    /// focused when the route began, while the same application is
+    /// frontmost; nil once the route is cancelled or it cannot be read.
+    /// Nothing is sent to the application
+    func readSelectionGeometry(
+        completion: @escaping (AccessibilitySelectionGeometry?) -> Void
+    ) {
+        guard !isCancelled,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
+              !SecureInputDetector.isEnabled else {
+            return completion(nil)
+        }
+        Self.focusMonitor.selectionGeometry(
+            processIdentifier: processIdentifier,
+            focus: focus
+        ) { [weak self] geometry in
+            guard let self, !self.isCancelled else { return completion(nil) }
+            completion(geometry)
+        }
+    }
+
     // MARK: Starting
 
     /// Whether the selection the input method was given differs from the

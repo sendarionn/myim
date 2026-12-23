@@ -166,6 +166,8 @@ final class InputController: IMKInputController {
     /// A selection the application does not give the input method,
     /// reconverted in the candidate panel alone until a candidate is pasted
     private var clipboardReconversion: ClipboardReconversion?
+    /// The selected candidate shown over the selection while it can be
+    private lazy var clipboardReconversionPreview = ClipboardReconversionPreview()
     /// Counts the starts of reading the selection for a reconversion, so a
     /// result of one ended since is dropped
     private var selectionReconversionGeneration: UInt = 0
@@ -3163,6 +3165,7 @@ final class InputController: IMKInputController {
         route.onCancelledByClick = { [weak self] in
             self?.finishClipboardReconversion()
         }
+        clipboardReconversionPreview.start(route: route, text: route.selectedText)
         switch start {
         case .none:
             finishClipboardReconversion()
@@ -3232,6 +3235,13 @@ final class InputController: IMKInputController {
             candidates: Array(labels[pageRange]),
             selectedIndex: selectedIndex - pageRange.lowerBound,
             near: inputLocation(for: sender)
+        )
+        // Not while an input is chosen, which is not what is committed
+        clipboardReconversionPreview.show(
+            candidate: session.readingChoice == nil
+                && session.candidates.indices.contains(session.selectedIndex)
+                ? session.candidates[session.selectedIndex].commitText
+                : nil
         )
     }
 
@@ -3361,6 +3371,7 @@ final class InputController: IMKInputController {
         isReadingSelectionForReconversion = false
         guard let session = clipboardReconversion else { return }
         clipboardReconversion = nil
+        clipboardReconversionPreview.stop()
         if cancelsRoute {
             session.route.cancel()
         }
