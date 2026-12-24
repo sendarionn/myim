@@ -43,7 +43,7 @@ function candidates(context) {
     doyoubi: "土"
   }
   const now = new Date(context.timestamp)
-  const enteredDate = parseEnteredDate(input, now.getFullYear())
+  const enteredDate = parseEnteredDate(input, now)
 
   if (input === "calendar") {
     return dynamicDateTimeCandidates(
@@ -88,23 +88,32 @@ function dynamicDateTimeCandidates(values, preferencePrefix, formats) {
   })
 }
 
-function parseEnteredDate(input, currentYear) {
+// The year of a month and day typed without one: this year from the local
+// day of `now` on, today included, and the next year for earlier days
+function upcomingYear(month, day, now) {
+  const currentMonth = now.getMonth() + 1
+  const isPast = month < currentMonth ||
+    (month === currentMonth && day < now.getDate())
+  return now.getFullYear() + (isPast ? 1 : 0)
+}
+
+function parseEnteredDate(input, now) {
   let year
   let month
   let day
   let match = input.match(/^(\d{1,2})\/(\d{1,2})$/)
   if (match) {
-    year = currentYear
     month = Number(match[1])
     day = Number(match[2])
+    year = upcomingYear(month, day, now)
   } else if ((match = input.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/))) {
     year = Number(match[1])
     month = Number(match[2])
     day = Number(match[3])
   } else if (/^\d{4}$/.test(input)) {
-    year = currentYear
     month = Number(input.slice(0, 2))
     day = Number(input.slice(2, 4))
+    year = upcomingYear(month, day, now)
   } else if (/^\d{8}$/.test(input)) {
     year = Number(input.slice(0, 4))
     month = Number(input.slice(4, 6))

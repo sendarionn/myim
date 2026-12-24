@@ -97,6 +97,10 @@ function parseEnteredDate(input, currentYear) {
     year = currentYear
     month = Number(match[1])
     day = Number(match[2])
+  } else if ((match = input.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/))) {
+    year = Number(match[1])
+    month = Number(match[2])
+    day = Number(match[3])
   } else if (/^\d{4}$/.test(input)) {
     year = currentYear
     month = Number(input.slice(0, 2))
