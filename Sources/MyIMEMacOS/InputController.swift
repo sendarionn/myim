@@ -5976,8 +5976,11 @@ final class InputController: IMKInputController {
     ) {
         switch candidateFilterCoordinator.focusedItem {
         case .characterCount:
-            candidateFilterCoordinator.typeCharacterCount(characters)
-            showCandidateFilterPanel(client: sender)
+            if candidateFilterCoordinator.typeCharacterCount(characters) {
+                showFilteredCandidates(client: sender)
+            } else {
+                showCandidateFilterPanel(client: sender)
+            }
         case .contains:
             // Typing on after choosing a conversion confirms it, as in
             // ordinary conversion
@@ -6204,11 +6207,12 @@ final class InputController: IMKInputController {
         }
     }
 
-    /// Filters all the candidates again by the conditions there are now
+    /// Filters all the candidates again by the conditions there are now,
+    /// with the character count being typed
     private func applyCandidateFilterConditions() {
         guard let unfilteredCandidates = candidateSession.unfilteredCandidates
         else { return }
-        guard !candidateFilterCoordinator.conditions.isEmpty else {
+        guard !candidateFilterCoordinator.effectiveConditions.isEmpty else {
             _ = candidateSession.restoreUnfilteredCandidates()
             return
         }

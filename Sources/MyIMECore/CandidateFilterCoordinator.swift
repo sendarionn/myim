@@ -53,6 +53,8 @@ public struct CandidateFilterConfirmation: Equatable, Sendable {
         public let reading: String
     }
 
+    /// Whether the effective conditions changed, so the candidates have to
+    /// be filtered again
     public let conditionsChanged: Bool
     /// The conversion chosen and what it was typed as; nil for text
     /// confirmed as typed
@@ -170,8 +172,10 @@ public struct CandidateFilterCoordinator: Sendable {
     }
 
     /// Digits only, never beginning with 0, so the text is always a count
-    /// a candidate can have
-    public mutating func typeCharacterCount(_ value: String) {
+    /// a candidate can have; returns whether the effective conditions
+    /// changed
+    public mutating func typeCharacterCount(_ value: String) -> Bool {
+        let previousConditions = effectiveConditions
         var text = characterCountText
         for character in value where ("0"..."9").contains(character) {
             guard text.count < Self.maximumCharacterCountDigits,
@@ -179,22 +183,25 @@ public struct CandidateFilterCoordinator: Sendable {
             text.append(character)
         }
         typedCharacterCount = text == confirmedCharacterCountText ? nil : text
+        return effectiveConditions != previousConditions
     }
 
     /// Deletes from what is typed, then from the text of the condition;
-    /// returns whether the conditions changed
+    /// returns whether the effective conditions changed
     public mutating func deleteBackwardInFocusedItem() -> Bool {
         switch focusedItem {
         case .characterCount:
+            let previousConditions = effectiveConditions
             let text = String(characterCountText.dropLast())
-            guard text.isEmpty else {
+            if text.isEmpty {
+                typedCharacterCount = nil
+                _ = setCharacterCount(nil)
+            } else {
                 typedCharacterCount = text == confirmedCharacterCountText
                     ? nil
                     : text
-                return false
             }
-            typedCharacterCount = nil
-            return setCharacterCount(nil)
+            return effectiveConditions != previousConditions
         case .contains:
             if session.deleteBackwardFromDraft() { return false }
             return setContains(String(confirmedContainsText.dropLast()))
@@ -210,8 +217,10 @@ public struct CandidateFilterCoordinator: Sendable {
     ) -> CandidateFilterConfirmation {
         if let typed = typedCharacterCount {
             typedCharacterCount = nil
+            _ = setCharacterCount(Int(typed))
+            // The candidates are already filtered by the digits typed
             return CandidateFilterConfirmation(
-                conditionsChanged: setCharacterCount(Int(typed)),
+                conditionsChanged: false,
                 conversion: nil
             )
         }
@@ -248,8 +257,12 @@ public struct CandidateFilterCoordinator: Sendable {
         hasUnfilteredCandidates: Bool
     ) -> CandidateFilterEscapeAction {
         if hasUnconfirmedInput {
+            let previousConditions = effectiveConditions
             discardUnconfirmedInput()
-            return .refreshDraftChoices
+            // Even with no condition left the panel stays open
+            return effectiveConditions == previousConditions
+                ? .refreshDraftChoices
+                : .showFilteredCandidates
         }
         let action = removeLastCondition(
             hasUnfilteredCandidates: hasUnfilteredCandidates
@@ -259,6 +272,13 @@ public struct CandidateFilterCoordinator: Sendable {
     }
 
     private mutating func setCharacterCount(_ count: Int?) -> Bool {
+        Self.setCharacterCount(count, in: &session)
+    }
+
+    private static func setCharacterCount(
+        _ count: Int?,
+        in session: inout CandidateFilterInputSession
+    ) -> Bool {
         session.setCondition(count.map { .characterCount($0) }) {
             if case .characterCount = $0 { return true }
             return false
@@ -278,8 +298,20 @@ public struct CandidateFilterCoordinator: Sendable {
         session.draft
     }
 
+    /// The confirmed conditions, in the order they were added
     public var conditions: [CandidateFilterCondition] {
         session.conditions
+    }
+
+    /// The conditions the candidates are filtered by: the confirmed ones,
+    /// with the digits being typed as the character count
+    public var effectiveConditions: [CandidateFilterCondition] {
+        guard let count = typedCharacterCount.flatMap({ Int($0) }) else {
+            return session.conditions
+        }
+        var edited = session
+        _ = Self.setCharacterCount(count, in: &edited)
+        return edited.conditions
     }
 
     public var conditionLabels: [String] {
@@ -403,7 +435,7 @@ public struct CandidateFilterCoordinator: Sendable {
     ) -> [String] {
         filter.filtered(
             candidates,
-            conditions: session.conditions,
+            conditions: effectiveConditions,
             semanticScorer: semanticScorer
         )
     }
