@@ -42,7 +42,7 @@ final class TimeRangeView: NSView {
     private var stillSince: TimeInterval = 0
     private var lastDragPoint: NSPoint = .zero
     private var ignoreDraggedEventsThrough: TimeInterval?
-    private static let stillDuration: TimeInterval = 0.4
+    private static let stillDuration: TimeInterval = 0.6
     private static let stillTolerance: CGFloat = 3
     private static let step = TimeRangeSelection.dragStep
 
