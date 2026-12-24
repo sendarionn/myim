@@ -238,8 +238,11 @@ final class InputPanelCoordinator {
     }
 
     /// The width kept beside the primary panel while the filter is open
-    var candidateFilterReservedWidth: CGFloat {
-        candidateFilterPanel.frame.width + CandidateFilterPanelController.spacing
+    func candidateFilterReservedWidth(
+        for content: CandidateFilterPanelController.Content
+    ) -> CGFloat {
+        candidateFilterPanel.width(for: content)
+            + CandidateFilterPanelController.spacing
     }
 
     func showCandidateFilter(
@@ -247,7 +250,7 @@ final class InputPanelCoordinator {
         near inputFrame: NSRect
     ) {
         primaryCandidatePanel.makeRoomOnRight(
-            width: candidateFilterPanel.frame.width,
+            width: candidateFilterPanel.width(for: content),
             spacing: CandidateFilterPanelController.spacing
         )
         candidateFilterPanel.show(

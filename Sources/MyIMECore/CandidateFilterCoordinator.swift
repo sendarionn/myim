@@ -5,10 +5,18 @@ import Foundation
 public enum CandidateFilterItem: Int, CaseIterable, Sendable {
     case characterCount
     case contains
-    case kanji
     case hiragana
     case katakana
+    case kanji
     case alphanumeric
+
+    /// The items as they are laid out in the panel
+    private static let rows: [[CandidateFilterItem]] = [
+        [.characterCount],
+        [.contains],
+        [.hiragana, .katakana],
+        [.kanji, .alphanumeric]
+    ]
 
     /// The condition a character type button turns on; nil for the fields
     public var characterTypeCondition: CandidateFilterCondition? {
@@ -24,6 +32,17 @@ public enum CandidateFilterItem: Int, CaseIterable, Sendable {
     public func moved(by offset: Int) -> CandidateFilterItem {
         let count = Self.allCases.count
         return Self.allCases[((rawValue + offset) % count + count) % count]
+    }
+
+    /// The item `offset` rows below, in the same column where the row has it
+    public func movedAcrossRows(by offset: Int) -> CandidateFilterItem {
+        guard let row = Self.rows.firstIndex(where: { $0.contains(self) }),
+              let column = Self.rows[row].firstIndex(of: self) else {
+            return self
+        }
+        let count = Self.rows.count
+        let target = Self.rows[((row + offset) % count + count) % count]
+        return target[min(column, target.count - 1)]
     }
 }
 

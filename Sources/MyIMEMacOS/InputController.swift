@@ -1336,7 +1336,11 @@ final class InputController: IMKInputController {
                 forCommand: command
             ) {
                 if isEditingFilter {
-                    moveInCandidateFilter(by: offset, client: inputClient)
+                    moveInCandidateFilter(
+                        by: offset,
+                        acrossRows: ["moveUp:", "moveDown:"].contains(command),
+                        client: inputClient
+                    )
                 } else {
                     _ = moveCandidate(
                         offset > 0 ? .down : .up,
@@ -5934,7 +5938,11 @@ final class InputController: IMKInputController {
             if let offset = CandidateFilterArrowNavigation.offset(
                 forKeyCode: Int(event.keyCode)
             ) {
-                moveInCandidateFilter(by: offset, client: sender)
+                moveInCandidateFilter(
+                    by: offset,
+                    acrossRows: [125, 126].contains(event.keyCode),
+                    client: sender
+                )
             }
             return true
         case 51:
@@ -5999,14 +6007,23 @@ final class InputController: IMKInputController {
 
     /// Among the conversions while there are any, otherwise among the
     /// items of the panel
-    private func moveInCandidateFilter(by offset: Int, client sender: Any) {
+    private func moveInCandidateFilter(
+        by offset: Int,
+        acrossRows: Bool = false,
+        client sender: Any
+    ) {
         if candidateFilterCoordinator.hasConversionChoices {
             _ = candidateFilterCoordinator.moveDraftSelection(by: offset)
             showCandidateFilterPanel(client: sender)
             return
         }
         guard let item = candidateFilterCoordinator.focusedItem else { return }
-        focusCandidateFilterItem(item.moved(by: offset), client: sender)
+        focusCandidateFilterItem(
+            acrossRows
+                ? item.movedAcrossRows(by: offset)
+                : item.moved(by: offset),
+            client: sender
+        )
     }
 
     private func focusCandidateFilterItem(
@@ -6110,6 +6127,17 @@ final class InputController: IMKInputController {
         ) + Self.candidateFilterChoiceGenerator.components(for: input)
     }
 
+    private var candidateFilterPanelContent:
+        CandidateFilterPanelController.Content {
+        .init(
+            characterCountText: candidateFilterCoordinator.characterCountText,
+            containsText: candidateFilterCoordinator.containsText,
+            selectedCharacterTypes:
+                candidateFilterCoordinator.selectedCharacterTypes,
+            focusedItem: candidateFilterCoordinator.focusedItem
+        )
+    }
+
     /// Shows the panel beside the candidates in its current state, with the
     /// conversions of the text being typed under it
     private func showCandidateFilterPanel(client sender: Any) {
@@ -6119,14 +6147,7 @@ final class InputController: IMKInputController {
             self?.handleCandidateFilterItemClick(item)
         }
         panelCoordinator.showCandidateFilter(
-            .init(
-                characterCountText:
-                    candidateFilterCoordinator.characterCountText,
-                containsText: candidateFilterCoordinator.containsText,
-                selectedCharacterTypes:
-                    candidateFilterCoordinator.selectedCharacterTypes,
-                focusedItem: candidateFilterCoordinator.focusedItem
-            ),
+            candidateFilterPanelContent,
             // The client is asked only when nothing on screen gives a place
             near: primaryCandidatePanel.isVisible || panel.isVisible
                 ? .zero
@@ -8493,7 +8514,9 @@ final class InputController: IMKInputController {
             near: anchorFrame,
             isAccented: isAccentedInput,
             reservedRightWidth: isFilteringCandidates
-                ? panelCoordinator.candidateFilterReservedWidth
+                ? panelCoordinator.candidateFilterReservedWidth(
+                    for: candidateFilterPanelContent
+                )
                 : secondaryCandidatePanel.isVisible
                 ? secondaryCandidatePanel.panelWidth
                     + secondaryCandidatePanel.spacingFromCandidatePanel

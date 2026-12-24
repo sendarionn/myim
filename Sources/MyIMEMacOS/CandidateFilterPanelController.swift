@@ -9,8 +9,9 @@ private enum CandidateFilterPanelStyle {
     static let textPadding: CGFloat = 6
     /// Kept around each item for the frame shown while the keys go to it
     static let focusInset: CGFloat = 3
-    static let characterCountWidth: CGFloat = 60
-    static let containsWidth: CGFloat = 160
+    /// Of an empty field, for its caret and for clicking
+    static let minimumFieldWidth = CandidatePanelItemStyle.minimumWidth
+    static let maximumPanelWidth = CandidatePanelItemStyle.maximumPanelWidth
     static let textHeight = ceil(font.ascender - font.descender + font.leading)
     static let itemHeight = textHeight + (3 + focusInset) * 2
 
@@ -38,6 +39,7 @@ private enum CandidateFilterPanelStyle {
 private final class CandidateFilterFieldView: NSView {
     var onClick: (() -> Void)?
     private let label = NSTextField(labelWithString: "")
+    private let measuringLabel = NSTextField(labelWithString: "")
     private let caretView = CandidateInlineCaretView()
     private let clipView = NSView()
     private var isFocused = false
@@ -46,6 +48,7 @@ private final class CandidateFilterFieldView: NSView {
         super.init(frame: .zero)
         label.font = CandidateFilterPanelStyle.font
         label.lineBreakMode = .byTruncatingHead
+        measuringLabel.font = CandidateFilterPanelStyle.font
         clipView.clipsToBounds = true
         clipView.addSubview(label)
         clipView.addSubview(caretView)
@@ -80,6 +83,21 @@ private final class CandidateFilterFieldView: NSView {
             in: bounds,
             isSelected: false,
             isFocused: isFocused
+        )
+    }
+
+    /// Fits all of `text` with the caret as well as without it, so the width
+    /// stays when the keys go to another item
+    func width(for text: String) -> CGFloat {
+        typealias Style = CandidateFilterPanelStyle
+        measuringLabel.stringValue = text
+        let textWidth = max(
+            CandidateInlineCaretView.requiredWidth(for: text),
+            ceil(measuringLabel.fittingSize.width)
+        )
+        return max(
+            textWidth + (Style.focusInset + Style.textPadding) * 2,
+            Style.minimumFieldWidth
         )
     }
 
@@ -193,14 +211,38 @@ final class CandidateFilterPanelController: NSObject {
     private let containsField = CandidateFilterFieldView(
         accessibilityLabel: "含む文字列"
     )
+    private let fieldRows: [(field: CandidateFilterFieldView, label: NSTextField)]
+    private static let typeColumnCount = 2
+    /// Row by row
     private let typeButtons: [(item: CandidateFilterItem, button: CandidateFilterTypeButton)] = [
-        (.kanji, CandidateFilterTypeButton(title: "漢字")),
         (.hiragana, CandidateFilterTypeButton(title: "ひらがな")),
         (.katakana, CandidateFilterTypeButton(title: "カタカナ")),
+        (.kanji, CandidateFilterTypeButton(title: "漢字")),
         (.alphanumeric, CandidateFilterTypeButton(title: "英数字"))
     ]
+    /// The same for all the buttons, from the longest title
+    private let typeButtonWidth: CGFloat
 
     override init() {
+        fieldRows = [
+            (characterCountField, "文字"),
+            (containsField, "を含む")
+        ].map { field, title in
+            let label = NSTextField(labelWithString: title)
+            label.font = CandidateFilterPanelStyle.font
+            let size = label.fittingSize
+            label.setFrameSize(NSSize(
+                width: ceil(size.width),
+                height: size.height
+            ))
+            return (field, label)
+        }
+        let longestTitleWidth = typeButtons.map {
+            CandidateFilterPanelStyle.textWidth($0.button.title)
+        }.max() ?? 0
+        typeButtonWidth = longestTitleWidth
+            + (CandidateFilterPanelStyle.textPadding
+                + CandidateFilterPanelStyle.focusInset) * 2
         panel = PassiveInputPanel(
             contentRect: NSRect(x: 0, y: 0, width: 240, height: 100),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -212,7 +254,8 @@ final class CandidateFilterPanelController: NSObject {
         panel.contentView = contentView
         panel.applyInputPanelStyle()
         panel.becomesKeyOnlyIfNeeded = true
-        panel.setContentSize(layoutItems())
+        addItems()
+        panel.setContentSize(layoutItems(for: Content()))
 
         characterCountField.onClick = { [weak self] in
             self?.onItemClick?(.characterCount)
@@ -237,52 +280,77 @@ final class CandidateFilterPanelController: NSObject {
         onItemClick?(item)
     }
 
-    /// Returns the size of the panel, which does not change with the text
-    private func layoutItems() -> NSSize {
+    private func addItems() {
+        for row in fieldRows {
+            contentView.addSubview(row.field)
+            contentView.addSubview(row.label)
+        }
+        for (_, button) in typeButtons {
+            contentView.addSubview(button)
+        }
+    }
+
+    /// The width of the panel for `content`: the wider of the fields with
+    /// their labels and the buttons
+    func width(for content: Content) -> CGFloat {
+        typealias Style = CandidateFilterPanelStyle
+        let rowWidths = zip(fieldRows, fieldWidths(for: content)).map {
+            $1 + Style.labelSpacing + $0.label.frame.width
+        }
+        let buttonsWidth = typeButtonWidth * CGFloat(Self.typeColumnCount)
+            + Style.itemSpacing * CGFloat(Self.typeColumnCount - 1)
+        return ceil(
+            max(rowWidths.max() ?? 0, buttonsWidth) + Style.panelPadding * 2
+        )
+    }
+
+    /// Each as wide as its own text, up to the widest panel allowed
+    private func fieldWidths(for content: Content) -> [CGFloat] {
+        typealias Style = CandidateFilterPanelStyle
+        return zip(
+            fieldRows,
+            [content.characterCountText, content.containsText]
+        ).map { row, text in
+            min(
+                row.field.width(for: text),
+                Style.maximumPanelWidth - Style.panelPadding * 2
+                    - Style.labelSpacing - row.label.frame.width
+            )
+        }
+    }
+
+    /// Places the items for `content` and returns the size of the panel
+    private func layoutItems(for content: Content) -> NSSize {
         typealias Style = CandidateFilterPanelStyle
         let padding = Style.panelPadding
         var y = padding
-        var width: CGFloat = 0
-        for (field, fieldWidth, title) in [
-            (characterCountField, Style.characterCountWidth, "文字"),
-            (containsField, Style.containsWidth, "を含む")
-        ] {
-            field.frame = NSRect(
+        for (row, fieldWidth) in zip(fieldRows, fieldWidths(for: content)) {
+            row.field.frame = NSRect(
                 x: padding,
                 y: y,
                 width: fieldWidth,
                 height: Style.itemHeight
             )
-            let label = NSTextField(labelWithString: title)
-            label.font = Style.font
-            let labelSize = label.fittingSize
-            label.frame = NSRect(
-                x: field.frame.maxX + Style.labelSpacing,
-                y: y + (Style.itemHeight - labelSize.height) / 2,
-                width: ceil(labelSize.width),
-                height: labelSize.height
-            )
-            contentView.addSubview(field)
-            contentView.addSubview(label)
-            width = max(width, label.frame.maxX)
+            row.label.setFrameOrigin(NSPoint(
+                x: row.field.frame.maxX + Style.labelSpacing,
+                y: y + (Style.itemHeight - row.label.frame.height) / 2
+            ))
             y += Style.itemHeight + Style.itemSpacing
         }
-        var x = padding
-        for (_, button) in typeButtons {
-            button.frame = NSRect(
-                x: x,
-                y: y,
-                width: Style.textWidth(button.title)
-                    + (Style.textPadding + Style.focusInset) * 2,
+        for (index, typeButton) in typeButtons.enumerated() {
+            let (row, column) = index
+                .quotientAndRemainder(dividingBy: Self.typeColumnCount)
+            typeButton.button.frame = NSRect(
+                x: padding
+                    + (typeButtonWidth + Style.itemSpacing) * CGFloat(column),
+                y: y + (Style.itemHeight + Style.itemSpacing) * CGFloat(row),
+                width: typeButtonWidth,
                 height: Style.itemHeight
             )
-            contentView.addSubview(button)
-            x = button.frame.maxX + Style.itemSpacing
         }
-        width = max(width, x - Style.itemSpacing)
         return NSSize(
-            width: ceil(width + padding),
-            height: ceil(y + Style.itemHeight + padding)
+            width: width(for: content),
+            height: ceil((typeButtons.last?.button.frame.maxY ?? y) + padding)
         )
     }
 
@@ -310,12 +378,17 @@ final class CandidateFilterPanelController: NSObject {
         beside candidateFrame: NSRect?,
         inputFrame: NSRect
     ) {
+        let size = layoutItems(for: content)
         configure(content)
+        let origin: NSPoint
         if let candidateFrame {
-            place(beside: candidateFrame)
-        } else if !panel.isVisible {
-            place(at: inputFrame)
+            origin = Self.origin(of: size, beside: candidateFrame)
+        } else if panel.isVisible {
+            origin = Self.origin(of: size, keeping: panel.frame)
+        } else {
+            origin = Self.origin(of: size, at: inputFrame)
         }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }
@@ -336,32 +409,51 @@ final class CandidateFilterPanelController: NSObject {
         ))
     }
 
-    private func place(beside anchorFrame: NSRect) {
-        let visibleFrame = Self.visibleFrame(for: anchorFrame)
+    private static func origin(
+        of size: NSSize,
+        beside anchorFrame: NSRect
+    ) -> NSPoint {
         let origin = CandidateFilterPanelPlacement.origin(
-            beside: Self.rect(anchorFrame),
-            panelWidth: panel.frame.width,
-            panelHeight: panel.frame.height,
-            visibleFrame: Self.rect(visibleFrame),
-            spacing: Self.spacing
+            beside: rect(anchorFrame),
+            panelWidth: size.width,
+            panelHeight: size.height,
+            visibleFrame: rect(visibleFrame(for: anchorFrame)),
+            spacing: spacing
         )
-        panel.setFrameOrigin(NSPoint(x: origin.x, y: origin.y))
+        return NSPoint(x: origin.x, y: origin.y)
     }
 
-    private func place(at inputFrame: NSRect) {
-        let visibleFrame = Self.visibleFrame(for: inputFrame)
-        let size = panel.frame.size
-        let below = inputFrame.minY - Self.spacing - size.height
-        let y = below >= visibleFrame.minY
-            ? below
-            : inputFrame.maxY + Self.spacing
-        panel.setFrameOrigin(NSPoint(
+    /// Where the panel is, moved left only when it grew past the screen
+    private static func origin(
+        of size: NSSize,
+        keeping frame: NSRect
+    ) -> NSPoint {
+        let screenFrame = visibleFrame(for: frame)
+        return NSPoint(
             x: max(
-                min(inputFrame.minX, visibleFrame.maxX - size.width),
-                visibleFrame.minX
+                min(frame.minX, screenFrame.maxX - size.width),
+                screenFrame.minX
             ),
-            y: max(min(y, visibleFrame.maxY - size.height), visibleFrame.minY)
-        ))
+            y: frame.minY
+        )
+    }
+
+    private static func origin(
+        of size: NSSize,
+        at inputFrame: NSRect
+    ) -> NSPoint {
+        let screenFrame = visibleFrame(for: inputFrame)
+        let below = inputFrame.minY - spacing - size.height
+        let y = below >= screenFrame.minY
+            ? below
+            : inputFrame.maxY + spacing
+        return NSPoint(
+            x: max(
+                min(inputFrame.minX, screenFrame.maxX - size.width),
+                screenFrame.minX
+            ),
+            y: max(min(y, screenFrame.maxY - size.height), screenFrame.minY)
+        )
     }
 
     private static func visibleFrame(for frame: NSRect) -> NSRect {
