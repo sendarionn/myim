@@ -1,3 +1,45 @@
+import Foundation
+
+/// The items of the filter panel, in the order they are laid out and moved
+/// through
+public enum CandidateFilterItem: Int, CaseIterable, Sendable {
+    case characterCount
+    case contains
+    case kanji
+    case hiragana
+    case katakana
+    case alphanumeric
+
+    /// The condition a character type button turns on; nil for the fields
+    public var characterTypeCondition: CandidateFilterCondition? {
+        switch self {
+        case .characterCount, .contains: nil
+        case .kanji: .kanjiOnly
+        case .hiragana: .hiraganaOnly
+        case .katakana: .katakanaOnly
+        case .alphanumeric: .containsAlphanumeric
+        }
+    }
+
+    public func moved(by offset: Int) -> CandidateFilterItem {
+        let count = Self.allCases.count
+        return Self.allCases[((rawValue + offset) % count + count) % count]
+    }
+}
+
+/// What confirming the text typed in a field did
+public struct CandidateFilterConfirmation: Equatable, Sendable {
+    public struct Conversion: Equatable, Sendable {
+        public let value: String
+        public let reading: String
+    }
+
+    public let conditionsChanged: Bool
+    /// The conversion chosen and what it was typed as; nil for text
+    /// confirmed as typed
+    public let conversion: Conversion?
+}
+
 public enum CandidateFilterEscapeAction: Equatable, Sendable {
     case inactive
     case refreshDraftChoices
@@ -20,9 +62,198 @@ public struct CandidateFilterDraftPage: Equatable, Sendable {
 }
 
 public struct CandidateFilterCoordinator: Sendable {
+    private static let maximumCharacterCountDigits = 4
+
     private var session = CandidateFilterInputSession()
+    /// The item the keys go to; nil while they go to the candidates
+    public private(set) var focusedItem: CandidateFilterItem?
+    /// The item the keys return to
+    public private(set) var lastFocusedItem = CandidateFilterItem.characterCount
+    /// Digits typed but not confirmed; nil while the field shows the
+    /// condition
+    private var typedCharacterCount: String?
 
     public init() {}
+
+    // MARK: The fixed items of the panel
+
+    public var characterCountText: String {
+        typedCharacterCount ?? confirmedCharacterCountText
+    }
+
+    /// The text of the condition with what is being typed after it
+    public var containsText: String {
+        confirmedContainsText
+            + (selectedConversion ?? session.draft?.input ?? "")
+    }
+
+    public var selectedCharacterTypes: Set<CandidateFilterItem> {
+        Set(CandidateFilterItem.allCases.filter { item in
+            item.characterTypeCondition.map {
+                session.conditions.contains($0)
+            } ?? false
+        })
+    }
+
+    public var hasUnconfirmedInput: Bool {
+        typedCharacterCount != nil || session.draft?.input.isEmpty == false
+    }
+
+    /// Whether the text typed has conversions other than itself to choose
+    public var hasConversionChoices: Bool {
+        guard let draft = session.draft, !draft.input.isEmpty else {
+            return false
+        }
+        return !draft.choices.isEmpty && draft.choices != [.input(draft.input)]
+    }
+
+    private var selectedConversion: String? {
+        guard let draft = session.draft,
+              let index = draft.selectedIndex,
+              draft.choices.indices.contains(index) else { return nil }
+        return draft.choices[index].label
+    }
+
+    private var confirmedCharacterCountText: String {
+        for case let .characterCount(count) in session.conditions {
+            return String(count)
+        }
+        return ""
+    }
+
+    private var confirmedContainsText: String {
+        for case let .contains(value) in session.conditions {
+            return value
+        }
+        return ""
+    }
+
+    /// Text not confirmed in the item left is dropped
+    public mutating func focus(_ item: CandidateFilterItem) {
+        guard focusedItem != item else { return }
+        focusedItem = item
+        lastFocusedItem = item
+        discardUnconfirmedInput()
+    }
+
+    public mutating func endEditing() {
+        focusedItem = nil
+        discardUnconfirmedInput()
+    }
+
+    private mutating func discardUnconfirmedInput() {
+        typedCharacterCount = nil
+        if focusedItem == .contains {
+            session.beginDraft()
+        } else {
+            session.cancelDraft()
+        }
+    }
+
+    /// Digits only, never beginning with 0, so the text is always a count
+    /// a candidate can have
+    public mutating func typeCharacterCount(_ value: String) {
+        var text = characterCountText
+        for character in value where ("0"..."9").contains(character) {
+            guard text.count < Self.maximumCharacterCountDigits,
+                  !(text.isEmpty && character == "0") else { continue }
+            text.append(character)
+        }
+        typedCharacterCount = text == confirmedCharacterCountText ? nil : text
+    }
+
+    /// Deletes from what is typed, then from the text of the condition;
+    /// returns whether the conditions changed
+    public mutating func deleteBackwardInFocusedItem() -> Bool {
+        switch focusedItem {
+        case .characterCount:
+            let text = String(characterCountText.dropLast())
+            guard text.isEmpty else {
+                typedCharacterCount = text == confirmedCharacterCountText
+                    ? nil
+                    : text
+                return false
+            }
+            typedCharacterCount = nil
+            return setCharacterCount(nil)
+        case .contains:
+            if session.deleteBackwardFromDraft() { return false }
+            return setContains(String(confirmedContainsText.dropLast()))
+        default:
+            return false
+        }
+    }
+
+    /// `choice` is a conversion clicked; without one the conversion
+    /// selected, or else the text as typed, is confirmed
+    public mutating func confirmInput(
+        choosing choice: String? = nil
+    ) -> CandidateFilterConfirmation {
+        if let typed = typedCharacterCount {
+            typedCharacterCount = nil
+            return CandidateFilterConfirmation(
+                conditionsChanged: setCharacterCount(Int(typed)),
+                conversion: nil
+            )
+        }
+        guard let input = session.draft?.input, !input.isEmpty else {
+            return CandidateFilterConfirmation(
+                conditionsChanged: false,
+                conversion: nil
+            )
+        }
+        let chosen = choice ?? selectedConversion
+        let value = chosen
+            ?? input.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.beginDraft()
+        return CandidateFilterConfirmation(
+            conditionsChanged: setContains(confirmedContainsText + value),
+            conversion: chosen.map { .init(value: $0, reading: input) }
+        )
+    }
+
+    /// Returns whether the conditions changed
+    public mutating func toggleCharacterType(
+        _ item: CandidateFilterItem
+    ) -> Bool {
+        guard let condition = item.characterTypeCondition else { return false }
+        return session.setCondition(
+            session.conditions.contains(condition) ? nil : condition,
+            replacing: { $0 == condition }
+        )
+    }
+
+    /// Text being typed is dropped first; after that the condition added
+    /// last goes
+    public mutating func cancelInputOrRemoveLastCondition(
+        hasUnfilteredCandidates: Bool
+    ) -> CandidateFilterEscapeAction {
+        if hasUnconfirmedInput {
+            discardUnconfirmedInput()
+            return .refreshDraftChoices
+        }
+        let action = removeLastCondition(
+            hasUnfilteredCandidates: hasUnfilteredCandidates
+        )
+        discardUnconfirmedInput()
+        return action
+    }
+
+    private mutating func setCharacterCount(_ count: Int?) -> Bool {
+        session.setCondition(count.map { .characterCount($0) }) {
+            if case .characterCount = $0 { return true }
+            return false
+        }
+    }
+
+    private mutating func setContains(_ value: String) -> Bool {
+        session.setCondition(value.isEmpty ? nil : .contains(value)) {
+            if case .contains = $0 { return true }
+            return false
+        }
+    }
+
+    // MARK: The text being typed and the conditions
 
     public var draft: CandidateFilterDraft? {
         session.draft
@@ -159,6 +390,9 @@ public struct CandidateFilterCoordinator: Sendable {
     }
 
     public mutating func reset() {
+        focusedItem = nil
+        lastFocusedItem = .characterCount
+        typedCharacterCount = nil
         session.reset()
     }
 }

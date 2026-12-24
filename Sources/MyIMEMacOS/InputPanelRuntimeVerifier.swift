@@ -17,7 +17,7 @@ enum InputPanelRuntimeVerifier {
             _ = NSApp.setActivationPolicy(.accessory)
             NSApp.activate(ignoringOtherApps: true)
         }
-        try verifyFilterConditionPanelsLeaveTheScreen()
+        try verifyFilterPanelsLeaveTheScreen()
         let placementCases = runtimePlacementCases()
         let calendar = CalendarWindowController()
         let emoji = EmojiWindowController()
@@ -191,10 +191,9 @@ enum InputPanelRuntimeVerifier {
         ]
     }
 
-    /// The filter's condition panels are released as soon as they are
-    /// hidden, before the hide that waits for the end of the key takes them
-    /// off the screen; none may be left on it
-    private static func verifyFilterConditionPanelsLeaveTheScreen() throws {
+    /// The filter panel and the conversions of its text are closed when the
+    /// filter ends; neither may be left on the screen
+    private static func verifyFilterPanelsLeaveTheScreen() throws {
         let coordinator = InputPanelCoordinator()
         let anchor = NSRect(x: 300, y: 500, width: 1, height: 20)
         func visibleWindowNumbers() -> Set<Int> {
@@ -204,27 +203,31 @@ enum InputPanelRuntimeVerifier {
         // Each step is a key of its own, whose autorelease pool is drained
         // before the hide waiting for the end of the key runs
         autoreleasepool {
-            coordinator.showFilterConditions(["2文字", "漢字のみ"], near: anchor)
+            coordinator.showCandidateFilter(
+                .init(containsText: "ki", focusedItem: .contains),
+                near: anchor
+            )
+            coordinator.candidateFilterDraft.show(
+                candidates: ["木", "気"],
+                selectedIndex: nil,
+                near: coordinator.candidateFilterPanel.frame
+            )
         }
         let shown = visibleWindowNumbers().subtracting(before)
         guard shown.count >= 2 else {
-            throw verificationError("フィルター条件のパネルが表示されません")
+            throw verificationError("フィルターパネルが表示されません")
         }
         // In the input method the windows outlive their released
         // controllers on the screen; held here, they do so as well
         let shownWindows = NSApp.windows.filter { shown.contains($0.windowNumber) }
-        // One condition removed, then all of them, as Esc and a commit do
         autoreleasepool {
-            coordinator.showFilterConditions(["2文字"], near: anchor)
-        }
-        autoreleasepool {
-            coordinator.hideFilterConditions()
+            coordinator.hideCandidateFilter()
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         let left = Set(shownWindows.filter(\.isVisible).map(\.windowNumber))
-        print("FILTER_CONDITION_PANELS_LEFT=\(left.count)")
+        print("FILTER_PANELS_LEFT=\(left.count)")
         guard left.isEmpty else {
-            throw verificationError("閉じたフィルター条件のパネルが画面に残っています: \(left.count)")
+            throw verificationError("閉じたフィルターパネルが画面に残っています: \(left.count)")
         }
     }
 

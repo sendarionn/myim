@@ -25,7 +25,7 @@ Mozc OSS辞書はIPAdic、沖縄辞書、Mozcで追加された語彙を含み�
 
 ## 漢字フィルターデータ
 
-- 用途: 部首と画数による候補フィルター
+- 用途: 部首と構成要素による候補フィルター
 - 出典: Unicode Unihan 16.0.0
 - 使用プロパティ: `kRSUnicode`、`kTotalStrokes`
 - ライセンス: Unicode License v3、SPDX `Unicode-3.0`

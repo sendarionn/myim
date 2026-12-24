@@ -74,6 +74,13 @@ public struct CandidateSession: Equatable, Sendable {
         }
     }
 
+    /// Candidates replaced while filtering become what is filtered
+    public mutating func rebaseFiltering() {
+        if unfilteredCandidates != nil {
+            unfilteredCandidates = selection.values
+        }
+    }
+
     public mutating func applyFilteredTexts(_ texts: [String]) {
         guard let unfilteredCandidates else { return }
         let byText = Dictionary(

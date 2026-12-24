@@ -475,6 +475,27 @@ public struct CandidateFilterInputSession: Equatable, Sendable {
         draft = nil
     }
 
+    /// Replaces the condition `isReplaced` finds in its place, adds one
+    /// after the others when none is there, or removes it for nil; returns
+    /// whether the conditions changed
+    public mutating func setCondition(
+        _ condition: CandidateFilterCondition?,
+        replacing isReplaced: (CandidateFilterCondition) -> Bool
+    ) -> Bool {
+        guard let index = conditions.firstIndex(where: isReplaced) else {
+            guard let condition else { return false }
+            conditions.append(condition)
+            return true
+        }
+        guard conditions[index] != condition else { return false }
+        if let condition {
+            conditions[index] = condition
+        } else {
+            conditions.remove(at: index)
+        }
+        return true
+    }
+
     @discardableResult
     public mutating func removeLastCondition() -> Bool {
         draft = nil
@@ -498,6 +519,12 @@ public struct CandidateFilterChoiceGenerator: Sendable {
                 (entry.input, entry.candidates.compactMap(\.first))
             })
         } ?? [:]
+    }
+
+    /// The components a reading names, as 氵 for さんずい
+    public func components(for input: String) -> [String] {
+        let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (aliases[query.lowercased()] ?? []).map { String($0) }
     }
 
     public func choices(

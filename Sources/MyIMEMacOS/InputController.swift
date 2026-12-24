@@ -732,11 +732,11 @@ final class InputController: IMKInputController {
         }
 
 
-        if candidateFilterCoordinator.draft != nil {
+        if candidateFilterCoordinator.focusedItem != nil {
             return handleCandidateFilterInput(event, client: sender)
         }
 
-        if candidateSession.unfilteredCandidates != nil,
+        if isFilteringCandidates,
            let offset = CandidateFilterArrowNavigation.offset(
                forKeyCode: Int(event.keyCode)
            ) {
@@ -856,6 +856,7 @@ final class InputController: IMKInputController {
         }
 
         if isFuzzyCandidateEntryShortcut(event),
+           !isFilteringCandidates,
            !fuzzyCandidateSession.isEmpty {
             return selectFuzzyCandidate(index: 0, client: sender)
         }
@@ -1010,8 +1011,8 @@ final class InputController: IMKInputController {
                 unit: deletionUnit(for: event)
             )
         case .escape:
-            if candidateSession.unfilteredCandidates != nil {
-                removeLastCandidateFilter(client: sender)
+            if isFilteringCandidates {
+                handleCandidateFilterEscape(client: sender)
                 return true
             }
             return cancelInput(in: sender)
@@ -1327,18 +1328,15 @@ final class InputController: IMKInputController {
             closingBracketTracker.reset()
         }
         if let aSelector,
-           candidateFilterCoordinator.draft != nil
-                || candidateSession.unfilteredCandidates != nil,
+           isFilteringCandidates,
            let inputClient = client() {
             let command = NSStringFromSelector(aSelector)
+            let isEditingFilter = candidateFilterCoordinator.focusedItem != nil
             if let offset = CandidateFilterArrowNavigation.offset(
                 forCommand: command
             ) {
-                if candidateFilterCoordinator.draft != nil {
-                    moveCandidateFilterDraftSelection(
-                        by: offset,
-                        client: inputClient
-                    )
+                if isEditingFilter {
+                    moveInCandidateFilter(by: offset, client: inputClient)
                 } else {
                     _ = moveCandidate(
                         offset > 0 ? .down : .up,
@@ -1349,19 +1347,27 @@ final class InputController: IMKInputController {
             }
             switch command {
             case "cancelOperation:":
-                if candidateFilterCoordinator.draft != nil {
-                    handleCandidateFilterEscape(client: inputClient)
-                } else {
-                    removeLastCandidateFilter(client: inputClient)
-                }
+                handleCandidateFilterEscape(client: inputClient)
                 return
+            case "insertTab:", "insertBacktab:":
+                if isEditingFilter {
+                    moveInCandidateFilter(
+                        by: command == "insertTab:" ? 1 : -1,
+                        client: inputClient
+                    )
+                    return
+                }
             case "deleteBackward:":
-                if candidateFilterCoordinator.draft?.stage == .filter {
+                if isEditingFilter {
+                    deleteBackwardInCandidateFilter(client: inputClient)
                     return
                 }
             case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
-                if candidateSession.unfilteredCandidates != nil,
-                   currentCandidates.isEmpty {
+                if isEditingFilter {
+                    handleCandidateFilterReturn(client: inputClient)
+                    return
+                }
+                if currentCandidates.isEmpty {
                     return
                 }
             default:
@@ -2720,6 +2726,12 @@ final class InputController: IMKInputController {
                 [Candidate.correctedReadingMetadataKey: $0.reading]
             } ?? [:]
         )
+        // The converted input is shown without the candidate panels, so an
+        // open filter ends
+        if isFilteringCandidates {
+            _ = candidateSession.restoreUnfilteredCandidates()
+            resetCandidateFilters()
+        }
         let index: Int
         if let existingIndex = currentCandidates.firstIndex(of: candidate) {
             currentCandidateModels[existingIndex] = englishCorrection == nil
@@ -4326,6 +4338,10 @@ final class InputController: IMKInputController {
             return
         }
         EmojiDiagnostics.logger.notice("showing emoji panel")
+        // The emoji panel takes the keys the filter panel would
+        if isFilteringCandidates {
+            restoreUnfilteredCandidatesAfterRemovingFilters(client: sender)
+        }
         endNextInputBeforeSeparatePanel(client: sender)
         previewWindow.hide()
         emojiSearchLearning.reset()
@@ -5327,7 +5343,8 @@ final class InputController: IMKInputController {
     private var occupiedConversionFrame: NSRect? {
         var frames = [
             primaryCandidatePanel.visibleFrame,
-            secondaryCandidatePanel.visibleFrame
+            secondaryCandidatePanel.visibleFrame,
+            panelCoordinator.candidateFilterPanel.visibleFrame
         ].compactMap { $0 }
         frames += panelCoordinator.visibleTranslationCandidateFrames
         guard var result = frames.first else { return nil }
@@ -5865,68 +5882,63 @@ final class InputController: IMKInputController {
 
     private func beginCandidateFilterInput(client sender: Any) -> Bool {
         guard !inputBuffer.isEmpty,
-              candidateSession.unfilteredCandidates != nil
-                || !currentCandidates.isEmpty else {
+              isFilteringCandidates || !currentCandidates.isEmpty else {
             return false
         }
-        candidateSession.beginFiltering()
-        Self.candidateFilterDatabaseCache.refreshIfChanged()
-        cancelInputCandidateSearches()
-        secondaryCandidatePanel.hide()
-        previewWindow.hide()
-        selectedCandidateIndex = nil
+        if !isFilteringCandidates {
+            candidateSession.beginFiltering()
+            Self.candidateFilterDatabaseCache.refreshIfChanged()
+            cancelInputCandidateSearches()
+            cancelCandidateTranslation()
+            hideTranslationCandidatePanels()
+            secondaryCandidatePanel.hide()
+            previewWindow.hide()
+            selectedFuzzyCandidateIndex = nil
+            selectedCandidateIndex = nil
+            updateMarkedText(in: sender)
+        }
+        candidateFilterCoordinator.focus(
+            candidateFilterCoordinator.lastFocusedItem
+        )
         showPrimaryCandidatePanel(client: sender)
-        candidateFilterCoordinator.beginDraft()
-        updateCandidateFilterChoices(client: sender)
+        showCandidateFilterPanel(client: sender)
         return true
     }
 
-    /// The filter button of the candidate panel does what the shortcut
-    /// does; like the shortcut, it leaves a condition being typed as it is
-    private func handleCandidateFilterButton() {
-        guard lifecycleCoordinator.isActive,
-              dictionaryRegistrationSession == nil,
-              !emojiWindow.isVisible,
-              candidateFilterCoordinator.draft == nil,
-              let client = activeInputClient ?? (client() as Any?) else { return }
-        if previewWindow.isInteractionActive {
-            previewWindow.finishInteraction()
-        }
-        _ = beginCandidateFilterInput(client: client)
-        // What follows a key handled, as the shortcut is
-        updateCandidateDeletionShortcutCapture()
-        updateBookmarkSearchPresentation()
-        updateMapSearchPresentation()
+    /// The filter is open, with or without conditions
+    private var isFilteringCandidates: Bool {
+        candidateSession.unfilteredCandidates != nil
     }
 
     private func handleCandidateFilterInput(
         _ event: NSEvent,
         client sender: Any
     ) -> Bool {
-        guard let draft = candidateFilterCoordinator.draft else { return false }
+        // The shortcut that opened the panel also goes back to the candidates
+        if isCandidateFilterShortcut(event) {
+            confirmCandidateFilterInput(client: sender)
+            endCandidateFilterEditing(client: sender)
+            return true
+        }
         switch event.keyCode {
         case 36, 76:
-            if candidateFilterCoordinator.enterFilterStageForDirectInput(
-                queryVariants: candidateFilterQueryVariants(for: draft.input)
-            ) {
-                updateCandidateFilterChoices(client: sender)
-                return true
-            }
-            return applySelectedCandidateFilter(client: sender)
+            handleCandidateFilterReturn(client: sender)
+            return true
         case 48:
-            moveCandidateFilterDraftSelection(by: 1, client: sender)
+            moveInCandidateFilter(
+                by: event.modifierFlags.contains(.shift) ? -1 : 1,
+                client: sender
+            )
             return true
         case 123, 124, 125, 126:
             if let offset = CandidateFilterArrowNavigation.offset(
                 forKeyCode: Int(event.keyCode)
             ) {
-                moveCandidateFilterDraftSelection(by: offset, client: sender)
+                moveInCandidateFilter(by: offset, client: sender)
             }
             return true
         case 51:
-            if candidateFilterCoordinator.deleteBackwardFromDraft() {
-                updateCandidateFilterChoices(client: sender)
-            }
+            deleteBackwardInCandidateFilter(client: sender)
             return true
         case 53:
             handleCandidateFilterEscape(client: sender)
@@ -5938,28 +5950,122 @@ final class InputController: IMKInputController {
         let flags = event.modifierFlags.intersection([.command, .control, .option])
         guard flags.isEmpty,
               let characters = event.characters,
-              !characters.isEmpty else {
+              !characters.isEmpty,
+              // Function keys come as private characters
+              characters.unicodeScalars.allSatisfy({
+                  $0.value >= 0x20 && $0.value != 0x7f
+                      && !(0xf700...0xf8ff).contains($0.value)
+              }) else {
             return true
         }
-        candidateFilterCoordinator.appendToDraft(characters)
-        updateCandidateFilterChoices(client: sender)
+        typeInCandidateFilter(characters, client: sender)
         return true
     }
 
-    private func moveCandidateFilterDraftSelection(
-        by offset: Int,
+    private func typeInCandidateFilter(
+        _ characters: String,
         client sender: Any
     ) {
-        guard candidateFilterCoordinator.moveDraftSelection(by: offset) else {
+        switch candidateFilterCoordinator.focusedItem {
+        case .characterCount:
+            candidateFilterCoordinator.typeCharacterCount(characters)
+            showCandidateFilterPanel(client: sender)
+        case .contains:
+            // Typing on after choosing a conversion confirms it, as in
+            // ordinary conversion
+            if candidateFilterCoordinator.draft?.selectedIndex != nil {
+                confirmCandidateFilterInput(client: sender)
+            }
+            candidateFilterCoordinator.appendToDraft(characters)
+            updateCandidateFilterChoices(client: sender)
+        case let item?:
+            if characters == " " {
+                toggleCandidateFilterType(item, client: sender)
+            }
+        case nil:
+            break
+        }
+    }
+
+    /// Return confirms what is typed; with nothing typed it goes back to
+    /// the candidates and never commits one
+    private func handleCandidateFilterReturn(client sender: Any) {
+        if candidateFilterCoordinator.hasUnconfirmedInput {
+            confirmCandidateFilterInput(client: sender)
+        } else {
+            endCandidateFilterEditing(client: sender)
+        }
+    }
+
+    /// Among the conversions while there are any, otherwise among the
+    /// items of the panel
+    private func moveInCandidateFilter(by offset: Int, client sender: Any) {
+        if candidateFilterCoordinator.hasConversionChoices {
+            _ = candidateFilterCoordinator.moveDraftSelection(by: offset)
+            showCandidateFilterPanel(client: sender)
             return
         }
-        showCandidateFilterChoices(client: sender)
+        guard let item = candidateFilterCoordinator.focusedItem else { return }
+        focusCandidateFilterItem(item.moved(by: offset), client: sender)
+    }
+
+    private func focusCandidateFilterItem(
+        _ item: CandidateFilterItem,
+        client sender: Any
+    ) {
+        if candidateFilterCoordinator.focusedItem != item {
+            confirmCandidateFilterInput(client: sender)
+        }
+        candidateFilterCoordinator.focus(item)
+        showCandidateFilterPanel(client: sender)
+    }
+
+    /// With no candidate left the keys stay in the panel, where the
+    /// conditions can be changed
+    private func endCandidateFilterEditing(client sender: Any) {
+        guard !currentCandidates.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        candidateFilterCoordinator.endEditing()
+        showCandidateFilterPanel(client: sender)
+    }
+
+    private func deleteBackwardInCandidateFilter(client sender: Any) {
+        if candidateFilterCoordinator.deleteBackwardInFocusedItem() {
+            showFilteredCandidates(client: sender)
+        } else {
+            updateCandidateFilterChoices(client: sender)
+        }
+    }
+
+    private func toggleCandidateFilterType(
+        _ item: CandidateFilterItem,
+        client sender: Any
+    ) {
+        guard candidateFilterCoordinator.toggleCharacterType(item) else {
+            return
+        }
+        showFilteredCandidates(client: sender)
+    }
+
+    /// A field clicked takes the keys; a character type clicked is switched
+    /// and leaves the keys where they are
+    private func handleCandidateFilterItemClick(_ item: CandidateFilterItem) {
+        guard isFilteringCandidates, lifecycleCoordinator.isActive,
+              !emojiWindow.isVisible,
+              let client = activeInputClient ?? (client() as Any?) else { return }
+        if item.characterTypeCondition == nil {
+            focusCandidateFilterItem(item, client: client)
+        } else {
+            toggleCandidateFilterType(item, client: client)
+        }
+        updateCandidateDeletionShortcutCapture()
     }
 
     private func handleCandidateFilterEscape(client sender: Any) {
-        switch candidateFilterCoordinator.escape(
-            hasUnfilteredCandidates:
-                candidateSession.unfilteredCandidates != nil
+        switch candidateFilterCoordinator.cancelInputOrRemoveLastCondition(
+            hasUnfilteredCandidates: isFilteringCandidates
         ) {
         case .refreshDraftChoices:
             updateCandidateFilterChoices(client: sender)
@@ -5968,20 +6074,6 @@ final class InputController: IMKInputController {
         case .restoreUnfilteredCandidates:
             restoreUnfilteredCandidatesAfterRemovingFilters(client: sender)
         case .inactive, .cancelDraft:
-            break
-        }
-    }
-
-    private func removeLastCandidateFilter(client sender: Any) {
-        switch candidateFilterCoordinator.removeLastCondition(
-            hasUnfilteredCandidates:
-                candidateSession.unfilteredCandidates != nil
-        ) {
-        case .showFilteredCandidates:
-            showFilteredCandidates(client: sender)
-        case .restoreUnfilteredCandidates:
-            restoreUnfilteredCandidatesAfterRemovingFilters(client: sender)
-        case .inactive, .cancelDraft, .refreshDraftChoices:
             break
         }
     }
@@ -6003,9 +6095,10 @@ final class InputController: IMKInputController {
             },
             choiceGenerator: Self.candidateFilterChoiceGenerator
         )
-        showCandidateFilterChoices(client: sender)
+        showCandidateFilterPanel(client: sender)
     }
 
+    /// The conversions of the text, then the components its reading names
     private func candidateFilterQueryVariants(for input: String) -> [String] {
         CandidateFilterQuerySource(
             userEngine: dictionaryRuntime.userEngine,
@@ -6014,112 +6107,123 @@ final class InputController: IMKInputController {
         ).candidates(
             for: input,
             selectionHistory: candidateSelectionHistoryStore.snapshot
-        )
+        ) + Self.candidateFilterChoiceGenerator.components(for: input)
     }
 
-    private func showCandidateFilterChoices(client sender: Any) {
-        guard let draft = candidateFilterCoordinator.draft,
+    /// Shows the panel beside the candidates in its current state, with the
+    /// conversions of the text being typed under it
+    private func showCandidateFilterPanel(client sender: Any) {
+        guard isFilteringCandidates else { return }
+        let panel = panelCoordinator.candidateFilterPanel
+        panel.onItemClick = { [weak self] item in
+            self?.handleCandidateFilterItemClick(item)
+        }
+        panelCoordinator.showCandidateFilter(
+            .init(
+                characterCountText:
+                    candidateFilterCoordinator.characterCountText,
+                containsText: candidateFilterCoordinator.containsText,
+                selectedCharacterTypes:
+                    candidateFilterCoordinator.selectedCharacterTypes,
+                focusedItem: candidateFilterCoordinator.focusedItem
+            ),
+            // The client is asked only when nothing on screen gives a place
+            near: primaryCandidatePanel.isVisible || panel.isVisible
+                ? .zero
+                : inputLocation(for: sender)
+        )
+        guard candidateFilterCoordinator.hasConversionChoices,
               let page = candidateFilterCoordinator.visibleDraftPage(
                   maximumCount: Self.maximumCandidateCount
-              ) else { return }
-        if !primaryCandidatePanel.isVisible {
-            showPrimaryCandidatePanel(client: sender)
+              ) else {
+            candidateFilterDraftWindow.hide()
+            return
         }
+        let input = candidateFilterCoordinator.draft?.input
         candidateFilterDraftWindow.show(
             candidates: page.choices.map(\.label),
             selectedIndex: page.selectedIndex,
-            near: inputLocation(for: sender),
-            isAccented: true,
-            reservesEmptyRow: true,
-            minimumPanelText: draft.input.isEmpty ? "　" : draft.input
+            near: panel.frame,
+            onRowClick: { [weak self] row in
+                guard let self, page.choices.indices.contains(row),
+                      self.candidateFilterCoordinator.draft?.input == input,
+                      let client = self.activeInputClient
+                        ?? (self.client() as Any?) else { return true }
+                self.confirmCandidateFilterInput(
+                    choosing: page.choices[row].label,
+                    client: client
+                )
+                return true
+            }
         )
-        showCandidateFilterConditionPanels(client: sender)
-        layoutCandidateFilterPanels()
     }
 
-    private func applySelectedCandidateFilter(client sender: Any) -> Bool {
-        guard let result = candidateFilterCoordinator.applySelectedChoice()
-        else {
-            return true
+    /// Applies what is typed as the condition of its field
+    private func confirmCandidateFilterInput(
+        choosing choice: String? = nil,
+        client sender: Any
+    ) {
+        guard candidateFilterCoordinator.hasUnconfirmedInput else { return }
+        let confirmation = candidateFilterCoordinator.confirmInput(
+            choosing: choice
+        )
+        // A component is not a word its name is converted to
+        if let conversion = confirmation.conversion,
+           let reading = CandidateFilterLearning.reading(
+               for: conversion.reading
+           ),
+           !Self.candidateFilterChoiceGenerator.components(for: reading)
+            .contains(conversion.value) {
+            recordCandidateSelection(conversion.value, reading: reading)
         }
-        switch result {
-        case let .convertedInput(value, reading):
-            if let filterReading = CandidateFilterLearning.reading(
-                for: reading
-            ) {
-                recordCandidateSelection(value, reading: filterReading)
-            }
-            updateCandidateFilterChoices(client: sender)
-            return true
-        case .conditionsChanged:
+        if confirmation.conditionsChanged {
             showFilteredCandidates(client: sender)
-            return true
+        } else {
+            showCandidateFilterPanel(client: sender)
+        }
+    }
+
+    /// Filters all the candidates again by the conditions there are now
+    private func applyCandidateFilterConditions() {
+        guard let unfilteredCandidates = candidateSession.unfilteredCandidates
+        else { return }
+        guard !candidateFilterCoordinator.conditions.isEmpty else {
+            _ = candidateSession.restoreUnfilteredCandidates()
+            return
+        }
+        candidateSession.applyFilteredTexts(
+            candidateFilterCoordinator.filteredCandidates(
+                unfilteredCandidates.map(\.storageText),
+                using: CandidateFilter(
+                    kanjiDatabase: Self.candidateFilterDatabaseCache.database
+                )
+            )
+        )
+        // Without candidates to go to, the keys go to the panel
+        if currentCandidates.isEmpty,
+           candidateFilterCoordinator.focusedItem == nil {
+            candidateFilterCoordinator.focus(
+                candidateFilterCoordinator.lastFocusedItem
+            )
         }
     }
 
     private func showFilteredCandidates(client sender: Any) {
-        guard let unfilteredCandidates = candidateSession.unfilteredCandidates
-        else { return }
-        let filteredTexts = candidateFilterCoordinator.filteredCandidates(
-            unfilteredCandidates.map(\.storageText),
-            using: CandidateFilter(
-                kanjiDatabase: Self.candidateFilterDatabaseCache.database
-            ),
-            semanticScorer: { query, candidate in
-                CandidateSemanticScorer.score(
-                    query: query,
-                    candidate: candidate,
-                    definitions: self.definitionProvider.definitions(
-                        for: candidate,
-                        dictionaryNames: self.systemDictionaryNames
-                    ).map(\.text)
-                )
-            }
-        )
-        candidateSession.applyFilteredTexts(filteredTexts)
+        guard isFilteringCandidates else { return }
+        applyCandidateFilterConditions()
         selectedCandidateIndex = nil
+        cancelCandidateTranslation()
+        hideTranslationCandidatePanels()
+        previewWindow.hide()
         updateMarkedText(in: sender)
-        if currentCandidates.isEmpty {
-            primaryCandidatePanel.hide()
-            showCandidateFilterSummary(client: sender)
-            return
-        }
         showPrimaryCandidatePanel(client: sender)
-        showCandidateFilterSummary(client: sender)
-    }
-
-    private func showCandidateFilterSummary(client sender: Any) {
-        guard !candidateFilterCoordinator.conditions.isEmpty else {
-            hideCandidateFilterConditionPanels()
-            return
-        }
-        candidateFilterDraftWindow.hide()
-        showCandidateFilterConditionPanels(client: sender)
-        layoutCandidateFilterPanels()
-    }
-
-    private func showCandidateFilterConditionPanels(client sender: Any) {
-        panelCoordinator.showFilterConditions(
-            candidateFilterCoordinator.conditionLabels,
-            near: inputLocation(for: sender)
-        )
-    }
-
-    private func layoutCandidateFilterPanels() {
-        panelCoordinator.layoutFilterPanels(
-            includingDraft: candidateFilterCoordinator.draft != nil
-        )
-    }
-
-    private func hideCandidateFilterConditionPanels() {
-        panelCoordinator.hideFilterConditions()
+        showCandidateFilterPanel(client: sender)
     }
 
     private func resetCandidateFilters() {
         candidateSession.clearFilterBackup()
         candidateFilterCoordinator.reset()
-        candidateFilterDraftWindow.hide()
-        hideCandidateFilterConditionPanels()
+        panelCoordinator.hideCandidateFilter()
     }
 
     private func refreshCandidates(client sender: Any) {
@@ -6268,6 +6372,7 @@ final class InputController: IMKInputController {
         guard !currentCandidates.isEmpty else {
             selectedCandidateIndex = nil
             primaryCandidatePanel.hide()
+            showCandidateFilterPanel(client: sender)
             // A typo can leave no standard candidate, which is where
             // fuzzy candidates are needed most
             if secondaryCandidatePanel.isVisible {
@@ -6390,7 +6495,7 @@ final class InputController: IMKInputController {
             Self.liveConversionQueue.async { engine.reset() }
         }
         guard wasShown else { return }
-        replaceCurrentCandidates(with: currentCandidateModels.filter {
+        replaceCurrentCandidates(with: allCandidateModels.filter {
             !$0.hasSource(.liveConversion)
         })
         updateMarkedText(in: sender)
@@ -6432,7 +6537,7 @@ final class InputController: IMKInputController {
         // A conversion being corrected keeps its place
         guard !converted.isEmpty, !isPreviewingLiveConversion,
               !isLiveAutoPreviewWorkedOn else { return }
-        let others = currentCandidateModels.filter {
+        let others = allCandidateModels.filter {
             !$0.hasSource(.liveConversion) && !converted.contains($0.storageText)
         }
         replaceCurrentCandidates(with: converted.map {
@@ -6491,7 +6596,7 @@ final class InputController: IMKInputController {
                 livePreview = nil
                 updateMarkedText(in: sender)
             }
-            replaceCurrentCandidates(with: currentCandidateModels.filter {
+            replaceCurrentCandidates(with: allCandidateModels.filter {
                 !$0.hasSource(.liveConversion)
             })
             showPrimaryCandidatePanel(client: sender)
@@ -6521,6 +6626,7 @@ final class InputController: IMKInputController {
     /// and nothing in the fuzzy or translation panels
     private var isAutoPreviewingLiveConversion: Bool {
         guard usesLiveConversion, isLiveAutoPreviewActive, selectedCandidateIndex == nil,
+              !isFilteringCandidates,
               selectedFuzzyCandidateIndex == nil,
               translationCandidateSession.selectedCandidate == nil,
               let livePreview,
@@ -6543,7 +6649,9 @@ final class InputController: IMKInputController {
     /// automatic preview is on; until the letters typed since are converted,
     /// the last conversion with them after it. Returns whether it showed one
     private func showLiveAutoPreview(in sender: Any) -> Bool {
-        guard usesLiveConversion, isLiveAutoPreviewActive,
+        // With the filter open the candidates are listed instead, and the
+        // conversion shown may be one the conditions leave out
+        guard usesLiveConversion, isLiveAutoPreviewActive, !isFilteringCandidates,
               selectedCandidateIndex == nil else { return false }
         if let first = liveConversion.candidates(for: inputBuffer).first,
            currentCandidateModels.first?.hasSource(.liveConversion) == true {
@@ -6912,6 +7020,15 @@ final class InputController: IMKInputController {
             input: conversionInput,
             reading: conversionReading
         )
+        // A result arriving with the filter open is filtered too
+        if isFilteringCandidates {
+            let selected = candidateSession.selectedCandidate?.storageText
+            candidateSession.rebaseFiltering()
+            applyCandidateFilterConditions()
+            candidateSession.selectedIndex = selected.flatMap(
+                currentCandidates.firstIndex(of:)
+            )
+        }
         if hadSelection {
             trace(
                 "candidateSelection.changed",
@@ -7070,7 +7187,8 @@ final class InputController: IMKInputController {
     }
 
     private func showInitialFuzzyCandidates() {
-        guard !hidesCandidatesForLivePreview else { return }
+        // The filter panel takes their place until the filter ends
+        guard !hidesCandidatesForLivePreview, !isFilteringCandidates else { return }
         guard let page = fuzzyCandidateSession.initialPage(
                   maximumCount: Self.initialFuzzyCandidateCount
               ) else {
@@ -8289,6 +8407,8 @@ final class InputController: IMKInputController {
     /// asked for with Tab, are shown
     private var hidesCandidatesForLivePreview: Bool {
         guard usesLiveConversion, livePartCandidates == nil,
+              // What the filter leaves is looked through in the panel
+              !isFilteringCandidates,
               selectedFuzzyCandidateIndex == nil else { return false }
         if let index = selectedCandidateIndex {
             return currentCandidateModels.indices.contains(index)
@@ -8372,7 +8492,9 @@ final class InputController: IMKInputController {
             selectedIndex: selectedCandidateIndex.map { $0 - pageStart },
             near: anchorFrame,
             isAccented: isAccentedInput,
-            reservedRightWidth: secondaryCandidatePanel.isVisible
+            reservedRightWidth: isFilteringCandidates
+                ? panelCoordinator.candidateFilterReservedWidth
+                : secondaryCandidatePanel.isVisible
                 ? secondaryCandidatePanel.panelWidth
                     + secondaryCandidatePanel.spacingFromCandidatePanel
                 : 0,
@@ -8396,13 +8518,7 @@ final class InputController: IMKInputController {
                 self.selectedFuzzyCandidateIndex = nil
                 self.selectedCandidateIndex = pageStart + row
                 return self.handleReturnKey(client: client)
-            },
-            // Not beside an entry being registered, nor with the emoji
-            // panel, which takes the shortcut's key itself
-            onFilterClick: dictionaryRegistrationSession == nil
-                && !emojiWindow.isVisible
-                ? { [weak self] in self?.handleCandidateFilterButton() }
-                : nil
+            }
         )
         // The entry being registered shows what the chosen candidate would
         // add, and the candidates go beside it
@@ -8419,6 +8535,8 @@ final class InputController: IMKInputController {
         } else if !fuzzyCandidateSession.isEmpty {
             showInitialFuzzyCandidates()
         }
+        // The candidates moved or changed width under an open filter
+        showCandidateFilterPanel(client: sender)
         if emojiWindow.isVisible {
             let frames = [primaryCandidatePanel.visibleFrame, secondaryCandidatePanel.visibleFrame]
                 .compactMap { $0 }
@@ -9849,6 +9967,8 @@ final class InputController: IMKInputController {
         continuesSKKAsLiveConversion = false
         endLiveAutoPreview()
         endLiveConversion()
+        // The conditions belong to the candidates of this composition
+        resetCandidateFilters()
         inputSession.clear()
         locationCoordinator.clearCompositionAnchor()
     }
@@ -9891,6 +10011,7 @@ final class InputController: IMKInputController {
         _ value: String,
         cursorPosition: Int
     ) {
+        resetCandidateFilters()
         if inputSession.setInput(value, cursorPosition: cursorPosition) {
             cancelCandidateLocationRetry()
         }
@@ -10027,6 +10148,9 @@ final class InputController: IMKInputController {
         var result = anchorFrame
         if let fuzzyFrame = secondaryCandidatePanel.visibleFrame {
             result = result.union(fuzzyFrame)
+        }
+        if let filterFrame = panelCoordinator.candidateFilterPanel.visibleFrame {
+            result = result.union(filterFrame)
         }
         for translationFrame in panelCoordinator
             .visibleTranslationCandidateFrames {
@@ -10307,6 +10431,11 @@ final class InputController: IMKInputController {
     private var currentCandidateModels: [Candidate] {
         get { candidateSession.candidates }
         set { candidateSession.candidates = newValue }
+    }
+
+    /// The candidates before an open filter leaves some out
+    private var allCandidateModels: [Candidate] {
+        candidateSession.unfilteredCandidates ?? currentCandidateModels
     }
 
     private func isGeneratedParticleCandidate(_ value: String) -> Bool {

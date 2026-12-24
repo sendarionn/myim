@@ -9,8 +9,9 @@ final class InputPanelCoordinator {
     let bookmarkPanel = BookmarkPanelController()
     /// Made when the map is first opened, so MapKit is not loaded before
     lazy var map = MapPanelController()
+    let candidateFilterPanel = CandidateFilterPanelController()
+    /// Conversions of the text typed in the filter panel
     let candidateFilterDraft = CandidatePanelController()
-    private var candidateFilterConditions: [CandidatePanelController] = []
     let calendar = CalendarWindowController()
     let time = TimeWindowController()
     let emoji = EmojiWindowController.shared
@@ -61,7 +62,7 @@ final class InputPanelCoordinator {
         if candidateFilterDraft.isVisible {
             result.insert(.candidateFilterDraft)
         }
-        if candidateFilterConditions.contains(where: \.isVisible) {
+        if candidateFilterPanel.isVisible {
             result.insert(.candidateFilterConditions)
         }
         if calendar.isVisible {
@@ -236,43 +237,29 @@ final class InputPanelCoordinator {
         time.hide()
     }
 
-    func showFilterConditions(
-        _ labels: [String],
-        near anchorFrame: NSRect
+    /// The width kept beside the primary panel while the filter is open
+    var candidateFilterReservedWidth: CGFloat {
+        candidateFilterPanel.frame.width + CandidateFilterPanelController.spacing
+    }
+
+    func showCandidateFilter(
+        _ content: CandidateFilterPanelController.Content,
+        near inputFrame: NSRect
     ) {
-        while candidateFilterConditions.count < labels.count {
-            candidateFilterConditions.append(CandidatePanelController())
-        }
-        while candidateFilterConditions.count > labels.count {
-            candidateFilterConditions.removeLast().hide()
-        }
-        for (window, label) in zip(candidateFilterConditions, labels) {
-            window.show(
-                candidates: [label],
-                selectedIndex: nil,
-                near: anchorFrame
-            )
-        }
+        primaryCandidatePanel.makeRoomOnRight(
+            width: candidateFilterPanel.frame.width,
+            spacing: CandidateFilterPanelController.spacing
+        )
+        candidateFilterPanel.show(
+            content,
+            beside: primaryCandidatePanel.visibleFrame,
+            inputFrame: inputFrame
+        )
     }
 
-    func layoutFilterPanels(includingDraft: Bool) {
-        let windows = candidateFilterConditions
-            + (includingDraft ? [candidateFilterDraft] : [])
-        guard !windows.isEmpty else { return }
-        let spacing: CGFloat = 8
-        let requiredWidth = windows.reduce(0) { $0 + $1.frame.width }
-            + spacing * CGFloat(windows.count)
-        primaryCandidatePanel.makeRoomOnRight(width: requiredWidth, spacing: 0)
-        var offset = spacing
-        for window in windows {
-            window.placeBeside(primaryCandidatePanel.frame, spacing: offset)
-            offset += window.frame.width + spacing
-        }
-    }
-
-    func hideFilterConditions() {
-        candidateFilterConditions.forEach { $0.hide() }
-        candidateFilterConditions.removeAll(keepingCapacity: true)
+    func hideCandidateFilter() {
+        candidateFilterPanel.hide()
+        candidateFilterDraft.hide()
     }
 
     func prepareAnchorForSecondaryCandidatePanel(
@@ -409,11 +396,12 @@ final class InputPanelCoordinator {
         visibleTranslationCandidateCount = 0
     }
 
-    /// Primary and secondary candidate panels, without translations
+    /// Primary, secondary and filter panels, without translations
     private func conversionGroupFrame() -> NSRect? {
         let frames = [
             primaryCandidatePanel.visibleFrame,
-            secondaryCandidatePanel.visibleFrame
+            secondaryCandidatePanel.visibleFrame,
+            candidateFilterPanel.visibleFrame
         ].compactMap { $0 }
         guard let first = frames.first else { return nil }
         return frames.dropFirst().reduce(first) { $0.union($1) }
@@ -425,7 +413,8 @@ final class InputPanelCoordinator {
     ) {
         let frames = [
             primaryCandidatePanel.visibleFrame,
-            secondaryCandidatePanel.visibleFrame
+            secondaryCandidatePanel.visibleFrame,
+            candidateFilterPanel.visibleFrame
         ].compactMap { $0 } + visibleTranslationCandidateFrames
         guard let firstFrame = frames.first,
               let visibleFrame = NSScreen.inputScreen(
@@ -444,6 +433,7 @@ final class InputPanelCoordinator {
         )
         primaryCandidatePanel.offsetHorizontally(by: offset)
         secondaryCandidatePanel.offsetHorizontally(by: offset)
+        candidateFilterPanel.offsetHorizontally(by: offset)
         translationCandidates.prefix(visibleTranslationCandidateCount)
             .forEach { $0.offsetHorizontally(by: offset) }
     }
@@ -485,7 +475,7 @@ final class InputPanelCoordinator {
             case .candidateFilterDraft:
                 candidateFilterDraft.hide()
             case .candidateFilterConditions:
-                hideFilterConditions()
+                candidateFilterPanel.hide()
             case .calendar:
                 clearCalendarPresentation()
             case .time:
