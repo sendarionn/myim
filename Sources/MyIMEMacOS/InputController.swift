@@ -3140,7 +3140,7 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return
         }
-        dismissNextInputCandidates(clearMarkedTextIn: nil)
+        dismissNextInputCandidates(clearMarkedTextIn: sender)
         finishSelectionBracketChoice()
         // A bracket panel another controller opened takes the same keys
         if let owner = Self.selectionBracketController, owner !== self {
@@ -3482,7 +3482,7 @@ final class InputController: IMKInputController {
         client sender: Any,
         checkedText: String? = nil
     ) {
-        dismissNextInputCandidates(clearMarkedTextIn: nil)
+        dismissNextInputCandidates(clearMarkedTextIn: sender)
         finishSelectionBracketChoice()
         finishClipboardReconversionOfAnyController()
         finishInputHistory()
@@ -3774,7 +3774,7 @@ final class InputController: IMKInputController {
     private static weak var inputHistoryController: InputController?
 
     private func beginInputHistory(client sender: Any) {
-        dismissNextInputCandidates(clearMarkedTextIn: nil)
+        dismissNextInputCandidates(clearMarkedTextIn: sender)
         finishSelectionBracketChoice()
         finishClipboardReconversion()
         // The emoji and bookmark panels take the same keys while shown
@@ -4326,8 +4326,7 @@ final class InputController: IMKInputController {
             return
         }
         EmojiDiagnostics.logger.notice("showing emoji panel")
-        dismissNextInputCandidates(clearMarkedTextIn: sender)
-        primaryCandidatePanel.hide()
+        endNextInputBeforeSeparatePanel(client: sender)
         previewWindow.hide()
         emojiSearchLearning.reset()
         emojiWindow.show(
@@ -4435,8 +4434,7 @@ final class InputController: IMKInputController {
               dictionaryRegistrationSession == nil else {
             return true
         }
-        dismissNextInputCandidates(clearMarkedTextIn: sender)
-        primaryCandidatePanel.hide()
+        endNextInputBeforeSeparatePanel(client: sender)
         emojiWindow.hide()
         previewWindow.hide()
         symbolTipsWindow.hide()
@@ -4722,8 +4720,7 @@ final class InputController: IMKInputController {
         guard inputBuffer.isEmpty, dictionaryRegistrationSession == nil else {
             return true
         }
-        dismissNextInputCandidates(clearMarkedTextIn: sender)
-        primaryCandidatePanel.hide()
+        endNextInputBeforeSeparatePanel(client: sender)
         emojiWindow.hide()
         previewWindow.hide()
         symbolTipsWindow.hide()
@@ -4957,6 +4954,8 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return true
         }
+        // A chosen next input is marked text, which the context refuses
+        endNextInputBeforeSeparatePanel(client: sender)
         let anchorFrame = inputLocation(for: sender)
         // Selected text stays as it is during the search and the URL
         // replaces it
@@ -4967,7 +4966,6 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return true
         }
-        dismissNextInputCandidates(clearMarkedTextIn: sender)
         hideConversionPanels()
         emojiWindow.hide()
         previewWindow.hide()
@@ -5542,6 +5540,8 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return true
         }
+        // A chosen next input is marked text, which the context refuses
+        endNextInputBeforeSeparatePanel(client: sender)
         let anchorFrame = inputLocation(for: sender)
         guard let context = BookmarkInsertionContext(
             client: sender,
@@ -5550,7 +5550,6 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return true
         }
-        dismissNextInputCandidates(clearMarkedTextIn: sender)
         hideConversionPanels()
         emojiWindow.hide()
         previewWindow.hide()
@@ -9253,7 +9252,7 @@ final class InputController: IMKInputController {
                 limit: NextInputPredictionModel.maximumFollowersPerContext
             )
 
-        guard offersCandidates else { return }
+        guard offersCandidates, !isOperationPanelOpen else { return }
         let dictionaryCandidates = dictionaryRuntime.continuationCandidates(
             after: predictionContext,
             limit: 16
@@ -9301,6 +9300,7 @@ final class InputController: IMKInputController {
             validate: { [weak self] in
                 guard let self else { return false }
                 return self.inputBuffer.isEmpty
+                    && !self.isOperationPanelOpen
                     && self.acceptsAsyncResult(
                         asyncSnapshot,
                         source: "nextInputJS",
@@ -9357,6 +9357,11 @@ final class InputController: IMKInputController {
                   self.inputBuffer.isEmpty,
                   self.followActivePage().availability == .available,
                   self.closingBracketTracker.candidate == closing else {
+                return
+            }
+            // Pasted while a panel is open, it is not offered later either
+            guard !self.isOperationPanelOpen else {
+                self.closingBracketTracker.endOffering()
                 return
             }
             self.candidateSearchCoordinator.cancel(.nextInputExtension)
@@ -9473,6 +9478,30 @@ final class InputController: IMKInputController {
         }
         clearNextInputCandidateState()
         panelCoordinator.dismissNextInputPresentation()
+    }
+
+    /// Before a panel in a window of its own opens: the next input ends,
+    /// and its panel is off the screen at once, since the deferred hide
+    /// does not run during a modal session such as the calendar's
+    private func endNextInputBeforeSeparatePanel(client sender: Any) {
+        dismissNextInputCandidates(clearMarkedTextIn: sender)
+        primaryCandidatePanel.hideImmediately()
+    }
+
+    /// A panel operated on its own is open, or its formats are loading or
+    /// chosen, so no next input is offered over it. Panels that accompany
+    /// the candidates, such as translations, are not among them
+    private var isOperationPanelOpen: Bool {
+        emojiWindow.isVisible
+            || calendarWindow.isVisible
+            || calendarSelectionSession.isActive
+            || timeWindow.isVisible
+            || timeSelectionSession.isActive
+            || bookmarkSearchSession.isActive
+            || mapSearchSession.isActive
+            || inputHistorySelection != nil
+            || selectionBracketChoice != nil
+            || clipboardReconversion != nil
     }
 
     private func clearNextInputCandidateState() {
