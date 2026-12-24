@@ -22,6 +22,13 @@ private final class CandidateCollectionView: NSCollectionView {
     }
 }
 
+/// Clicked in a panel that never becomes key, it takes neither the first
+/// click to activate the panel nor the focus
+private final class CandidatePanelFilterButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+}
+
 enum PanelShortcutGuideStyle {
     static let font = NSFont.systemFont(ofSize: 11)
     static let color = NSColor.secondaryLabelColor
@@ -364,6 +371,7 @@ final class CandidatePanelController: NSObject {
     private static let guideSpacing: CGFloat = 4
     private static let minimumGuideWidth: CGFloat = 180
     private static let maximumGuideWidth: CGFloat = 300
+    private static let filterButtonMargin: CGFloat = 4
 
     private let panel: NSPanel
     private let guidePanel: NSPanel
@@ -371,6 +379,10 @@ final class CandidatePanelController: NSObject {
     private let layout: NSCollectionViewFlowLayout
     private let scrollView: NSScrollView
     private let guideLabel: NSTextView
+    /// Below the rows and outside their scroll view, shown only while the
+    /// panel is given what a click on it does
+    private let filterButton = CandidatePanelFilterButton()
+    private var onFilterClick: (() -> Void)?
     private var candidates: [String] = []
     private var accessories: [CandidateAccessory] = []
     private var rowIcons: [CandidateRowIcon?] = []
@@ -459,11 +471,27 @@ final class CandidatePanelController: NSObject {
         let contentView = NSView()
         contentView.wantsLayer = true
         contentView.addSubview(scrollView)
+        filterButton.title = "フィルター"
+        filterButton.bezelStyle = .rounded
+        filterButton.controlSize = .small
+        filterButton.font = .systemFont(
+            ofSize: NSFont.systemFontSize(for: .small)
+        )
+        filterButton.refusesFirstResponder = true
+        filterButton.target = self
+        filterButton.action = #selector(filterButtonClicked)
+        filterButton.isHidden = true
+        contentView.addSubview(filterButton)
         panel.contentView = contentView
 
         let guideContentView = NSView()
         guideContentView.addSubview(guideLabel)
         guidePanel.contentView = guideContentView
+    }
+
+    @objc private func filterButtonClicked() {
+        guard isPanelShown else { return }
+        onFilterClick?()
     }
 
     var frame: NSRect {
@@ -658,6 +686,7 @@ final class CandidatePanelController: NSObject {
         reservesEmptyRow: Bool = false,
         minimumPanelText: String? = nil,
         onRowClick: ((Int) -> Bool)? = nil,
+        onFilterClick: (() -> Void)? = nil,
         file: StaticString = #fileID,
         line: UInt = #line
     ) {
@@ -668,6 +697,15 @@ final class CandidatePanelController: NSObject {
         // Shown again for the same key, the panel is not taken off screen
         isHidePending = false
         collectionView.onRowClick = onRowClick
+        self.onFilterClick = onFilterClick
+        let showsFilterButton = onFilterClick != nil
+        filterButton.isHidden = !showsFilterButton
+        let filterButtonSize = showsFilterButton
+            ? filterButton.fittingSize
+            : .zero
+        let filterAreaHeight = showsFilterButton
+            ? ceil(filterButtonSize.height) + Self.filterButtonMargin * 2
+            : 0
         panel.contentView?.layer?.borderWidth = isAccented ? 2 : 0
         panel.contentView?.layer?.borderColor = isAccented
             ? NSColor.controlAccentColor.cgColor
@@ -747,6 +785,9 @@ final class CandidatePanelController: NSObject {
             : 0
         let contentWidth = min(
             max(
+                showsFilterButton
+                    ? ceil(filterButtonSize.width) + Self.filterButtonMargin * 2
+                    : 0,
                 measuredItemSizes.map(\.width).max()
                     ?? CandidatePanelItemStyle.minimumWidth,
                 minimumPanelText.map {
@@ -783,11 +824,13 @@ final class CandidatePanelController: NSObject {
         let visibleItemCount = candidates.isEmpty && reservesEmptyRow
             ? 1
             : min(candidates.count, Self.maximumRows)
-        let panelHeight = CGFloat(visibleItemCount) * Self.itemHeight
+        let rowsHeight = CGFloat(visibleItemCount) * Self.itemHeight
             + CGFloat(max(visibleItemCount - 1, 0))
                 * CandidatePanelItemStyle.spacing
+        let panelHeight = rowsHeight + filterAreaHeight
         let reservedPanelHeight = CGFloat(Self.maximumRows) * Self.itemHeight
             + CGFloat(Self.maximumRows - 1) * CandidatePanelItemStyle.spacing
+            + filterAreaHeight
         let guideContentWidth = max(
             guideWidth - PanelShortcutGuideStyle.horizontalPadding * 2,
             1
@@ -822,10 +865,21 @@ final class CandidatePanelController: NSObject {
         )
         scrollView.frame = NSRect(
             x: 0,
-            y: 0,
+            y: filterAreaHeight,
             width: panelWidth,
-            height: panelHeight
+            height: rowsHeight
         )
+        if showsFilterButton {
+            filterButton.frame = NSRect(
+                x: Self.filterButtonMargin,
+                y: Self.filterButtonMargin,
+                width: min(
+                    ceil(filterButtonSize.width),
+                    panelWidth - Self.filterButtonMargin * 2
+                ),
+                height: ceil(filterButtonSize.height)
+            )
+        }
         let guideSize = NSSize(width: guideWidth, height: guideHeight)
         guideLabel.frame = NSRect(
             x: PanelShortcutGuideStyle.horizontalPadding,

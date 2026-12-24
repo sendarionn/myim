@@ -5882,6 +5882,24 @@ final class InputController: IMKInputController {
         return true
     }
 
+    /// The filter button of the candidate panel does what the shortcut
+    /// does; like the shortcut, it leaves a condition being typed as it is
+    private func handleCandidateFilterButton() {
+        guard lifecycleCoordinator.isActive,
+              dictionaryRegistrationSession == nil,
+              !emojiWindow.isVisible,
+              candidateFilterCoordinator.draft == nil,
+              let client = activeInputClient ?? (client() as Any?) else { return }
+        if previewWindow.isInteractionActive {
+            previewWindow.finishInteraction()
+        }
+        _ = beginCandidateFilterInput(client: client)
+        // What follows a key handled, as the shortcut is
+        updateCandidateDeletionShortcutCapture()
+        updateBookmarkSearchPresentation()
+        updateMapSearchPresentation()
+    }
+
     private func handleCandidateFilterInput(
         _ event: NSEvent,
         client sender: Any
@@ -8379,7 +8397,13 @@ final class InputController: IMKInputController {
                 self.selectedFuzzyCandidateIndex = nil
                 self.selectedCandidateIndex = pageStart + row
                 return self.handleReturnKey(client: client)
-            }
+            },
+            // Not beside an entry being registered, nor with the emoji
+            // panel, which takes the shortcut's key itself
+            onFilterClick: dictionaryRegistrationSession == nil
+                && !emojiWindow.isVisible
+                ? { [weak self] in self?.handleCandidateFilterButton() }
+                : nil
         )
         // The entry being registered shows what the chosen candidate would
         // add, and the candidates go beside it
