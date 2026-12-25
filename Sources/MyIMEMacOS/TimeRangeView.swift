@@ -300,6 +300,10 @@ final class TimeRangeView: NSView {
         NSRect(x: 28, y: knobHitRadius + 8, width: 276, height: 56)
     }
 
+    /// The rail's horizontal center in the view, which the panel aligns with
+    /// the insertion point
+    var railMidX: CGFloat { railRect.midX }
+
     private func x(forMinutes minutes: Int) -> CGFloat {
         let rail = railRect
         let fraction = fineDrag?.fraction(forMinutes: Double(minutes))

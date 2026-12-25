@@ -173,10 +173,18 @@ final class TimeWindowController: NSObject {
         let visible = screen?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let size = panel.frame.size
-        let x = min(max(resolved.minX, visible.minX), visible.maxX - size.width)
+        // The rail's center sits under the insertion point; near a screen
+        // edge the whole panel, knob hit areas included, moves just inside
+        var x = resolved.midX - rangeView.railMidX
+        if size.width <= visible.width {
+            x = min(max(x, visible.minX), visible.maxX - size.width)
+        }
         var y = resolved.minY - size.height - 6
         if y < visible.minY {
             y = min(resolved.maxY + 6, visible.maxY - size.height)
+        }
+        if size.height <= visible.height {
+            y = max(y, visible.minY)
         }
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
