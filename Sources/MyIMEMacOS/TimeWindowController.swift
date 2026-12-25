@@ -80,6 +80,11 @@ final class TimeWindowController: NSObject {
 
     var isVisible: Bool { panel.isVisible }
 
+    var showsPreviewInBar: Bool {
+        get { rangeView.showsPreviewInBar }
+        set { rangeView.showsPreviewInBar = newValue }
+    }
+
     func handleKeyEvent(_ event: NSEvent) -> Bool {
         guard panel.isVisible else { return false }
         if MyIMFeatureShortcut.time.shortcut.matches(event) {
@@ -114,7 +119,8 @@ final class TimeWindowController: NSObject {
         near anchorFrame: NSRect,
         initialTime: TimeSelectionState? = nil,
         initialRange: TimeRangeSelection? = nil,
-        initialDate: Date = Date()
+        initialDate: Date = Date(),
+        previewChanged: @escaping (String) -> Void
     ) -> TimePanelResult? {
         selectedTime = nil
         selectedRange = nil
@@ -143,7 +149,10 @@ final class TimeWindowController: NSObject {
         panel.invalidateShadow()
         panel.makeFirstResponder(rangeView)
         startOutsideClickMonitoring()
+        rangeView.previewChanged = previewChanged
+        previewChanged(rangeView.previewText)
         let response = NSApp.runModal(for: panel)
+        rangeView.previewChanged = nil
         // A knob held when the panel closed leaves no timer behind
         rangeView.endDrag()
         stopOutsideClickMonitoring()
@@ -213,6 +222,7 @@ final class TimeWindowController: NSObject {
     }
 
     func hide() {
+        rangeView.previewChanged = nil
         rangeView.endDrag()
         stopOutsideClickMonitoring()
         if NSApp.modalWindow === panel || NSApp.modalWindow === formatKeyPanel {

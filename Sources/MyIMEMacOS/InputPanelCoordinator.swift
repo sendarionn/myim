@@ -187,30 +187,40 @@ final class InputPanelCoordinator {
         calendar.hide()
     }
 
-    func beginTimeSelection(near anchorFrame: NSRect) -> TimePanelResult? {
+    func beginTimeSelection(
+        near anchorFrame: NSRect,
+        previewChanged: @escaping (String) -> Void
+    ) -> TimePanelResult? {
         timeAnchorFrame = anchorFrame == .zero ? nil : anchorFrame
-        return time.runSelection(near: timeAnchorFrame ?? anchorFrame)
+        return time.runSelection(
+            near: timeAnchorFrame ?? anchorFrame,
+            previewChanged: previewChanged
+        )
     }
 
     /// Reopens the rail where it was, at the time chosen before
     func resumeTimeSelection(
         at initialTime: TimeSelectionState,
-        fallback: NSRect
+        fallback: NSRect,
+        previewChanged: @escaping (String) -> Void
     ) -> TimePanelResult? {
         time.runSelection(
             near: timeAnchorFrame ?? fallback,
-            initialTime: initialTime
+            initialTime: initialTime,
+            previewChanged: previewChanged
         )
     }
 
     /// Reopens the rail where it was, at the range chosen before
     func resumeTimeRangeSelection(
         at range: TimeRangeSelection,
-        fallback: NSRect
+        fallback: NSRect,
+        previewChanged: @escaping (String) -> Void
     ) -> TimePanelResult? {
         time.runSelection(
             near: timeAnchorFrame ?? fallback,
-            initialRange: range
+            initialRange: range,
+            previewChanged: previewChanged
         )
     }
 

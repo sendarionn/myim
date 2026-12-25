@@ -20,13 +20,24 @@ final class TimeRangeView: NSView {
     typealias Handle = TimeInputState.Handle
     typealias Role = TimeInputState.Role
 
-    static let height: CGFloat = 132
+    /// The rail between the whole hit circles of the upper and lower knobs
+    static let height: CGFloat = 100
 
     var timeAction: ((TimeSelectionState) -> Void)?
     var rangeAction: ((TimeRangeSelection) -> Void)?
     var cancelAction: (() -> Void)?
     /// Delete closes the whole panel at once, unlike Esc's steps back
     var closeAction: (() -> Void)?
+    /// The time or range was operated and is shown as this text
+    var previewChanged: ((String) -> Void)?
+    /// Whether the rail shows the time itself, with the hours below it, as
+    /// it does where the input position cannot
+    var showsPreviewInBar = true {
+        didSet {
+            guard showsPreviewInBar != oldValue else { return }
+            needsDisplay = true
+        }
+    }
 
     private(set) var state = TimeInputState(
         time: TimeSelectionState(hour: 0, minute: 0)!
@@ -94,9 +105,14 @@ final class TimeRangeView: NSView {
         endDrag()
         _ = state.returnToTimeMode()
         focusedHandle = .upper
+        selectionChanged()
+        return true
+    }
+
+    private func selectionChanged() {
         updateAccessibility()
         needsDisplay = true
-        return true
+        previewChanged?(previewText)
     }
 
     var isDragging: Bool { draggingHandle != nil }
@@ -138,8 +154,7 @@ final class TimeRangeView: NSView {
     private func adjust(_ handle: Handle, by delta: Int) -> Bool {
         focusedHandle = handle
         guard state.move(handle, by: delta) else { return false }
-        updateAccessibility()
-        needsDisplay = true
+        selectionChanged()
         return true
     }
 
@@ -271,15 +286,14 @@ final class TimeRangeView: NSView {
         let changed = fineDrag.drag(toX: Double(point.x), state: &state)
         self.fineDrag = fineDrag
         guard changed else { return }
-        updateAccessibility()
-        needsDisplay = true
+        selectionChanged()
     }
 
     private func applyDragged(_ exactMinutes: Double, to handle: Handle) {
         guard state.move(handle, to: exactMinutes) else { return }
-        updateAccessibility()
-        needsDisplay = true
+        selectionChanged()
     }
+
     private func knobHandle(at point: NSPoint) -> Handle? {
         for handle in Handle.allCases where showsKnob(handle) {
             let center = knobCenter(for: handle)
@@ -299,8 +313,9 @@ final class TimeRangeView: NSView {
 
     private var previewRect: NSRect {
         let textSize = (previewText as NSString).size(withAttributes: [.font: previewFont])
-        let width = ceil(textSize.width) + 24
-        return NSRect(x: bounds.midX - width / 2, y: 100, width: width, height: 30)
+        let width = ceil(textSize.width) + 8
+        let rail = railRect
+        return NSRect(x: rail.midX - width / 2, y: rail.maxY - 30, width: width, height: 26)
     }
 
     private func x(forMinutes minutes: Int) -> CGFloat {
@@ -325,8 +340,8 @@ final class TimeRangeView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        drawPreview()
         drawRail()
+        if showsPreviewInBar { drawPreview() }
     }
 
     private var panelBackgroundColor: NSColor {
@@ -334,12 +349,6 @@ final class TimeRangeView: NSView {
     }
 
     private func drawPreview() {
-        let panel = NSBezierPath(rect: previewRect)
-        panelBackgroundColor.setFill()
-        panel.fill()
-        NSColor.separatorColor.setStroke()
-        panel.lineWidth = 1
-        panel.stroke()
         drawCentered(
             previewText,
             at: NSPoint(x: previewRect.midX, y: previewRect.midY),
@@ -348,7 +357,7 @@ final class TimeRangeView: NSView {
         )
     }
 
-    private var previewText: String {
+    var previewText: String {
         let start = TimeRangeSelection.text(forMinutes: state.start)
         guard state.mode == .range else { return start }
         let end = TimeRangeSelection.text(forMinutes: state.end)
@@ -403,12 +412,10 @@ final class TimeRangeView: NSView {
         let rail = railRect
         let color = NSColor.white.withAlphaComponent(0.28)
         if let label {
-            let rect = labelRect(label, atX: x)
-            strokeVertical(x: x, from: rail.minY, to: rect.minY - 3, color: color)
-            strokeVertical(x: x, from: rect.maxY + 3, to: rail.maxY, color: color)
+            strokeRail(x: x, from: rail.minY, to: rail.maxY, label: label, color: color)
         } else {
-            strokeVertical(x: x, from: rail.minY, to: rail.minY + 8, color: color)
-            strokeVertical(x: x, from: rail.maxY - 8, to: rail.maxY, color: color)
+            strokeRail(x: x, from: rail.minY, to: rail.minY + 8, color: color)
+            strokeRail(x: x, from: rail.maxY - 8, to: rail.maxY, color: color)
         }
     }
 
@@ -422,13 +429,45 @@ final class TimeRangeView: NSView {
             strokeVertical(x: center.x, from: center.y, to: rail.minY, color: color, width: 1.5)
         }
         let label = ticks.first(where: { $0.minutes == state.minutes(of: handle) })?.label
+        strokeRail(
+            x: center.x,
+            from: rail.minY,
+            to: rail.maxY,
+            label: label,
+            color: color,
+            width: 1.5
+        )
+    }
+
+    /// A vertical line in the rail, broken where its own label and the time
+    /// shown in the rail are
+    private func strokeRail(
+        x: CGFloat,
+        from start: CGFloat,
+        to end: CGFloat,
+        label: String? = nil,
+        color: NSColor,
+        width: CGFloat = 1
+    ) {
+        var gaps: [NSRect] = []
         if let label {
-            let rect = labelRect(label, atX: center.x)
-            strokeVertical(x: center.x, from: rail.minY, to: rect.minY - 3, color: color, width: 1.5)
-            strokeVertical(x: center.x, from: rect.maxY + 3, to: rail.maxY, color: color, width: 1.5)
-        } else {
-            strokeVertical(x: center.x, from: rail.minY, to: rail.maxY, color: color, width: 1.5)
+            gaps.append(labelRect(label, atX: x).insetBy(dx: 0, dy: -3))
         }
+        if showsPreviewInBar, previewRect.minX <= x, x <= previewRect.maxX {
+            gaps.append(previewRect)
+        }
+        var lineStart = start
+        for gap in gaps.sorted(by: { $0.minY < $1.minY }) {
+            strokeVertical(
+                x: x,
+                from: lineStart,
+                to: min(gap.minY, end),
+                color: color,
+                width: width
+            )
+            lineStart = max(lineStart, gap.maxY)
+        }
+        strokeVertical(x: x, from: lineStart, to: end, color: color, width: width)
     }
 
     /// The panel is transparent, and macOS passes a click on a pixel with
@@ -511,7 +550,8 @@ final class TimeRangeView: NSView {
         let size = (label as NSString).size(withAttributes: attributes)
         return NSRect(
             x: x - size.width / 2,
-            y: railRect.midY - size.height / 2,
+            y: (showsPreviewInBar ? railRect.minY + 13 : railRect.midY)
+                - size.height / 2,
             width: size.width,
             height: size.height
         )
