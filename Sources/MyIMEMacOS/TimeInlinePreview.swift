@@ -1,5 +1,6 @@
 import AppKit
 import InputMethodKit
+import os
 
 /// The marked text one time selection shows in the input position
 ///
@@ -11,8 +12,9 @@ final class TimeInlinePreview {
     enum Outcome {
         /// Shown in the input position
         case inline
-        /// Nothing of the preview is in the document; the rail shows it
-        case bar
+        /// Nothing of the preview is in the document, and nothing is shown
+        /// for the rest of the selection
+        case hidden
         /// What is in the document is not known to be the preview
         case lost
     }
@@ -24,13 +26,17 @@ final class TimeInlinePreview {
     }
 
     private enum State {
-        case ready, inline, bar, lost, ended
+        case ready, inline, hidden, lost, ended
     }
 
     /// Applications that apply marked text in another process report it a
     /// little later; one that has not by then is given up
     private static let confirmationTimeout: TimeInterval = 0.2
     private static let confirmationInterval: UInt32 = 5_000
+    private static let logger = Logger(
+        subsystem: "io.github.sendarionn.inputmethod.myime",
+        category: "time"
+    )
 
     let client: Any
     private let textClient: any IMKTextInput
@@ -62,12 +68,9 @@ final class TimeInlinePreview {
         origin = selectedRange.location
     }
 
-    var isInline: Bool { state == .inline }
-    var isWaitingToShow: Bool { state == .ready }
-
     func show(_ text: String) -> Outcome {
         switch state {
-        case .bar: return .bar
+        case .hidden: return .hidden
         case .lost, .ended: return .lost
         case .inline where text == shownText: return .inline
         case .ready, .inline: break
@@ -75,18 +78,20 @@ final class TimeInlinePreview {
         guard !isUpdating else { return .inline }
         isUpdating = true
         defer { isUpdating = false }
-        guard isSameClient else { return lose() }
-        guard !SecureInputDetector.isEnabled else { return withdraw() }
+        guard isSameClient else { return lose("client changed") }
+        guard !SecureInputDetector.isEnabled else {
+            return remove("secure input")
+        }
 
         let replacementRange: NSRange
         if state == .inline {
             guard let range = ownedRange(
                 of: issuedTexts,
                 atOrigin: true
-            ) else { return withdraw() }
+            ) else { return remove("marked text changed") }
             replacementRange = range
         } else {
-            guard isUntouched else { return withdraw() }
+            guard isUntouched else { return remove("input position changed") }
             replacementRange = Self.unspecifiedRange
         }
         issuedTexts = (shownText.map { [$0] } ?? []) + [text]
@@ -98,36 +103,29 @@ final class TimeInlinePreview {
         let isConfirmed = waitUntil {
             ownedRange(of: [text], atOrigin: true) != nil
         }
-        guard isConfirmed, !withdrawalRequested else { return withdraw() }
+        guard !withdrawalRequested else { return remove("commit requested") }
+        guard isConfirmed else { return remove("not confirmed") }
         shownText = text
         issuedTexts = [text]
         state = .inline
         return .inline
     }
 
-    /// Takes the preview out for the rest of the selection
-    func moveToBar() -> Outcome {
+    /// Takes the preview out for the rest of the selection, when the
+    /// application asks for its composition to end
+    func withdraw() -> Outcome {
         guard !isUpdating else {
             withdrawalRequested = true
             return .inline
         }
-        guard state == .inline else { return state == .bar ? .bar : .lost }
+        switch state {
+        case .hidden: return .hidden
+        case .lost, .ended: return .lost
+        case .ready, .inline: break
+        }
         isUpdating = true
         defer { isUpdating = false }
-        return withdraw()
-    }
-
-    /// Takes the preview out until the next `show`; false when it could not
-    /// be confirmed to be gone
-    func suspend() -> Bool {
-        switch state {
-        case .ready, .bar: return true
-        case .lost, .ended: return false
-        case .inline: break
-        }
-        guard case .bar = moveToBar() else { return false }
-        state = .ready
-        return true
+        return remove("commit requested")
     }
 
     /// Ends the preview, leaving marked text that is still the preview's own
@@ -135,7 +133,7 @@ final class TimeInlinePreview {
     func endForCommit() -> CommitTarget {
         defer { state = .ended }
         switch state {
-        case .ready, .bar:
+        case .ready, .hidden:
             return .notShown
         case .lost, .ended:
             return .lost
@@ -150,18 +148,27 @@ final class TimeInlinePreview {
 
     /// Ends the preview and puts the document back as it was
     func end() {
-        if state == .inline || isUpdating { _ = moveToBar() }
-        // An update in progress withdraws by itself once it returns
-        if !isUpdating { state = .ended }
+        // An update in progress takes it out by itself once it returns
+        guard !isUpdating else {
+            withdrawalRequested = true
+            return
+        }
+        if state == .inline {
+            isUpdating = true
+            _ = remove("selection ended")
+            isUpdating = false
+        }
+        state = .ended
     }
 
     // MARK: Document
 
-    private func withdraw() -> Outcome {
-        guard isSameClient else { return lose() }
+    private func remove(_ reason: String) -> Outcome {
+        guard isSameClient else { return lose(reason) }
+        log("hidden", reason: reason)
         guard !issuedTexts.isEmpty else {
-            state = .bar
-            return .bar
+            state = .hidden
+            return .hidden
         }
         if let range = ownedRange(of: issuedTexts, atOrigin: false) {
             clearMarkedText(replacing: range)
@@ -170,18 +177,30 @@ final class TimeInlinePreview {
             // with nothing marked or selected this removes nothing else
             clearMarkedText(replacing: Self.unspecifiedRange)
         } else {
-            return lose()
+            return lose(reason)
         }
-        guard waitUntil({ isUntouched }) else { return lose() }
+        guard waitUntil({ isUntouched }) else { return lose(reason) }
         shownText = nil
         issuedTexts = []
-        state = .bar
-        return .bar
+        state = .hidden
+        return .hidden
     }
 
-    private func lose() -> Outcome {
+    private func lose(_ reason: String) -> Outcome {
+        log("lost", reason: reason)
         state = .lost
         return .lost
+    }
+
+    /// Which check stopped the preview and the positions it saw, never the
+    /// text
+    private func log(_ outcome: String, reason: String) {
+        let marked = NSStringFromRange(textClient.markedRange())
+        let selected = NSStringFromRange(textClient.selectedRange())
+        let lengths = issuedTexts.map(\.utf16.count)
+        Self.logger.notice(
+            "preview \(outcome, privacy: .public) reason=\(reason, privacy: .public) origin=\(self.origin, privacy: .public) marked=\(marked, privacy: .public) selected=\(selected, privacy: .public) issuedLengths=\(lengths, privacy: .public) app=\(self.bundleIdentifier, privacy: .public)"
+        )
     }
 
     private func clearMarkedText(replacing range: NSRange) {

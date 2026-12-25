@@ -1,42 +1,34 @@
 @preconcurrency import AppKit
 import MyIMECore
 
-private final class TimePanel: NSPanel {
-    var cancelAction: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    override func cancelOperation(_ sender: Any?) {
-        cancelAction?()
-    }
-
-    /// The time shortcut pressed while the panel has the keys
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown,
-           MyIMFeatureShortcut.time.shortcut.matches(event) {
-            return
-        }
-        super.sendEvent(event)
-    }
-}
-
 /// What the unified time rail ended with
 enum TimePanelResult: Equatable {
     case time(TimeSelectionState)
     case range(TimeRangeSelection)
 }
 
+/// The rail is shown without taking the focus from the application, so the
+/// input session, and the marked text in it, last until a format is chosen;
+/// the keys reach the rail from the input controller
 final class TimeWindowController: NSObject {
-    private let panel: TimePanel
+    /// What one time input is told, until `hide`
+    struct Actions {
+        let previewChanged: (String) -> Void
+        let completed: (TimePanelResult) -> Void
+        let cancelled: () -> Void
+        /// Whether a click there belongs to the time input though it is not
+        /// on the rail, as one on the formats does
+        let ownsClick: (NSPoint) -> Bool
+    }
+
+    private let panel: PassiveInputPanel
     private let rangeView: TimeRangeView
-    private let formatKeyPanel = FormatKeyPanel()
-    private var selectedTime: TimeSelectionState?
-    private var selectedRange: TimeRangeSelection?
-    private var anchorFrame: NSRect = .zero
+    private var actions: Actions?
     private var outsideLocalMonitor: Any?
     private var outsideGlobalMonitor: Any?
-    private var outsideClickTimer: Timer?
+    private var watchTimer: Timer?
+    /// A button held since before the rail closed is not a click outside
+    private var ignoresHeldButton = false
 
     override init() {
         let size = NSSize(width: 332, height: TimeRangeView.height)
@@ -44,7 +36,7 @@ final class TimeWindowController: NSObject {
             origin: .zero,
             size: size
         ))
-        panel = TimePanel(
+        panel = PassiveInputPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -56,7 +48,6 @@ final class TimeWindowController: NSObject {
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [
             .moveToActiveSpace, .transient, .fullScreenAuxiliary
         ]
@@ -65,26 +56,22 @@ final class TimeWindowController: NSObject {
         panel.hasShadow = false
         panel.contentView?.addSubview(rangeView)
         rangeView.autoresizingMask = [.width, .height]
-        panel.cancelAction = { [weak self] in self?.handleEscape() }
         rangeView.cancelAction = { [weak self] in self?.handleEscape() }
         rangeView.closeAction = { [weak self] in self?.cancelSelection() }
         rangeView.timeAction = { [weak self] time in
-            self?.selectedTime = time
-            NSApp.stopModal(withCode: .OK)
+            self?.complete(with: .time(time))
         }
         rangeView.rangeAction = { [weak self] range in
-            self?.selectedRange = range
-            NSApp.stopModal(withCode: .OK)
+            self?.complete(with: .range(range))
+        }
+        rangeView.previewChanged = { [weak self] text in
+            self?.actions?.previewChanged(text)
         }
     }
 
     var isVisible: Bool { panel.isVisible }
 
-    var showsPreviewInBar: Bool {
-        get { rangeView.showsPreviewInBar }
-        set { rangeView.showsPreviewInBar = newValue }
-    }
-
+    /// Returns false for a key that closes the rail and is not its own
     func handleKeyEvent(_ event: NSEvent) -> Bool {
         guard panel.isVisible else { return false }
         if MyIMFeatureShortcut.time.shortcut.matches(event) {
@@ -114,122 +101,56 @@ final class TimeWindowController: NSObject {
         return true
     }
 
-    /// Reopens the unified rail at a previously selected time or range
-    func runSelection(
-        near anchorFrame: NSRect,
-        initialTime: TimeSelectionState? = nil,
-        initialRange: TimeRangeSelection? = nil,
-        initialDate: Date = Date(),
-        previewChanged: @escaping (String) -> Void
-    ) -> TimePanelResult? {
-        selectedTime = nil
-        selectedRange = nil
-        self.anchorFrame = anchorFrame
-        if let initialRange {
-            rangeView.begin(with: initialRange)
-        } else if let initialTime {
-            rangeView.begin(with: initialTime)
-        } else {
-            let components = Calendar.current.dateComponents(
-                [.hour, .minute],
-                from: initialDate
-            )
-            let time = TimeSelectionState(
-                hour: components.hour ?? 0,
-                minute: components.minute ?? 0
-            ) ?? TimeSelectionState(hour: 0, minute: 0)!
-            rangeView.begin(with: time)
+    /// Opens the rail at the time now
+    func begin(near anchorFrame: NSRect, actions: Actions) {
+        hide()
+        self.actions = actions
+        startWatching()
+        let components = Calendar.current.dateComponents(
+            [.hour, .minute],
+            from: Date()
+        )
+        let time = TimeSelectionState(
+            hour: components.hour ?? 0,
+            minute: components.minute ?? 0
+        ) ?? TimeSelectionState(hour: 0, minute: 0)!
+        rangeView.begin(with: time)
+        show(near: anchorFrame)
+    }
+
+    /// Shows the rail again at the time or range chosen before
+    func resume(at previous: TimePanelResult, near anchorFrame: NSRect) {
+        guard actions != nil else { return }
+        switch previous {
+        case let .time(time): rangeView.begin(with: time)
+        case let .range(range): rangeView.begin(with: range)
         }
+        show(near: anchorFrame)
+    }
+
+    private func show(near anchorFrame: NSRect) {
         position(near: anchorFrame)
-        let previousPolicy = NSApp.activationPolicy()
-        if previousPolicy == .prohibited {
-            _ = NSApp.setActivationPolicy(.accessory)
-        }
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
         panel.invalidateShadow()
-        panel.makeFirstResponder(rangeView)
-        startOutsideClickMonitoring()
-        rangeView.previewChanged = previewChanged
-        previewChanged(rangeView.previewText)
-        let response = NSApp.runModal(for: panel)
-        rangeView.previewChanged = nil
-        // A knob held when the panel closed leaves no timer behind
+        // Last, since the time input may end while the text is shown
+        actions?.previewChanged(rangeView.previewText)
+    }
+
+    /// The rail closes for the formats; the time input goes on, and a click
+    /// elsewhere still ends it
+    private func complete(with result: TimePanelResult) {
+        // A knob held when the rail closes leaves no timer behind
         rangeView.endDrag()
-        stopOutsideClickMonitoring()
+        ignoresHeldButton = NSEvent.pressedMouseButtons != 0
         panel.orderOut(nil)
-        if NSApp.activationPolicy() != previousPolicy {
-            _ = NSApp.setActivationPolicy(previousPolicy)
-        }
-        guard response == .OK else { return nil }
-        if let selectedRange { return .range(selectedRange) }
-        return selectedTime.map(TimePanelResult.time)
-    }
-
-    /// The formats are shown in the candidate panel by the caller, as the
-    /// calendar's are; the time panel closes and an almost invisible panel
-    /// takes the keys until one is chosen or Esc goes back
-    func runFormatSelection(
-        candidateCount: Int,
-        near anchorFrame: NSRect,
-        directionalSelection: @escaping (Int?, CandidateNavigationDirection) -> Int?,
-        selectionChanged: @escaping (Int?) -> Void
-    ) -> TimeFormatSelectionOutcome {
-        guard candidateCount > 0 else { return .closed }
-        stopOutsideClickMonitoring()
-        panel.orderOut(nil)
-        formatKeyPanel.candidateCount = candidateCount
-        formatKeyPanel.selectedIndex = nil
-        formatKeyPanel.directionalSelection = directionalSelection
-        formatKeyPanel.selectionChanged = selectionChanged
-        let previousPolicy = NSApp.activationPolicy()
-        if previousPolicy == .prohibited {
-            _ = NSApp.setActivationPolicy(.accessory)
-        }
-        formatKeyPanel.setFrameOrigin(anchorFrame.origin)
-        formatKeyPanel.makeKeyAndOrderFront(nil)
-        formatKeyPanel.makeFirstResponder(formatKeyPanel)
-        let response = NSApp.runModal(for: formatKeyPanel)
-        let result = formatKeyPanel.selectedIndex
-        formatKeyPanel.orderOut(nil)
-        formatKeyPanel.directionalSelection = nil
-        formatKeyPanel.selectionChanged = nil
-        if NSApp.activationPolicy() != previousPolicy {
-            _ = NSApp.setActivationPolicy(previousPolicy)
-        }
-        switch response {
-        case .OK:
-            return result.map(TimeFormatSelectionOutcome.selected) ?? .closed
-        case .cancel:
-            return .returnToTime
-        default:
-            return .closed
-        }
-    }
-
-    var isSelectingFormat: Bool { NSApp.modalWindow === formatKeyPanel }
-
-    /// A key the input method received while the formats are chosen, handled
-    /// as the key panel handles its own
-    func handleFormatKey(_ event: NSEvent) {
-        guard isSelectingFormat else { return }
-        formatKeyPanel.keyDown(with: event)
-    }
-
-    /// Ends the format selection as Esc does, going back to the rail
-    func cancelFormatSelection() {
-        guard isSelectingFormat else { return }
-        NSApp.stopModal(withCode: .cancel)
+        actions?.completed(result)
     }
 
     func hide() {
-        rangeView.previewChanged = nil
+        actions = nil
         rangeView.endDrag()
-        stopOutsideClickMonitoring()
-        if NSApp.modalWindow === panel || NSApp.modalWindow === formatKeyPanel {
-            NSApp.abortModal()
-        }
+        stopWatching()
         panel.orderOut(nil)
-        formatKeyPanel.orderOut(nil)
     }
 
     func handleEscape() {
@@ -237,9 +158,9 @@ final class TimeWindowController: NSObject {
     }
 
     private func cancelSelection() {
-        selectedTime = nil
-        if NSApp.modalWindow === panel { NSApp.abortModal() }
-        else { hide() }
+        let cancelled = actions?.cancelled
+        hide()
+        cancelled?()
     }
 
     private func position(near anchor: NSRect) {
@@ -260,8 +181,10 @@ final class TimeWindowController: NSObject {
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
-    private func startOutsideClickMonitoring() {
-        stopOutsideClickMonitoring()
+    /// Clicks outside and Secure Input end the time input, whether the rail
+    /// or the formats are shown
+    private func startWatching() {
+        stopWatching()
         let mask: NSEvent.EventTypeMask = [
             .leftMouseDown, .rightMouseDown, .otherMouseDown
         ]
@@ -279,27 +202,37 @@ final class TimeWindowController: NSObject {
             }
         }
         let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
-            guard NSEvent.pressedMouseButtons != 0 else { return }
-            self?.cancelIfOutside(NSEvent.mouseLocation)
+            self?.watch()
         }
-        outsideClickTimer = timer
+        watchTimer = timer
         RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .modalPanel)
     }
 
-    private func stopOutsideClickMonitoring() {
+    private func watch() {
+        if SecureInputDetector.isEnabled {
+            cancelSelection()
+        } else if NSEvent.pressedMouseButtons == 0 {
+            ignoresHeldButton = false
+        } else if !ignoresHeldButton {
+            cancelIfOutside(NSEvent.mouseLocation)
+        }
+    }
+
+    private func stopWatching() {
         if let monitor = outsideLocalMonitor { NSEvent.removeMonitor(monitor) }
         if let monitor = outsideGlobalMonitor { NSEvent.removeMonitor(monitor) }
         outsideLocalMonitor = nil
         outsideGlobalMonitor = nil
-        outsideClickTimer?.invalidate()
-        outsideClickTimer = nil
+        watchTimer?.invalidate()
+        watchTimer = nil
+        ignoresHeldButton = false
     }
 
     private func cancelIfOutside(_ point: NSPoint) {
-        guard panel.isVisible,
+        guard let actions,
               !rangeView.isDragging,
-              !panel.frame.contains(point) else { return }
+              !(panel.isVisible && panel.frame.contains(point)),
+              !actions.ownsClick(point) else { return }
         cancelSelection()
     }
 }

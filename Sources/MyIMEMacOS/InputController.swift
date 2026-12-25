@@ -138,13 +138,14 @@ final class InputController: IMKInputController {
     private var candidateFilterCoordinator = CandidateFilterCoordinator()
     private var calendarSelectionSession = CalendarFormatSelectionSession()
     private var timeSelectionSession = TimeFormatSelectionSession()
-    /// Nil where the time is shown in the rail from the start
+    /// The input target the time input was opened in
+    private var timeInputClient: Any?
+    /// Nil where the time cannot be shown in the input position
     private var timePreview: TimeInlinePreview?
     /// What the preview is to show, and the time or range of the rail it
     /// goes back to with no format selected
     private var timePreviewText = ""
     private var timeRailText = ""
-    private var timePreviewTimer: Timer?
     private var timeApplicationObserver: NSObjectProtocol?
     private var bookmarkSearchSession = BookmarkSearchSession()
     private var moraicNInputFormToggle = MoraicNInputFormToggle()
@@ -585,6 +586,7 @@ final class InputController: IMKInputController {
         )
 
         if SecureInputDetector.isEnabled {
+            if timeSelectionSession.isActive { clearTimeSelection() }
             beginSecureInputPassthroughIfNeeded(client: sender)
             return false
         }
@@ -633,6 +635,7 @@ final class InputController: IMKInputController {
         }
 
         if isSystemUndoRedoShortcut(event) {
+            if timeSelectionSession.isActive { clearTimeSelection() }
             if !inputBuffer.isEmpty || dictionaryRegistrationSession != nil {
                 clearCompositionForSystemPaste(in: sender)
             }
@@ -651,11 +654,10 @@ final class InputController: IMKInputController {
         }
 
         if timeWindow.isVisible {
-            let handled = timeWindow.handleKeyEvent(event)
-            // The key goes on to the application, so the preview is taken
-            // out before it rather than when the modal session returns
-            if !handled { endTimePreview() }
-            return handled
+            if timeWindow.handleKeyEvent(event) { return true }
+            // The rail closed on a key of another feature or of the
+            // application; the preview is taken out before it is handled
+            clearTimeSelection()
         }
 
         if timeSelectionSession.isSelectingFormat {
@@ -711,7 +713,7 @@ final class InputController: IMKInputController {
         if isTimeShortcut(event) {
             let anchorFrame = inputLocation(for: sender)
             DispatchQueue.main.async { [weak self] in
-                _ = self?.beginTimeSelection(client: sender, anchorFrame: anchorFrame)
+                self?.beginTimeSelection(client: sender, anchorFrame: anchorFrame)
             }
             return true
         }
@@ -1413,6 +1415,13 @@ final class InputController: IMKInputController {
             }
             return
         }
+        // Esc taken as a hot key has been handled already
+        if let aSelector,
+           NSStringFromSelector(aSelector) == "cancelOperation:",
+           timeSelectionSession.isActive,
+           TimeKeyCapture.shared.isCapturing {
+            return
+        }
         if let aSelector,
            NSStringFromSelector(aSelector) == "cancelOperation:",
            let inputClient = activeInputClient ?? client(),
@@ -1470,9 +1479,7 @@ final class InputController: IMKInputController {
             timeWindow.handleEscape()
             return true
         case .returnToTimeSelection:
-            DispatchQueue.main.async { [weak self] in
-                self?.returnToTimeSelection(client: sender)
-            }
+            returnToTimeSelection(client: sender)
             return true
         case .leaveTranslation:
             return returnFromTranslationCandidates(client: sender)
@@ -1886,7 +1893,12 @@ final class InputController: IMKInputController {
             return
         }
         trace("commitComposition.request", sender: sender)
-        moveTimePreviewToBar()
+        // The time input goes on without its preview, which is not input to
+        // commit
+        if timeSelectionSession.isActive {
+            withdrawTimePreview()
+            return
+        }
         guard let sender else {
             return
         }
@@ -2007,6 +2019,10 @@ final class InputController: IMKInputController {
         inputSession.activate(sessionGeneration: activation.globalGeneration)
         endInformationPanelWorkOnReturn()
         Self.activeController = self
+        // The keys taken for a time input elsewhere are not taken here
+        if let owner = Self.timePanelController, owner !== self {
+            owner.clearTimeSelection()
+        }
         PasswordInputSourceRecoveryController.shared.refreshConfiguration()
         updateCandidateDeletionShortcutCapture()
         EmojiGlobalHotKey.shared.activate()
@@ -2065,7 +2081,7 @@ final class InputController: IMKInputController {
             return
         }
         trace("deactivateServer", sender: sender)
-        moveTimePreviewToBar()
+        clearTimeSelection()
         clearBookmarkSearch()
         clearMapSearch()
         let deactivation = lifecycleCoordinator.beginDeactivation(
@@ -2087,8 +2103,7 @@ final class InputController: IMKInputController {
             )
         let panelPolicy = InputPanelDismissalPolicy.deactivation(
             isExternalInformationInteractionActive: preservesExternalInformation,
-            isCalendarInteractionActive: calendarSelectionSession.isActive,
-            isTimeInteractionActive: timeSelectionSession.isActive
+            isCalendarInteractionActive: calendarSelectionSession.isActive
         )
         dismissInputSessionPanels(using: panelPolicy)
         if preservesExternalInformation {
@@ -2099,7 +2114,7 @@ final class InputController: IMKInputController {
             super.deactivateServer(sender)
             return
         }
-        if calendarSelectionSession.isActive || timeSelectionSession.isActive {
+        if calendarSelectionSession.isActive {
             activeInputClient = nil
             super.deactivateServer(sender)
             return
@@ -4343,6 +4358,7 @@ final class InputController: IMKInputController {
             return
         }
         // Every panel takes the same keys while shown
+        if timeSelectionSession.isActive { clearTimeSelection() }
         finishSelectionBracketChoice()
         finishClipboardReconversion()
         finishInputHistory()
@@ -4750,106 +4766,120 @@ final class InputController: IMKInputController {
         )
     }
 
-    private func beginTimeSelection(client sender: Any, anchorFrame: NSRect) -> Bool {
-        guard inputBuffer.isEmpty, dictionaryRegistrationSession == nil else {
-            return true
+    /// The controller whose time input the captured keys operate
+    private static weak var timePanelController: InputController?
+
+    /// Opened after the shortcut's own key event has ended, since an
+    /// application may hold back marked text sent during one
+    private func beginTimeSelection(client sender: Any, anchorFrame: NSRect) {
+        guard !timeSelectionSession.isActive,
+              inputBuffer.isEmpty,
+              dictionaryRegistrationSession == nil,
+              !SecureInputDetector.isEnabled,
+              Self.activeController == nil || Self.activeController === self else {
+            return
+        }
+        // Their searches hold the same keys, and the marked text
+        guard !bookmarkSearchSession.isActive, !mapSearchSession.isActive else {
+            NSSound.beep()
+            return
         }
         endNextInputBeforeSeparatePanel(client: sender)
         emojiWindow.hide()
         previewWindow.hide()
         symbolTipsWindow.hide()
         clearCalendarSelection()
-        candidateSearchCoordinator.cancel(.timeFormat)
-        endTimePreview()
-        timeSelectionSession.beginTimeSelection()
-        beginTimePreview(client: sender)
-        guard let result = panelCoordinator.beginTimeSelection(
-            near: anchorFrame,
-            previewChanged: { [weak self] in self?.presentTimeOnRail($0) }
-        ) else {
-            clearTimeSelection()
-            return true
+        finishSelectionBracketChoice()
+        finishClipboardReconversion()
+        finishInputHistory()
+        Self.timePanelController?.clearTimeSelection()
+        guard TimeKeyCapture.shared.begin() else {
+            NSSound.beep()
+            return
         }
-        handleTimePanelResult(result, client: sender)
-        return true
+        Self.timePanelController = self
+        timeInputClient = sender
+        timeSelectionSession.beginTimeSelection()
+        timePreview = TimeInlinePreview(client: sender)
+        observeApplicationForTimeInput()
+        panelCoordinator.beginTimeSelection(
+            near: anchorFrame,
+            actions: TimeWindowController.Actions(
+                previewChanged: { [weak self] text in
+                    self?.timeRailText = text
+                    self?.presentTimePreview(text)
+                },
+                completed: { [weak self] result in
+                    self?.loadTimeFormats(for: result, client: sender)
+                },
+                cancelled: { [weak self] in self?.clearTimeSelection() },
+                ownsClick: { [weak self] point in
+                    self?.primaryCandidatePanel.contains(screenPoint: point)
+                        ?? false
+                }
+            )
+        )
     }
 
-    private func handleTimePanelResult(
-        _ result: TimePanelResult,
-        client sender: Any
-    ) {
-        guard timeSelectionSession.isActive, suspendTimePreview() else { return }
-        loadTimeFormats(for: result, client: sender)
+    /// Keys taken as hot keys reach here instead of the application
+    static func handleTimeKey(_ event: NSEvent) {
+        guard let controller = timePanelController,
+              controller.timeSelectionSession.isActive,
+              let client = controller.timeInputClient else {
+            TimeKeyCapture.shared.end()
+            return
+        }
+        guard !SecureInputDetector.isEnabled else {
+            controller.clearTimeSelection()
+            return
+        }
+        if controller.timeWindow.isVisible {
+            _ = controller.timeWindow.handleKeyEvent(event)
+        } else {
+            _ = controller.handleTimeFormatSelection(event, client: client)
+        }
     }
 
-    // MARK: Time preview
-
-    /// Opening a panel that takes the keys makes the application's window
-    /// give them up, and an application may put marked text into the
-    /// document as it does. The preview is therefore shown only after the
-    /// panel has had the keys this long, and taken out before the next opens
-    private static let timePreviewDelay: TimeInterval = 0.08
-
-    private func beginTimePreview(client sender: Any) {
-        // Marked text belongs to the search text while a search is open
-        timePreview = bookmarkSearchSession.isActive || mapSearchSession.isActive
-            ? nil
-            : TimeInlinePreview(client: sender)
-        timeWindow.showsPreviewInBar = timePreview == nil
+    /// Switching to another application ends the time input
+    private func observeApplicationForTimeInput() {
         let applicationID = NSWorkspace.shared.frontmostApplication?
             .processIdentifier
-        // Without a queue, since the main queue does not run during the
-        // modal session
         timeApplicationObserver = NSWorkspace.shared.notificationCenter
             .addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification,
                 object: nil,
-                queue: nil
+                queue: .main
             ) { [weak self] notification in
                 let activated = (notification.userInfo?[
                     NSWorkspace.applicationUserInfoKey
                 ] as? NSRunningApplication)?.processIdentifier
-                guard let activated, activated != applicationID,
-                      activated != ProcessInfo.processInfo.processIdentifier
-                else { return }
+                guard let activated, activated != applicationID else { return }
                 self?.clearTimeSelection()
             }
     }
 
-    private func presentTimeOnRail(_ text: String) {
-        timeRailText = text
-        presentTimePreview(text)
-    }
+    // MARK: Time preview
 
     private func presentTimePreview(_ text: String) {
-        guard timeSelectionSession.isActive, let timePreview else { return }
-        timePreviewText = text
-        if timePreview.isInline {
-            updateTimePreview()
-        } else if timePreview.isWaitingToShow, timePreviewTimer == nil {
-            let timer = Timer(
-                timeInterval: Self.timePreviewDelay,
-                repeats: false
-            ) { [weak self] _ in
-                self?.timePreviewTimer = nil
-                self?.updateTimePreview()
-            }
-            timePreviewTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
-            RunLoop.main.add(timer, forMode: .modalPanel)
-            RunLoop.main.add(timer, forMode: .eventTracking)
+        guard timeSelectionSession.isActive, let preview = timePreview else {
+            return
         }
+        timePreviewText = text
+        // A value chosen while the application was being asked is shown next
+        var shownText: String
+        var outcome: TimeInlinePreview.Outcome
+        repeat {
+            shownText = timePreviewText
+            outcome = preview.show(shownText)
+        } while outcome == .inline && timePreview === preview
+            && shownText != timePreviewText
+        applyTimePreviewOutcome(outcome, of: preview)
     }
 
-    private func updateTimePreview() {
+    /// The application asks for its composition to end
+    private func withdrawTimePreview() {
         guard let preview = timePreview else { return }
-        applyTimePreviewOutcome(preview.show(timePreviewText), of: preview)
-    }
-
-    /// The application ends its composition or gives up the input
-    private func moveTimePreviewToBar() {
-        guard let preview = timePreview, preview.isInline else { return }
-        applyTimePreviewOutcome(preview.moveToBar(), of: preview)
+        applyTimePreviewOutcome(preview.withdraw(), of: preview)
     }
 
     private func applyTimePreviewOutcome(
@@ -4857,43 +4887,11 @@ final class InputController: IMKInputController {
         of preview: TimeInlinePreview
     ) {
         // The selection may have ended while the application was asked
-        guard timePreview === preview else { return }
-        switch outcome {
-        case .inline:
-            timeWindow.showsPreviewInBar = false
-        case .bar:
-            timeWindow.showsPreviewInBar = true
-        case .lost:
-            Self.lifecycleLogger.notice(
-                "time selection ended: preview ownership unknown app=\(self.lifecycleCoordinator.clientBundleIdentifier ?? "unknown", privacy: .public)"
-            )
-            clearTimeSelection()
-        }
-    }
-
-    private func stopTimePreviewTimer() {
-        timePreviewTimer?.invalidate()
-        timePreviewTimer = nil
-    }
-
-    /// Takes the preview out before the keys move between panels; false
-    /// when the selection had to end
-    private func suspendTimePreview() -> Bool {
-        stopTimePreviewTimer()
-        guard let preview = timePreview else { return true }
-        guard preview.suspend() else {
-            applyTimePreviewOutcome(.lost, of: preview)
-            return false
-        }
-        return true
+        guard outcome == .lost, timePreview === preview else { return }
+        clearTimeSelection()
     }
 
     private func endTimePreview() {
-        stopTimePreviewTimer()
-        if let observer = timeApplicationObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            timeApplicationObserver = nil
-        }
         let preview = timePreview
         timePreview = nil
         preview?.end()
@@ -4923,7 +4921,6 @@ final class InputController: IMKInputController {
                 isGeneratedValue: true
             )
         case .lost:
-            primaryCandidatePanel.hide()
             NSSound.beep()
         }
     }
@@ -4975,46 +4972,15 @@ final class InputController: IMKInputController {
                     candidates,
                     ranks: self.candidateSelectionHistoryStore.snapshot.ranks
                 )
-                guard let ordered = self.timeSelectionSession.candidates,
-                      !ordered.isEmpty else {
+                guard !candidates.isEmpty else {
                     self.clearTimeSelection()
                     return
                 }
                 // Shown in the candidate panel, as the calendar's formats are
-                self.showTimeFormatCandidates(client: sender)
-                self.presentTimePreview(self.timeRailText)
-                let outcome = self.panelCoordinator.runTimeFormatSelection(
-                    candidateCount: ordered.count,
-                    fallbackLocation: self.inputLocation(for: sender),
-                    directionalSelection: { [weak self] index, direction in
-                        self?.calendarFormatSelectionIndex(
-                            from: index,
-                            direction: direction,
-                            candidateCount: ordered.count
-                        )
-                    },
-                    selectionChanged: { [weak self] index in
-                        guard let self else { return }
-                        self.timeSelectionSession.select(index: index)
-                        self.showTimeFormatCandidates(client: sender)
-                        self.presentTimePreview(
-                            self.timeSelectionSession.selectedCandidate?.value
-                                ?? self.timeRailText
-                        )
-                    }
-                )
-                self.primaryCandidatePanel.hide()
-                guard case let .selected(selectedIndex) = outcome,
-                      ordered.indices.contains(selectedIndex) else {
-                    if outcome == .returnToTime {
-                        self.returnToTimeSelection(client: sender)
-                    } else {
-                        self.clearTimeSelection()
-                        self.primaryCandidatePanel.hide()
-                    }
-                    return
+                self.primaryCandidatePanel.onSelectionChanged = { [weak self] item in
+                    self?.selectClickedTimeFormat(item, client: sender)
                 }
-                self.commitTimeFormat(ordered[selectedIndex], client: sender)
+                self.showTimeFormatCandidates(client: sender)
             },
             retainQueryAfterCompletion: false
         )
@@ -5025,17 +4991,13 @@ final class InputController: IMKInputController {
         client sender: Any
     ) -> Bool {
         guard let candidates = timeSelectionSession.candidates else { return false }
-        // The key panel's own selection decides what Return commits
-        if timeWindow.isSelectingFormat {
-            timeWindow.handleFormatKey(event)
-            return true
-        }
         switch event.keyCode {
         case 48:
             guard !candidates.isEmpty else { return true }
             timeSelectionSession.moveSelection(
                 by: event.modifierFlags.contains(.shift) ? -1 : 1
             )
+            showSelectedTimeFormat(client: sender)
         case 123, 124, 125, 126:
             guard !candidates.isEmpty else { return true }
             let direction: CandidateNavigationDirection = switch event.keyCode {
@@ -5049,19 +5011,38 @@ final class InputController: IMKInputController {
                 direction: direction,
                 candidateCount: candidates.count
             ))
+            showSelectedTimeFormat(client: sender)
         case 36, 76:
             guard let index = timeSelectionSession.selectedIndex,
                   candidates.indices.contains(index) else { return true }
             commitTimeFormat(candidates[index], client: sender)
         case 53:
             // Esc while the formats load or are shown goes back to the rail
-            DispatchQueue.main.async { [weak self] in
-                self?.returnToTimeSelection(client: sender)
-            }
+            returnToTimeSelection(client: sender)
         default:
             break
         }
         return true
+    }
+
+    private func showSelectedTimeFormat(client sender: Any) {
+        showTimeFormatCandidates(client: sender)
+        presentTimePreview(
+            timeSelectionSession.selectedCandidate?.value ?? timeRailText
+        )
+    }
+
+    /// A format clicked is selected; Return inserts it
+    private func selectClickedTimeFormat(_ item: Int?, client sender: Any) {
+        guard timeSelectionSession.isActive,
+              timeSelectionSession.isSelectingFormat else { return }
+        if let item {
+            let page = timeSelectionSession.pageRange(
+                pageSize: Self.maximumCandidateCount
+            )
+            timeSelectionSession.select(index: page.lowerBound + item)
+        }
+        showSelectedTimeFormat(client: sender)
     }
 
     private func showTimeFormatCandidates(client sender: Any) {
@@ -5095,49 +5076,46 @@ final class InputController: IMKInputController {
     /// Goes back from the formats to the rail at the time or range chosen
     /// before; formats still loading are discarded
     private func returnToTimeSelection(client sender: Any) {
-        // The formats' own session returns when it ends, so the panel is
-        // not opened inside it
-        if timeWindow.isSelectingFormat {
-            timeWindow.cancelFormatSelection()
-            return
-        }
         candidateSearchCoordinator.cancel(.timeFormat)
-        // The rail's modal session starts before the deferred hide runs
+        primaryCandidatePanel.onSelectionChanged = nil
         primaryCandidatePanel.hideImmediately()
-        guard suspendTimePreview() else { return }
-        let fallback = inputLocation(for: sender)
-        let previewChanged: (String) -> Void = { [weak self] in
-            self?.presentTimeOnRail($0)
-        }
-        let resumed: TimePanelResult?
+        let previous: TimePanelResult
         if let range = timeSelectionSession.returnToRangeSelection() {
-            resumed = panelCoordinator.resumeTimeRangeSelection(
-                at: range,
-                fallback: fallback,
-                previewChanged: previewChanged
-            )
-        } else if let previous = timeSelectionSession.returnToTimeSelection() {
-            resumed = panelCoordinator.resumeTimeSelection(
-                at: previous,
-                fallback: fallback,
-                previewChanged: previewChanged
-            )
+            previous = .range(range)
+        } else if let time = timeSelectionSession.returnToTimeSelection() {
+            previous = .time(time)
         } else {
             clearTimeSelection()
             return
         }
-        guard let result = resumed else {
-            clearTimeSelection()
-            return
-        }
-        handleTimePanelResult(result, client: sender)
+        panelCoordinator.resumeTimeSelection(
+            at: previous,
+            fallback: inputLocation(for: sender)
+        )
     }
 
+    /// Every way the time input ends releases its keys and takes its
+    /// preview out
     private func clearTimeSelection() {
-        endTimePreview()
+        if Self.timePanelController === self
+            || Self.timePanelController == nil {
+            TimeKeyCapture.shared.end()
+            Self.timePanelController = nil
+        }
+        if let observer = timeApplicationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            timeApplicationObserver = nil
+        }
+        if timeSelectionSession.isSelectingFormat {
+            primaryCandidatePanel.onSelectionChanged = nil
+            primaryCandidatePanel.hide()
+        }
+        timeInputClient = nil
         candidateSearchCoordinator.cancel(.timeFormat)
         timeSelectionSession.reset()
         panelCoordinator.clearTimePresentation()
+        // Last, since asking the application may bring other work in
+        endTimePreview()
     }
 
     private func beginBookmarkSearch(client sender: Any) -> Bool {

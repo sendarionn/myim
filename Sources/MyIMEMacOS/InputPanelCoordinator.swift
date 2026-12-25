@@ -189,53 +189,15 @@ final class InputPanelCoordinator {
 
     func beginTimeSelection(
         near anchorFrame: NSRect,
-        previewChanged: @escaping (String) -> Void
-    ) -> TimePanelResult? {
+        actions: TimeWindowController.Actions
+    ) {
         timeAnchorFrame = anchorFrame == .zero ? nil : anchorFrame
-        return time.runSelection(
-            near: timeAnchorFrame ?? anchorFrame,
-            previewChanged: previewChanged
-        )
+        time.begin(near: anchorFrame, actions: actions)
     }
 
-    /// Reopens the rail where it was, at the time chosen before
-    func resumeTimeSelection(
-        at initialTime: TimeSelectionState,
-        fallback: NSRect,
-        previewChanged: @escaping (String) -> Void
-    ) -> TimePanelResult? {
-        time.runSelection(
-            near: timeAnchorFrame ?? fallback,
-            initialTime: initialTime,
-            previewChanged: previewChanged
-        )
-    }
-
-    /// Reopens the rail where it was, at the range chosen before
-    func resumeTimeRangeSelection(
-        at range: TimeRangeSelection,
-        fallback: NSRect,
-        previewChanged: @escaping (String) -> Void
-    ) -> TimePanelResult? {
-        time.runSelection(
-            near: timeAnchorFrame ?? fallback,
-            initialRange: range,
-            previewChanged: previewChanged
-        )
-    }
-
-    func runTimeFormatSelection(
-        candidateCount: Int,
-        fallbackLocation: NSRect,
-        directionalSelection: @escaping (Int?, CandidateNavigationDirection) -> Int?,
-        selectionChanged: @escaping (Int?) -> Void
-    ) -> TimeFormatSelectionOutcome {
-        time.runFormatSelection(
-            candidateCount: candidateCount,
-            near: timeInputLocation(fallback: fallbackLocation),
-            directionalSelection: directionalSelection,
-            selectionChanged: selectionChanged
-        )
+    /// Shows the rail where it was, at the time or range chosen before
+    func resumeTimeSelection(at previous: TimePanelResult, fallback: NSRect) {
+        time.resume(at: previous, near: timeInputLocation(fallback: fallback))
     }
 
     func timeInputLocation(fallback: NSRect) -> NSRect {

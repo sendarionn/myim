@@ -1,12 +1,3 @@
-/// How choosing among the formats of a selected time ended
-public enum TimeFormatSelectionOutcome: Equatable, Sendable {
-    case selected(Int)
-    /// Esc goes back to the rail with the same time
-    case returnToTime
-    /// The panels were closed some other way
-    case closed
-}
-
 public struct TimeFormatCandidate: Equatable, Sendable {
     public let value: String
     public let preferenceID: String?
