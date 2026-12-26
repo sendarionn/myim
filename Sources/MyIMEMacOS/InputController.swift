@@ -754,10 +754,14 @@ final class InputController: IMKInputController {
            let offset = CandidateFilterArrowNavigation.offset(
                forKeyCode: Int(event.keyCode)
            ) {
-            return moveCandidate(
-                offset > 0 ? .down : .up,
+            moveByArrowWhileFiltering(
+                by: offset,
+                isHorizontal: CandidateFilterArrowNavigation.isHorizontal(
+                    keyCode: Int(event.keyCode)
+                ),
                 client: sender
             )
+            return true
         }
 
         if isCandidateFilterShortcut(event) {
@@ -1349,18 +1353,13 @@ final class InputController: IMKInputController {
             if let offset = CandidateFilterArrowNavigation.offset(
                 forCommand: command
             ) {
-                if isEditingFilter {
-                    moveInCandidateFilter(
-                        by: offset,
-                        acrossRows: ["moveUp:", "moveDown:"].contains(command),
-                        client: inputClient
-                    )
-                } else {
-                    _ = moveCandidate(
-                        offset > 0 ? .down : .up,
-                        client: inputClient
-                    )
-                }
+                moveByArrowWhileFiltering(
+                    by: offset,
+                    isHorizontal: CandidateFilterArrowNavigation.isHorizontal(
+                        command: command
+                    ),
+                    client: inputClient
+                )
                 return
             }
             switch command {
@@ -6088,9 +6087,11 @@ final class InputController: IMKInputController {
             if let offset = CandidateFilterArrowNavigation.offset(
                 forKeyCode: Int(event.keyCode)
             ) {
-                moveInCandidateFilter(
+                moveByArrowWhileFiltering(
                     by: offset,
-                    acrossRows: [125, 126].contains(event.keyCode),
+                    isHorizontal: CandidateFilterArrowNavigation.isHorizontal(
+                        keyCode: Int(event.keyCode)
+                    ),
                     client: sender
                 )
             }
@@ -6156,6 +6157,71 @@ final class InputController: IMKInputController {
         } else {
             endCandidateFilterEditing(client: sender)
         }
+    }
+
+    /// An arrow while the filter is open, wherever the keys go: up and down
+    /// stay in the panel they go to, left and right also cross to the other
+    private func moveByArrowWhileFiltering(
+        by offset: Int,
+        isHorizontal: Bool,
+        client sender: Any
+    ) {
+        let isEditingFilter = candidateFilterCoordinator.focusedItem != nil
+        switch (isEditingFilter, isHorizontal) {
+        case (true, true):
+            moveHorizontallyInCandidateFilter(by: offset, client: sender)
+        case (true, false):
+            moveInCandidateFilter(by: offset, acrossRows: true, client: sender)
+        case (false, true):
+            enterCandidateFilterFromCandidates(by: offset, client: sender)
+        case (false, false):
+            _ = moveCandidate(offset > 0 ? .down : .up, client: sender)
+        }
+    }
+
+    /// To the item beside in the same row, and from the end on the side of
+    /// the candidates to the candidate in that row
+    private func moveHorizontallyInCandidateFilter(
+        by offset: Int,
+        client sender: Any
+    ) {
+        if candidateFilterCoordinator.hasConversionChoices {
+            moveInCandidateFilter(by: offset, client: sender)
+            return
+        }
+        guard let item = candidateFilterCoordinator.focusedItem else { return }
+        if let neighbor = item.movedWithinRow(by: offset) {
+            focusCandidateFilterItem(neighbor, client: sender)
+            return
+        }
+        guard (offset < 0)
+            == panelCoordinator.isCandidateFilterRightOfCandidates else {
+            return
+        }
+        confirmCandidateFilterInput(client: sender)
+        // What is confirmed can change the candidates and their page
+        let page = displayedCandidatePageRange
+        guard !page.isEmpty else { return }
+        candidateFilterCoordinator.endEditing()
+        _ = selectCandidate(
+            index: min(page.lowerBound + item.row, page.upperBound - 1),
+            client: sender
+        )
+    }
+
+    /// To the nearest item in the row of the candidate selected
+    private func enterCandidateFilterFromCandidates(
+        by offset: Int,
+        client sender: Any
+    ) {
+        let isFilterOnRight = panelCoordinator.isCandidateFilterRightOfCandidates
+        guard (offset > 0) == isFilterOnRight else { return }
+        let page = displayedCandidatePageRange
+        let row = (selectedCandidateIndex ?? page.lowerBound) - page.lowerBound
+        focusCandidateFilterItem(
+            .endItem(inRow: row, onRight: !isFilterOnRight),
+            client: sender
+        )
     }
 
     /// Among the conversions while there are any, otherwise among the
@@ -8601,6 +8667,15 @@ final class InputController: IMKInputController {
         symbolTipsWindow.hide()
     }
 
+    /// The candidates of the page shown in the primary panel
+    private var displayedCandidatePageRange: Range<Int> {
+        LinearCandidateNavigator.pageRange(
+            containing: selectedCandidateIndex ?? 0,
+            pageSize: Self.maximumCandidateCount,
+            candidateCount: currentCandidateModels.count
+        )
+    }
+
     private func showPrimaryCandidatePanel(client sender: Any) {
         if hidesCandidatesForLivePreview {
             hideCandidatePanelsForLivePreview()
@@ -8647,11 +8722,7 @@ final class InputController: IMKInputController {
         } else {
             cancelCandidateLocationRetry()
         }
-        let pageRange = LinearCandidateNavigator.pageRange(
-            containing: selectedCandidateIndex ?? 0,
-            pageSize: Self.maximumCandidateCount,
-            candidateCount: currentCandidateModels.count
-        )
+        let pageRange = displayedCandidatePageRange
         guard !pageRange.isEmpty else {
             primaryCandidatePanel.hide()
             return
@@ -8675,6 +8746,7 @@ final class InputController: IMKInputController {
                 ? secondaryCandidatePanel.panelWidth
                     + secondaryCandidatePanel.spacingFromCandidatePanel
                 : 0,
+            alignsToReservedTop: isFilteringCandidates,
             onRowClick: { [weak self] row in
                 guard let self, let clickSnapshot,
                       self.primaryCandidatePanel.isVisible,

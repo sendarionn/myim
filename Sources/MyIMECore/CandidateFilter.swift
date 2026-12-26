@@ -172,6 +172,14 @@ public enum CandidateFilterArrowNavigation {
         default: nil
         }
     }
+
+    public static func isHorizontal(keyCode: Int) -> Bool {
+        [123, 124].contains(keyCode)
+    }
+
+    public static func isHorizontal(command: String) -> Bool {
+        ["moveLeft:", "moveRight:"].contains(command)
+    }
 }
 
 public enum CandidateFilterLearning {

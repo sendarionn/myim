@@ -44,6 +44,30 @@ public enum CandidateFilterItem: Int, CaseIterable, Sendable {
         let target = Self.rows[((row + offset) % count + count) % count]
         return target[min(column, target.count - 1)]
     }
+
+    /// The row of the panel the item is in, from the top
+    public var row: Int {
+        Self.rows.firstIndex { $0.contains(self) } ?? 0
+    }
+
+    /// The item `offset` columns to the right in the same row; nil past the
+    /// end of the row
+    public func movedWithinRow(by offset: Int) -> CandidateFilterItem? {
+        let items = Self.rows[row]
+        guard let column = items.firstIndex(of: self),
+              items.indices.contains(column + offset) else { return nil }
+        return items[column + offset]
+    }
+
+    /// The item at the left or the right end of `row`, or of the nearest
+    /// row there is
+    public static func endItem(
+        inRow row: Int,
+        onRight: Bool
+    ) -> CandidateFilterItem {
+        let items = rows[min(max(row, 0), rows.count - 1)]
+        return onRight ? items[items.count - 1] : items[0]
+    }
 }
 
 /// What confirming the text typed in a field did

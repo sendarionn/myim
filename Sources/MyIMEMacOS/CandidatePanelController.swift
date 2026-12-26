@@ -57,6 +57,12 @@ enum CandidatePanelItemStyle {
     static let height = ceil(
         font.ascender - font.descender + font.leading
     ) + verticalPadding * 2
+
+    /// Of `count` rows with the spacing between them; the filter panel
+    /// beside the candidates is laid out on the same rows
+    static func height(ofRows count: Int) -> CGFloat {
+        CGFloat(count) * height + CGFloat(max(count - 1, 0)) * spacing
+    }
 }
 
 final class CandidateInlineCaretView: NSView {
@@ -656,6 +662,7 @@ final class CandidatePanelController: NSObject {
         isAccented: Bool = false,
         reservedRightWidth: CGFloat = 0,
         reservesEmptyRow: Bool = false,
+        alignsToReservedTop: Bool = false,
         minimumPanelText: String? = nil,
         onRowClick: ((Int) -> Bool)? = nil,
         file: StaticString = #fileID,
@@ -783,11 +790,12 @@ final class CandidatePanelController: NSObject {
         let visibleItemCount = candidates.isEmpty && reservesEmptyRow
             ? 1
             : min(candidates.count, Self.maximumRows)
-        let panelHeight = CGFloat(visibleItemCount) * Self.itemHeight
-            + CGFloat(max(visibleItemCount - 1, 0))
-                * CandidatePanelItemStyle.spacing
-        let reservedPanelHeight = CGFloat(Self.maximumRows) * Self.itemHeight
-            + CGFloat(Self.maximumRows - 1) * CandidatePanelItemStyle.spacing
+        let panelHeight = CandidatePanelItemStyle.height(
+            ofRows: visibleItemCount
+        )
+        let reservedPanelHeight = CandidatePanelItemStyle.height(
+            ofRows: Self.maximumRows
+        )
         let guideContentWidth = max(
             guideWidth - PanelShortcutGuideStyle.horizontalPadding * 2,
             1
@@ -879,7 +887,8 @@ final class CandidatePanelController: NSObject {
             panelSize: panelSize,
             guideSize: guideSize,
             reservedPanelHeight: reservedPanelHeight,
-            reservedRightWidth: reservedRightWidth
+            reservedRightWidth: reservedRightWidth,
+            alignsToReservedTop: alignsToReservedTop
         )
         // Brought to the front only when not already in front
         let ordersFront = !panel.isVisible || !panel.occlusionState.contains(.visible)
@@ -1088,7 +1097,8 @@ final class CandidatePanelController: NSObject {
         panelSize: NSSize,
         guideSize: NSSize,
         reservedPanelHeight: CGFloat,
-        reservedRightWidth: CGFloat
+        reservedRightWidth: CGFloat,
+        alignsToReservedTop: Bool
     ) {
         let guideExtent = hasGuide
             ? Self.guideSpacing + guideSize.height
@@ -1098,9 +1108,14 @@ final class CandidatePanelController: NSObject {
         let fitsBelow = anchorFrame.minY - Self.anchorSpacing
             - reservedGroupHeight
             >= visibleFrame.minY
+        // Above the input, fewer rows leave the space under them to a
+        // full-height panel beside this one, whose top is aligned
+        let raisedHeight = alignsToReservedTop
+            ? reservedPanelHeight - panelSize.height
+            : 0
         let panelY = fitsBelow
             ? anchorFrame.minY - Self.anchorSpacing - panelSize.height
-            : anchorFrame.maxY + Self.anchorSpacing
+            : anchorFrame.maxY + Self.anchorSpacing + raisedHeight
         let maximumPanelX = max(
             visibleFrame.minX,
             visibleFrame.maxX - panelSize.width - max(reservedRightWidth, 0)

@@ -3,8 +3,8 @@ import MyIMECore
 
 private enum CandidateFilterPanelStyle {
     static let font = CandidatePanelItemStyle.font
-    static let panelPadding: CGFloat = 6
-    static let itemSpacing: CGFloat = 2
+    static let horizontalPanelPadding: CGFloat = 6
+    static let itemSpacing = CandidatePanelItemStyle.spacing
     static let labelSpacing: CGFloat = 4
     static let textPadding: CGFloat = 6
     /// Kept around each item for the frame shown while the keys go to it
@@ -12,8 +12,8 @@ private enum CandidateFilterPanelStyle {
     /// Of an empty field, for its caret and for clicking
     static let minimumFieldWidth = CandidatePanelItemStyle.minimumWidth
     static let maximumPanelWidth = CandidatePanelItemStyle.maximumPanelWidth
-    static let textHeight = ceil(font.ascender - font.descender + font.leading)
-    static let itemHeight = textHeight + (3 + focusInset) * 2
+    /// The rows are those of the candidates, so both line up side by side
+    static let itemHeight = CandidatePanelItemStyle.height
 
     static func drawItem(in bounds: NSRect, isSelected: Bool, isFocused: Bool) {
         let body = bounds.insetBy(dx: focusInset, dy: focusInset)
@@ -300,7 +300,8 @@ final class CandidateFilterPanelController: NSObject {
         let buttonsWidth = typeButtonWidth * CGFloat(Self.typeColumnCount)
             + Style.itemSpacing * CGFloat(Self.typeColumnCount - 1)
         return ceil(
-            max(rowWidths.max() ?? 0, buttonsWidth) + Style.panelPadding * 2
+            max(rowWidths.max() ?? 0, buttonsWidth)
+                + Style.horizontalPanelPadding * 2
         )
     }
 
@@ -313,7 +314,7 @@ final class CandidateFilterPanelController: NSObject {
         ).map { row, text in
             min(
                 row.field.width(for: text),
-                Style.maximumPanelWidth - Style.panelPadding * 2
+                Style.maximumPanelWidth - Style.horizontalPanelPadding * 2
                     - Style.labelSpacing - row.label.frame.width
             )
         }
@@ -322,8 +323,8 @@ final class CandidateFilterPanelController: NSObject {
     /// Places the items for `content` and returns the size of the panel
     private func layoutItems(for content: Content) -> NSSize {
         typealias Style = CandidateFilterPanelStyle
-        let padding = Style.panelPadding
-        var y = padding
+        let padding = Style.horizontalPanelPadding
+        var y: CGFloat = 0
         for (row, fieldWidth) in zip(fieldRows, fieldWidths(for: content)) {
             row.field.frame = NSRect(
                 x: padding,
@@ -350,7 +351,7 @@ final class CandidateFilterPanelController: NSObject {
         }
         return NSSize(
             width: width(for: content),
-            height: ceil((typeButtons.last?.button.frame.maxY ?? y) + padding)
+            height: ceil(typeButtons.last?.button.frame.maxY ?? y)
         )
     }
 

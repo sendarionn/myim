@@ -232,6 +232,12 @@ final class InputPanelCoordinator {
         )
     }
 
+    /// Which side of the candidates the filter was placed on; with no
+    /// candidates on screen, the side it was on when they were last shown
+    var isCandidateFilterRightOfCandidates: Bool {
+        candidateFilterPanel.frame.midX >= primaryCandidatePanel.frame.midX
+    }
+
     func hideCandidateFilter() {
         candidateFilterPanel.hide()
         candidateFilterDraft.hide()
