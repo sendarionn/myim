@@ -37,7 +37,105 @@ private final class CalendarDayTrackingView: NSView {
     }
 }
 
-private final class CalendarGridView: NSView, NSTextFieldDelegate {
+/// One month of the month picker: its name and the days under their
+/// weekdays, Sunday first, with the days of other months left blank. A
+/// click anywhere on it chooses the month, not a day
+private final class CalendarMonthCellView: NSView {
+    var clicked: (() -> Void)?
+    var calendar = Calendar.current
+    var month = Date() { didSet { needsDisplay = true } }
+    var isFocused = false { didSet { needsDisplay = true } }
+    /// The month the calendar showed when the picker was opened
+    var isDisplayedMonth = false { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        clicked?()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.dateFormat = "yyyy年M月"
+        return formatter.string(from: month)
+    }
+    override func isAccessibilitySelected() -> Bool { isFocused }
+    override func accessibilityPerformPress() -> Bool {
+        clicked?()
+        return true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let box = bounds.insetBy(dx: 1, dy: 1)
+        let shape = NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5)
+        if isFocused {
+            NSColor.controlAccentColor.withAlphaComponent(0.25).setFill()
+            shape.fill()
+        }
+        if isDisplayedMonth {
+            NSColor.controlAccentColor.setStroke()
+            shape.lineWidth = 1.5
+            shape.stroke()
+        }
+
+        let titleHeight: CGFloat = 15
+        let monthNumber = calendar.component(.month, from: month)
+        let titleAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: isDisplayedMonth ? NSColor.controlAccentColor : NSColor.labelColor
+        ]
+        let title = "\(monthNumber)月" as NSString
+        let titleSize = title.size(withAttributes: titleAttributes)
+        title.draw(
+            at: NSPoint(x: box.midX - titleSize.width / 2, y: box.minY + 2),
+            withAttributes: titleAttributes
+        )
+
+        let dates = CalendarGridNavigator.gridDates(displayedMonth: month, calendar: calendar)
+        guard dates.count == 42 else { return }
+        let gridRect = NSRect(
+            x: box.minX + 3,
+            y: box.minY + titleHeight + 2,
+            width: box.width - 6,
+            height: box.height - titleHeight - 4
+        )
+        let columnWidth = gridRect.width / 7
+        let rowHeight = gridRect.height / 6
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .regular)
+        for (index, date) in dates.enumerated()
+        where calendar.isDate(date, equalTo: month, toGranularity: .month) {
+            let isToday = calendar.isDateInToday(date)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: isToday
+                    ? NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .bold)
+                    : font,
+                .foregroundColor: isToday ? NSColor.controlAccentColor : NSColor.secondaryLabelColor
+            ]
+            let text = String(calendar.component(.day, from: date)) as NSString
+            let size = text.size(withAttributes: attributes)
+            let cell = NSRect(
+                x: gridRect.minX + CGFloat(index % 7) * columnWidth,
+                y: gridRect.minY + CGFloat(index / 7) * rowHeight,
+                width: columnWidth,
+                height: rowHeight
+            )
+            text.draw(
+                at: NSPoint(x: cell.midX - size.width / 2, y: cell.midY - size.height / 2),
+                withAttributes: attributes
+            )
+        }
+    }
+}
+
+private final class CalendarGridView: NSView {
     var confirmAction: (() -> Void)?
     var cancelAction: (() -> Void)?
     var passthroughAction: ((NSEvent) -> Void)?
@@ -52,10 +150,10 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         value.firstWeekday = 1
         return value
     }()
+    /// The panel asks for the size of the month picker while it is shown and
+    /// for the size it had before once it is closed
+    var monthPickerVisibilityChanged: ((Bool) -> Void)?
     private let titleLabel = NSButton(title: "", target: nil, action: nil)
-    private let yearField = NSTextField()
-    private let monthField = NSTextField()
-    private let applyDateButton = NSButton(title: "移動", target: nil, action: nil)
     private let previousYearButton = NSButton(title: "«", target: nil, action: nil)
     private let previousButton = NSButton(title: "‹", target: nil, action: nil)
     private let nextButton = NSButton(title: "›", target: nil, action: nil)
@@ -69,10 +167,16 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
     private let dayTrackingView = CalendarDayTrackingView()
     /// The day the mouse was pressed on, while the button is held
     private var dragAnchorDate: Date?
-    /// The Esc that cancelled the year and month input, so the same key
-    /// reaching the grid by another route does not also close the panel
+    /// The Esc that cancelled the month picker, so the same key reaching the
+    /// grid by another route does not also clear the range or close the panel
     private var cancelledEscapeTimestamp: TimeInterval?
-    private var isEditingYearMonth: Bool { !yearField.isHidden }
+    private var monthCells: [CalendarMonthCellView] = []
+    /// The year listed by the month picker while it is shown; browsing it
+    /// leaves the displayed month, the selected day and the range as they were
+    private var pickerYear: Int?
+    /// The month, 1 to 12, of `pickerYear` that the arrow keys move to
+    private var pickerFocusedMonth = 1
+    private var isPickingMonth: Bool { pickerYear != nil }
     var isDragging: Bool { dragAnchorDate != nil }
 
     override var acceptsFirstResponder: Bool { true }
@@ -90,33 +194,14 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         titleLabel.isBordered = false
         titleLabel.bezelStyle = .inline
         titleLabel.target = self
-        titleLabel.action = #selector(showYearMonthMenu)
-        titleLabel.toolTip = "年と月を選択"
+        titleLabel.action = #selector(toggleMonthPicker)
+        titleLabel.refusesFirstResponder = true
         addSubview(titleLabel)
-        for field in [yearField, monthField] {
-            field.alignment = .center
-            field.font = .systemFont(ofSize: 12)
-            field.focusRingType = .none
-            field.isHidden = true
-            field.target = self
-            field.action = #selector(applyEnteredYearMonth)
-            field.delegate = self
-            addSubview(field)
-        }
-        yearField.placeholderString = "年"
-        monthField.placeholderString = "月"
-        yearField.nextKeyView = monthField
-        monthField.nextKeyView = yearField
-        applyDateButton.font = .systemFont(ofSize: 11)
-        applyDateButton.bezelStyle = .regularSquare
-        applyDateButton.isHidden = true
-        applyDateButton.target = self
-        applyDateButton.action = #selector(applyEnteredYearMonth)
-        addSubview(applyDateButton)
         for button in [previousYearButton, previousButton, nextButton, nextYearButton] {
             button.bezelStyle = .inline
             button.isBordered = false
             button.font = .systemFont(ofSize: 17)
+            button.refusesFirstResponder = true
             addSubview(button)
         }
         previousYearButton.target = self
@@ -155,15 +240,25 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         dayTrackingView.moved = { [weak self] point in self?.continueDayDrag(at: point) }
         dayTrackingView.ended = { [weak self] point in self?.endDayDrag(at: point) }
         addSubview(dayTrackingView)
+        for month in 1...12 {
+            let cell = CalendarMonthCellView()
+            cell.calendar = calendar
+            cell.isHidden = true
+            cell.clicked = { [weak self] in self?.chooseMonth(month) }
+            monthCells.append(cell)
+            addSubview(cell)
+        }
+        updateTitleToolTip()
     }
 
     required init?(coder: NSCoder) { nil }
 
     func setDate(_ date: Date, range: CalendarDateRangeSelection? = nil) {
-        // A year and month input left open when the panel closed does not
-        // come back with the next display
-        endYearMonthInput()
+        // A month picker left open when the panel closed does not come back
+        // with the next display
+        endMonthPicker()
         cancelledEscapeTimestamp = nil
+        dragAnchorDate = nil
         self.range = range
         selectedDate = range?.focusDate ?? date
         displayedMonth = CalendarGridNavigator.monthStart(
@@ -192,10 +287,18 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         nextYearButton.frame = NSRect(x: bounds.width - padding - buttonWidth, y: headerY, width: buttonWidth, height: headerHeight)
         nextButton.frame = NSRect(x: bounds.width - padding - buttonWidth * 2, y: headerY, width: buttonWidth, height: headerHeight)
         titleLabel.frame = NSRect(x: padding + buttonWidth * 2, y: headerY, width: bounds.width - padding * 2 - buttonWidth * 4, height: headerHeight)
-        let inputX = padding + buttonWidth * 2
-        yearField.frame = NSRect(x: inputX, y: headerY + 3, width: 50, height: headerHeight - 6)
-        monthField.frame = NSRect(x: inputX + 53, y: headerY + 3, width: 32, height: headerHeight - 6)
-        applyDateButton.frame = NSRect(x: inputX + 88, y: headerY + 1, width: 38, height: headerHeight - 2)
+        let monthSpacing: CGFloat = 4
+        let monthWidth = (bounds.width - padding * 2 - monthSpacing * 2) / 3
+        let monthHeight = (headerY - padding - monthSpacing * 3) / 4
+        for (index, cell) in monthCells.enumerated() {
+            cell.frame = NSRect(
+                x: padding + CGFloat(index % 3) * (monthWidth + monthSpacing),
+                y: headerY - CGFloat(index / 3 + 1) * monthHeight
+                    - CGFloat(index / 3) * monthSpacing,
+                width: max(monthWidth, 0),
+                height: max(monthHeight, 0)
+            )
+        }
         shortcutLabel.frame = NSRect(
             x: padding,
             y: 2,
@@ -277,6 +380,10 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
             emojiAction?()
             return
         }
+        if isPickingMonth {
+            monthPickerKeyDown(with: event)
+            return
+        }
         let arrowDays: [UInt16: Int] = [123: -1, 124: 1, 125: 7, 126: -7]
         if let days = arrowDays[event.keyCode] {
             let modifiers = event.modifierFlags
@@ -325,17 +432,36 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// Esc first cancels the year and month input, then clears a range back
-    /// to the day it started from, and closes the calendar only when no
-    /// range is chosen
+    /// In the month picker the arrows move between the months, crossing into
+    /// the year before or after at its ends, and Return moves the calendar to
+    /// the focused month
+    private func monthPickerKeyDown(with event: NSEvent) {
+        let monthSteps: [UInt16: Int] = [123: -1, 124: 1, 125: 3, 126: -3]
+        if let step = monthSteps[event.keyCode] {
+            moveMonthPickerFocus(by: step)
+            return
+        }
+        switch event.keyCode {
+        case 36, 76:
+            chooseMonth(pickerFocusedMonth)
+        case 53:
+            handleEscape(event)
+        default:
+            passthroughAction?(event)
+        }
+    }
+
+    /// Esc first closes the month picker, then clears a range back to the
+    /// day it started from, and closes the calendar only when no range is
+    /// chosen
     func handleEscape(_ event: NSEvent? = nil) {
         let timestamp = (event ?? NSApp.currentEvent)?.timestamp
         if let timestamp, timestamp == cancelledEscapeTimestamp {
             return
         }
-        if isEditingYearMonth {
+        if isPickingMonth {
             cancelledEscapeTimestamp = timestamp
-            cancelYearMonthInput()
+            cancelMonthPicker()
             return
         }
         switch CalendarEscapeAction.action(for: range) {
@@ -376,7 +502,9 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         formatter.calendar = calendar
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.dateFormat = "yyyy年M月"
-        titleLabel.title = formatter.string(from: displayedMonth)
+        titleLabel.title = pickerYear.map { "\($0)年" }
+            ?? formatter.string(from: displayedMonth)
+        reloadMonthPicker()
         for (index, button) in dayButtons.enumerated() where index < dates.count {
             let date = dates[index]
             button.title = String(calendar.component(.day, from: date))
@@ -418,66 +546,123 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
 
     @objc private func showPreviousMonth() { changeMonth(by: -1) }
     @objc private func showNextMonth() { changeMonth(by: 1) }
-    @objc private func showPreviousYear() { change(component: .year, by: -1) }
-    @objc private func showNextYear() { change(component: .year, by: 1) }
-
-    @objc private func showYearMonthMenu() {
-        yearField.stringValue = String(calendar.component(.year, from: displayedMonth))
-        monthField.stringValue = String(calendar.component(.month, from: displayedMonth))
-        titleLabel.isHidden = true
-        yearField.isHidden = false
-        monthField.isHidden = false
-        applyDateButton.isHidden = false
-        window?.makeFirstResponder(yearField)
-        yearField.selectText(nil)
+    @objc private func showPreviousYear() {
+        if isPickingMonth {
+            changePickerYear(by: -1)
+        } else {
+            change(component: .year, by: -1)
+        }
+    }
+    @objc private func showNextYear() {
+        if isPickingMonth {
+            changePickerYear(by: 1)
+        } else {
+            change(component: .year, by: 1)
+        }
     }
 
     func moveDisplayedMonthForRuntimeVerification() {
         changeMonth(by: 1)
     }
 
-    func showYearMonthInputForRuntimeVerification() {
-        showYearMonthMenu()
+    func showMonthPickerForRuntimeVerification() {
+        showMonthPicker()
     }
 
-    func finishYearMonthInputForRuntimeVerification() {
-        applyEnteredYearMonth()
+    /// Chooses the month after the displayed one in the next year's list
+    func chooseMonthForRuntimeVerification() {
+        changePickerYear(by: 1)
+        chooseMonth(pickerFocusedMonth % 12 + 1)
     }
 
-    /// Esc in a field arrives here from the field editor and stops there,
-    /// so it neither reaches the panel nor the app being typed into
-    func control(
-        _ control: NSControl,
-        textView: NSTextView,
-        doCommandBy commandSelector: Selector
-    ) -> Bool {
-        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else {
-            return false
+    private func updateTitleToolTip() {
+        titleLabel.toolTip = isPickingMonth ? "月の一覧を閉じる" : "月の一覧を表示"
+    }
+
+    /// The title opens the month picker, and closes it again as Esc does
+    @objc private func toggleMonthPicker() {
+        if isPickingMonth {
+            cancelMonthPicker()
+        } else {
+            showMonthPicker()
         }
-        handleEscape()
-        return true
     }
 
-    /// Discards the typed year and month; the month, day and range shown
-    /// before the input stay
-    private func cancelYearMonthInput() {
-        yearField.abortEditing()
-        monthField.abortEditing()
-        endYearMonthInput()
-        window?.makeFirstResponder(self)
+    private func showMonthPicker() {
+        guard !isPickingMonth, !isDragging else { return }
+        pickerYear = calendar.component(.year, from: displayedMonth)
+        pickerFocusedMonth = calendar.component(.month, from: displayedMonth)
+        setMonthPickerShown(true)
+    }
+
+    /// Closes the month picker; the month, day and range shown before it
+    /// was opened stay as they were
+    private func cancelMonthPicker() {
+        guard isPickingMonth else { return }
+        endMonthPicker()
         reload()
     }
 
-    private func endYearMonthInput() {
-        titleLabel.isHidden = false
-        yearField.isHidden = true
-        monthField.isHidden = true
-        applyDateButton.isHidden = true
+    private func endMonthPicker() {
+        guard isPickingMonth else { return }
+        pickerYear = nil
+        setMonthPickerShown(false)
     }
 
-    @objc private func applyEnteredYearMonth() {
-        guard let year = Int(yearField.stringValue),
-              let month = Int(monthField.stringValue),
+    /// Switches between the day grid and the month list in the same panel;
+    /// the hidden one takes no clicks
+    private func setMonthPickerShown(_ shown: Bool) {
+        let dayViews: [NSView] = dayButtons + weekdayLabels + [dayTrackingView]
+        for view in dayViews {
+            view.isHidden = shown
+        }
+        for cell in monthCells {
+            cell.isHidden = !shown
+        }
+        previousButton.isHidden = shown
+        nextButton.isHidden = shown
+        updateTitleToolTip()
+        monthPickerVisibilityChanged?(shown)
+        window?.makeFirstResponder(self)
+        needsLayout = true
+        reload()
+    }
+
+    private func reloadMonthPicker() {
+        guard let year = pickerYear else { return }
+        let displayedYear = calendar.component(.year, from: displayedMonth)
+        let displayedMonthNumber = calendar.component(.month, from: displayedMonth)
+        for (index, cell) in monthCells.enumerated() {
+            let month = index + 1
+            if let start = calendar.date(from: DateComponents(year: year, month: month, day: 1)) {
+                cell.month = start
+            }
+            cell.isFocused = month == pickerFocusedMonth
+            cell.isDisplayedMonth = year == displayedYear && month == displayedMonthNumber
+        }
+    }
+
+    private func changePickerYear(by offset: Int) {
+        guard let year = pickerYear, (1...9999).contains(year + offset) else { return }
+        pickerYear = year + offset
+        reload()
+    }
+
+    private func moveMonthPickerFocus(by step: Int) {
+        guard let year = pickerYear else { return }
+        let index = (year * 12 + pickerFocusedMonth - 1) + step
+        let targetYear = index / 12
+        guard (1...9999).contains(targetYear) else { return }
+        pickerYear = targetYear
+        pickerFocusedMonth = index % 12 + 1
+        reload()
+    }
+
+    /// Moves the calendar to a month of the listed year, keeping the day of
+    /// the selected date or the month's last day; the range ends as with the
+    /// other moves, and nothing is formatted or inserted yet
+    private func chooseMonth(_ month: Int) {
+        guard let year = pickerYear,
               let move = CalendarGridNavigator.selection(
                   date: selectedDate,
                   year: year,
@@ -488,8 +673,7 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
         range = nil
         selectedDate = move.date
         displayedMonth = move.displayedMonth
-        endYearMonthInput()
-        window?.makeFirstResponder(self)
+        endMonthPicker()
         reload()
     }
 
@@ -513,6 +697,9 @@ private final class CalendarGridView: NSView, NSTextFieldDelegate {
 }
 
 final class CalendarWindowController: NSObject {
+    /// Large enough for twelve small months to be read; the day grid keeps
+    /// the size every input panel shares
+    static let monthPickerSize = NSSize(width: 352, height: 412)
     private let panel: CalendarPanel
     private let formatKeyPanel: FormatKeyPanel
     private let calendarView: CalendarGridView
@@ -521,6 +708,9 @@ final class CalendarWindowController: NSObject {
     private var outsideGlobalMonitor: Any?
     private var outsideClickTimer: Timer?
     private var requestsEmoji = false
+    /// The panel frame while the month picker is shown in its place
+    private var frameBeforeMonthPicker: NSRect?
+    private var placementDirection: InputPanelVerticalPlacement = .below
 
     override init() {
         let gridSize = InputPanelPositioning.panelSize
@@ -558,6 +748,9 @@ final class CalendarWindowController: NSObject {
         calendarView.emojiAction = { [weak self] in
             self?.switchToEmoji()
         }
+        calendarView.monthPickerVisibilityChanged = { [weak self] shown in
+            self?.resizeForMonthPicker(shown)
+        }
         calendarView.passthroughAction = { [weak self] event in
             self?.cancelSelection()
             guard let copiedEvent = event.cgEvent?.copy() else { return }
@@ -585,11 +778,14 @@ final class CalendarWindowController: NSObject {
         panel.contentView?.layoutSubtreeIfNeeded()
         results.append(panel.inputPanelRuntimeSnapshot(label: "calendar-month-moved"))
 
-        calendarView.showYearMonthInputForRuntimeVerification()
+        calendarView.showMonthPickerForRuntimeVerification()
         panel.contentView?.layoutSubtreeIfNeeded()
-        results.append(panel.inputPanelRuntimeSnapshot(label: "calendar-year-month-input"))
+        results.append(panel.inputPanelRuntimeSnapshot(label: "calendar-month-picker"))
 
-        calendarView.finishYearMonthInputForRuntimeVerification()
+        calendarView.chooseMonthForRuntimeVerification()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        results.append(panel.inputPanelRuntimeSnapshot(label: "calendar-month-picked"))
+
         panel.orderOut(nil)
         panel.orderFrontRegardless()
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -754,8 +950,39 @@ final class CalendarWindowController: NSObject {
             avoidedFrames: avoidedFrames,
             fallbackPoint: fallbackPoint
         )
+        frameBeforeMonthPicker = nil
+        placementDirection = placement.direction
         panel.setFrame(placement.frame, display: panel.isVisible)
         return placement
+    }
+
+    /// The month picker widens and lengthens the same panel from the edge
+    /// facing the input position, kept on the visible part of the screen;
+    /// closing it puts the panel back at the size and place it had
+    private func resizeForMonthPicker(_ shown: Bool) {
+        guard shown else {
+            guard let frame = frameBeforeMonthPicker else { return }
+            frameBeforeMonthPicker = nil
+            panel.setFrame(frame, display: panel.isVisible)
+            return
+        }
+        guard frameBeforeMonthPicker == nil else { return }
+        let frame = panel.frame
+        frameBeforeMonthPicker = frame
+        let size = Self.monthPickerSize
+        var expanded = NSRect(
+            x: frame.minX,
+            y: placementDirection == .above ? frame.minY : frame.maxY - size.height,
+            width: size.width,
+            height: size.height
+        )
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        if let visible = (NSScreen.screens.first { $0.frame.contains(center) }
+            ?? panel.screen ?? NSScreen.main)?.visibleFrame {
+            expanded.origin.x = min(max(expanded.minX, visible.minX), max(visible.maxX - size.width, visible.minX))
+            expanded.origin.y = min(max(expanded.minY, visible.minY), max(visible.maxY - size.height, visible.minY))
+        }
+        panel.setFrame(expanded, display: panel.isVisible)
     }
 
     private func startOutsideClickMonitoring() {

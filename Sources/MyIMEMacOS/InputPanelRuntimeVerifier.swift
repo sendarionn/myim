@@ -33,13 +33,20 @@ enum InputPanelRuntimeVerifier {
 
         for measurement in allMeasurements {
             print(measurement.report)
-            try requireSize(measurement.frameSize, label: "\(measurement.label) frame")
-            try requireSize(
+            // The month picker alone widens the calendar panel; choosing a
+            // month brings back the shared size
+            let size = measurement.label == "calendar-month-picker"
+                ? CalendarWindowController.monthPickerSize
+                : expectedSize
+            try requireEqual(measurement.frameSize, size, label: "\(measurement.label) frame")
+            try requireEqual(
                 measurement.contentRectSize,
+                size,
                 label: "\(measurement.label) contentRect"
             )
-            try requireSize(
+            try requireEqual(
                 measurement.contentViewSize,
+                size,
                 label: "\(measurement.label) contentView"
             )
             if !measurement.label.hasSuffix("-created"), !measurement.isVisible {
@@ -303,10 +310,6 @@ enum InputPanelRuntimeVerifier {
                 throw verificationError("\(placementCase.label) が入力位置の左端8pt下にありません")
             }
         }
-    }
-
-    private static func requireSize(_ actual: NSSize, label: String) throws {
-        try requireEqual(actual, expectedSize, label: label)
     }
 
     private static func requireEqual(
