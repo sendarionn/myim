@@ -333,7 +333,18 @@ private final class CalendarMonthCellView: NSView {
 /// The weekdays and days of one month. Two of them lie side by side while the
 /// calendar slides to another month
 private final class CalendarDayPageView: NSView {
-    private static let weekdayHeight: CGFloat = 18
+    /// Space between the header and the weekdays
+    private static let topSpacing: CGFloat = 6
+    private static let weekdayHeight: CGFloat = 16
+    /// Space between the weekdays and the separator
+    private static let separatorTopSpacing: CGFloat = 3
+    private static let separatorHeight: CGFloat = 1
+    /// Space between the separator and the day cells, which keeps the
+    /// background of a selected day off the line
+    private static let separatorBottomSpacing: CGFloat = 2
+    /// Everything above the day cells
+    private static let gridTopInset = topSpacing + weekdayHeight
+        + separatorTopSpacing + separatorHeight + separatorBottomSpacing
 
     var selected: ((Date) -> Void)?
     var footerHeight: CGFloat = 0 {
@@ -341,6 +352,7 @@ private final class CalendarDayPageView: NSView {
     }
     private let calendar: Calendar
     private var weekdayLabels: [NSTextField] = []
+    private let separator = NSBox()
     private var dayButtons: [NSButton] = []
     private var dates: [Date] = []
 
@@ -354,6 +366,11 @@ private final class CalendarDayPageView: NSView {
             weekdayLabels.append(label)
             addSubview(label)
         }
+        separator.boxType = .custom
+        separator.titlePosition = .noTitle
+        separator.borderWidth = 0
+        separator.fillColor = .separatorColor
+        addSubview(separator)
         for index in 0..<42 {
             let button = NSButton(title: "", target: self, action: #selector(selectDay(_:)))
             button.tag = index
@@ -372,16 +389,16 @@ private final class CalendarDayPageView: NSView {
         let padding = InputPanelPositioning.outerPadding
         return max(min(
             (bounds.width - padding * 2) / 7,
-            (bounds.height - Self.weekdayHeight - padding - footerHeight) / 6
+            (bounds.height - Self.gridTopInset - padding - footerHeight) / 6
         ), 0)
     }
 
-    /// The day cells, without the weekdays
+    /// The day cells, without the weekdays and the separator
     var gridRect: NSRect {
         let size = cellSize
         return NSRect(
             x: (bounds.width - size * 7) / 2,
-            y: bounds.height - Self.weekdayHeight - size * 6,
+            y: bounds.height - Self.gridTopInset - size * 6,
             width: size * 7,
             height: size * 6
         )
@@ -394,11 +411,20 @@ private final class CalendarDayPageView: NSView {
         for (column, label) in weekdayLabels.enumerated() {
             label.frame = NSRect(
                 x: grid.minX + CGFloat(column) * size,
-                y: grid.maxY,
+                y: bounds.height - Self.topSpacing - Self.weekdayHeight,
                 width: size,
                 height: Self.weekdayHeight
             )
         }
+        separator.frame = backingAlignedRect(
+            NSRect(
+                x: grid.minX,
+                y: grid.maxY + Self.separatorBottomSpacing,
+                width: grid.width,
+                height: Self.separatorHeight
+            ),
+            options: .alignAllEdgesNearest
+        )
         for (index, button) in dayButtons.enumerated() {
             button.frame = NSRect(
                 x: grid.minX + CGFloat(index % 7) * size,
