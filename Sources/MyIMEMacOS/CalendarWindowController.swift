@@ -162,14 +162,14 @@ private struct CalendarScrollTracker {
     }
 }
 
-/// The year and month over the calendar, drawn as one button with a chevron
+/// The year and month over the calendar, drawn as one button
 private final class CalendarTitleButton: NSButton {
     override class var cellClass: AnyClass? {
         get { CalendarTitleButtonCell.self }
         set {}
     }
 
-    /// The label and the chevron with the margins of the background
+    /// The label with the margins of the background
     var fittingWidth: CGFloat { ceil(cell?.cellSize.width ?? 0) + 20 }
 }
 
@@ -179,9 +179,32 @@ private final class CalendarTitleButtonCell: NSButtonCell {
     }
 
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-        (isHighlighted ? NSColor.tertiaryLabelColor : NSColor.quaternaryLabelColor).setFill()
+        NSColor.textColor.withAlphaComponent(isHighlighted ? 0.28 : 0.18).setFill()
         NSBezierPath(roundedRect: cellFrame, xRadius: 6, yRadius: 6).fill()
         super.draw(withFrame: cellFrame, in: controlView)
+    }
+
+    /// Drawn here so the label keeps its full contrast while pressed
+    override func drawTitle(
+        _ title: NSAttributedString,
+        withFrame frame: NSRect,
+        in controlView: NSView
+    ) -> NSRect {
+        let text = NSMutableAttributedString(attributedString: title)
+        text.addAttribute(
+            .foregroundColor,
+            value: NSColor.textColor,
+            range: NSRange(location: 0, length: text.length)
+        )
+        let height = ceil(text.size().height)
+        let textFrame = NSRect(
+            x: controlView.bounds.minX,
+            y: controlView.bounds.midY - height / 2,
+            width: controlView.bounds.width,
+            height: height
+        )
+        text.draw(in: textFrame)
+        return textFrame
     }
 }
 
@@ -565,12 +588,6 @@ private final class CalendarGridView: NSView {
         titleLabel.alignment = .center
         titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         titleLabel.isBordered = false
-        titleLabel.image = NSImage(
-            systemSymbolName: "chevron.down",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-        titleLabel.imagePosition = .imageTrailing
-        titleLabel.imageHugsTitle = true
         titleLabel.target = self
         titleLabel.action = #selector(toggleMonthPicker)
         titleLabel.refusesFirstResponder = true
