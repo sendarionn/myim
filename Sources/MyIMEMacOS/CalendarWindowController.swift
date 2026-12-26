@@ -3,6 +3,7 @@ import MyIMECore
 
 private final class CalendarPanel: NSPanel {
     var cancelAction: (() -> Void)?
+    var scrollAction: ((NSEvent) -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -11,6 +12,90 @@ private final class CalendarPanel: NSPanel {
         cancelAction?()
     }
 
+    /// Scrolling is handled here, once, whichever view of the calendar the
+    /// pointer is over
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel {
+            scrollAction?(event)
+            return
+        }
+        super.sendEvent(event)
+    }
+}
+
+/// Turns scroll events into single steps to the left or right: at most one
+/// for each trackpad gesture, or for each run of events from a device that
+/// reports no phases
+private struct CalendarScrollStepper {
+    /// Horizontal distance, in points, that a trackpad gesture has to cover
+    private static let gestureThreshold: CGFloat = 30
+    /// The same for point deltas without phases; line deltas count at once
+    private static let phaselessThreshold: CGFloat = 10
+    /// How many times the vertical travel the horizontal distance has to be
+    private static let horizontalDominance: CGFloat = 2
+    /// Phaseless events closer together than this are one run
+    private static let phaselessRunGap: TimeInterval = 0.2
+
+    private var distanceX: CGFloat = 0
+    private var travelY: CGFloat = 0
+    private var hasStepped = false
+    private var isInGesture = false
+    private var lastPhaselessTimestamp: TimeInterval = 0
+    private var discardedAt: TimeInterval = 0
+
+    /// Drops the gesture or run under way; what is left of it does not step
+    mutating func discard() {
+        let now = ProcessInfo.processInfo.systemUptime
+        isInGesture = false
+        hasStepped = true
+        discardedAt = now
+        lastPhaselessTimestamp = now
+    }
+
+    /// -1 for a scroll to the left, 1 to the right, nil when the event does
+    /// not complete a step
+    mutating func step(for event: NSEvent) -> Int? {
+        guard event.momentumPhase.isEmpty, event.timestamp > discardedAt else {
+            return nil
+        }
+        let phase = event.phase
+        let threshold: CGFloat
+        if phase.isEmpty {
+            if event.timestamp - lastPhaselessTimestamp > Self.phaselessRunGap {
+                begin()
+            }
+            lastPhaselessTimestamp = event.timestamp
+            threshold = event.hasPreciseScrollingDeltas ? Self.phaselessThreshold : 0
+        } else {
+            if phase.contains(.ended) || phase.contains(.cancelled) {
+                isInGesture = false
+                return nil
+            }
+            if phase.contains(.began) {
+                begin()
+                isInGesture = true
+            }
+            guard isInGesture else { return nil }
+            threshold = Self.gestureThreshold
+        }
+        guard !hasStepped else { return nil }
+        distanceX += event.scrollingDeltaX
+        travelY += abs(event.scrollingDeltaY)
+        guard distanceX != 0,
+              abs(distanceX) >= threshold,
+              abs(distanceX) >= travelY * Self.horizontalDominance
+        else { return nil }
+        hasStepped = true
+        // A negative delta scrolls to the right; the system has already
+        // applied the natural scrolling setting to it
+        return distanceX < 0 ? 1 : -1
+    }
+
+    private mutating func begin() {
+        distanceX = 0
+        travelY = 0
+        hasStepped = false
+    }
 }
 
 /// Lies over the day cells and takes their mouse events, so a press, a
@@ -154,10 +239,6 @@ private final class CalendarGridView: NSView {
     /// for the size it had before once it is closed
     var monthPickerVisibilityChanged: ((Bool) -> Void)?
     private let titleLabel = NSButton(title: "", target: nil, action: nil)
-    private let previousYearButton = NSButton(title: "«", target: nil, action: nil)
-    private let previousButton = NSButton(title: "‹", target: nil, action: nil)
-    private let nextButton = NSButton(title: "›", target: nil, action: nil)
-    private let nextYearButton = NSButton(title: "»", target: nil, action: nil)
     private let shortcutLabel = NSTextField(
         labelWithString: ""
     )
@@ -167,6 +248,7 @@ private final class CalendarGridView: NSView {
     private let dayTrackingView = CalendarDayTrackingView()
     /// The day the mouse was pressed on, while the button is held
     private var dragAnchorDate: Date?
+    private var scrollStepper = CalendarScrollStepper()
     /// The Esc that cancelled the month picker, so the same key reaching the
     /// grid by another route does not also clear the range or close the panel
     private var cancelledEscapeTimestamp: TimeInterval?
@@ -197,21 +279,6 @@ private final class CalendarGridView: NSView {
         titleLabel.action = #selector(toggleMonthPicker)
         titleLabel.refusesFirstResponder = true
         addSubview(titleLabel)
-        for button in [previousYearButton, previousButton, nextButton, nextYearButton] {
-            button.bezelStyle = .inline
-            button.isBordered = false
-            button.font = .systemFont(ofSize: 17)
-            button.refusesFirstResponder = true
-            addSubview(button)
-        }
-        previousYearButton.target = self
-        previousYearButton.action = #selector(showPreviousYear)
-        previousButton.target = self
-        previousButton.action = #selector(showPreviousMonth)
-        nextButton.target = self
-        nextButton.action = #selector(showNextMonth)
-        nextYearButton.target = self
-        nextYearButton.action = #selector(showNextYear)
         shortcutLabel.alignment = .center
         shortcutLabel.font = .systemFont(ofSize: 9)
         shortcutLabel.textColor = .secondaryLabelColor
@@ -259,6 +326,7 @@ private final class CalendarGridView: NSView {
         endMonthPicker()
         cancelledEscapeTimestamp = nil
         dragAnchorDate = nil
+        scrollStepper.discard()
         self.range = range
         selectedDate = range?.focusDate ?? date
         displayedMonth = CalendarGridNavigator.monthStart(
@@ -280,13 +348,8 @@ private final class CalendarGridView: NSView {
             (gridTop - padding - footerHeight) / 6
         )
         let gridLeft = (bounds.width - cellSize * 7) / 2
-        let buttonWidth: CGFloat = 24
         let headerY = bounds.height - padding - headerHeight
-        previousYearButton.frame = NSRect(x: padding, y: headerY, width: buttonWidth, height: headerHeight)
-        previousButton.frame = NSRect(x: padding + buttonWidth, y: headerY, width: buttonWidth, height: headerHeight)
-        nextYearButton.frame = NSRect(x: bounds.width - padding - buttonWidth, y: headerY, width: buttonWidth, height: headerHeight)
-        nextButton.frame = NSRect(x: bounds.width - padding - buttonWidth * 2, y: headerY, width: buttonWidth, height: headerHeight)
-        titleLabel.frame = NSRect(x: padding + buttonWidth * 2, y: headerY, width: bounds.width - padding * 2 - buttonWidth * 4, height: headerHeight)
+        titleLabel.frame = NSRect(x: padding, y: headerY, width: bounds.width - padding * 2, height: headerHeight)
         let monthSpacing: CGFloat = 4
         let monthWidth = (bounds.width - padding * 2 - monthSpacing * 2) / 3
         let monthHeight = (headerY - padding - monthSpacing * 3) / 4
@@ -352,6 +415,7 @@ private final class CalendarGridView: NSView {
     private func beginDayDrag(at point: NSPoint) {
         guard let date = date(atWindowPoint: point) else { return }
         dragAnchorDate = date
+        scrollStepper.discard()
         range = nil
         selectedDate = date
         reload()
@@ -544,20 +608,18 @@ private final class CalendarGridView: NSView {
         reload()
     }
 
-    @objc private func showPreviousMonth() { changeMonth(by: -1) }
-    @objc private func showNextMonth() { changeMonth(by: 1) }
-    @objc private func showPreviousYear() {
-        if isPickingMonth {
-            changePickerYear(by: -1)
-        } else {
-            change(component: .year, by: -1)
+    /// A horizontal scroll moves the day grid by a month and the month
+    /// picker by a year; while days are dragged it does nothing
+    func handleScroll(_ event: NSEvent) {
+        guard !isDragging else {
+            scrollStepper.discard()
+            return
         }
-    }
-    @objc private func showNextYear() {
+        guard let step = scrollStepper.step(for: event) else { return }
         if isPickingMonth {
-            changePickerYear(by: 1)
+            changePickerYear(by: step)
         } else {
-            change(component: .year, by: 1)
+            changeMonth(by: step)
         }
     }
 
@@ -619,8 +681,7 @@ private final class CalendarGridView: NSView {
         for cell in monthCells {
             cell.isHidden = !shown
         }
-        previousButton.isHidden = shown
-        nextButton.isHidden = shown
+        scrollStepper.discard()
         updateTitleToolTip()
         monthPickerVisibilityChanged?(shown)
         window?.makeFirstResponder(self)
@@ -738,6 +799,9 @@ final class CalendarWindowController: NSObject {
         panel.contentView?.addSubview(calendarView)
         panel.cancelAction = { [weak self] in
             self?.calendarView.handleEscape()
+        }
+        panel.scrollAction = { [weak self] event in
+            self?.calendarView.handleScroll(event)
         }
         calendarView.confirmAction = { [weak self] in
             self?.confirmSelection()
