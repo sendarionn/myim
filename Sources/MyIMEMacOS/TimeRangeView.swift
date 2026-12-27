@@ -329,8 +329,39 @@ final class TimeRangeView: NSView {
         drawRail()
     }
 
-    private var panelBackgroundColor: NSColor {
-        NSColor(calibratedWhite: 0.18, alpha: 0.98)
+    private static let backgroundSectionMinutes = 360
+
+    /// The rail's color at a time, alternating every six hours. A zoomed rail
+    /// has the one color of the hour it shows, up to its right end
+    private func railBackgroundColor(atMinutes minutes: Int) -> NSColor {
+        let shown = fineDrag.map { Int($0.windowStart) }
+            ?? min(minutes, TimeRangeSelection.dayMinutes - 1)
+        let isLighter = !(shown / Self.backgroundSectionMinutes).isMultiple(of: 2)
+        return NSColor(calibratedWhite: isLighter ? 0.25 : 0.18, alpha: 0.98)
+    }
+
+    private func drawRailBackground() {
+        let rail = railRect
+        railBackgroundColor(atMinutes: 0).setFill()
+        NSBezierPath(rect: rail).fill()
+        guard fineDrag == nil else { return }
+        let section = Self.backgroundSectionMinutes
+        for start in stride(
+            from: section,
+            to: TimeRangeSelection.dayMinutes,
+            by: section * 2
+        ) {
+            let startX = x(forMinutes: start)
+            railBackgroundColor(atMinutes: start).setFill()
+            // Replaces the darker color instead of adding to it, so that the
+            // opacity is even and a boundary within a pixel leaves no seam
+            NSRect(
+                x: startX,
+                y: rail.minY,
+                width: x(forMinutes: start + section) - startX,
+                height: rail.height
+            ).fill(using: .copy)
+        }
     }
 
     /// The time or range as the input position shows it
@@ -347,10 +378,13 @@ final class TimeRangeView: NSView {
         // Below the rail, so that only the part outside it shows
         for tick in ticks where tick.isEndpoint {
             guard let label = tick.label else { continue }
-            drawTickLabelBacking(label, atX: x(forMinutes: tick.minutes))
+            drawTickLabelBacking(
+                label,
+                atX: x(forMinutes: tick.minutes),
+                color: railBackgroundColor(atMinutes: tick.minutes)
+            )
         }
-        panelBackgroundColor.setFill()
-        NSBezierPath(rect: rail).fill()
+        drawRailBackground()
         if state.mode == .range, state.end > state.start {
             let startX = x(forMinutes: state.start)
             let endX = x(forMinutes: state.end)
@@ -541,13 +575,13 @@ final class TimeRangeView: NSView {
     }
 
     /// The endpoint labels extend past the rail onto the transparent panel.
-    /// The rail's color behind and around their glyphs keeps them readable on
-    /// any background without thinning the label drawn on top
-    private func drawTickLabelBacking(_ label: String, atX x: CGFloat) {
+    /// The adjacent rail color behind and around their glyphs keeps them
+    /// readable on any background without thinning the label drawn on top
+    private func drawTickLabelBacking(_ label: String, atX x: CGFloat, color: NSColor) {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: tickFont,
-            .foregroundColor: panelBackgroundColor,
-            .strokeColor: panelBackgroundColor,
+            .foregroundColor: color,
+            .strokeColor: color,
             // Percent of the font size; a negative width also fills the glyphs
             .strokeWidth: -20
         ]
