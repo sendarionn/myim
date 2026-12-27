@@ -71,7 +71,7 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     public private(set) var results = BrowserSearchResults(bookmarks: [], history: [])
     /// The list whose page is selected; nil with no page in either
     public private(set) var activeList: BrowserSearchList?
-    /// The list the user went to last, gone back to once it has pages again
+    /// The list the user went to last, gone to when no page was selected
     private var preferredList = BrowserSearchList.bookmarks
     /// The page each list is at, which also gives the rows it shows
     private var positions = BrowserSearchLists(bookmarks: 0, history: 0)
@@ -90,6 +90,8 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     public private(set) var compositionConversions: [String] = []
     /// What the pages listed were found for; nil before any were
     public private(set) var listedRequest: Request?
+    /// Why a list could not be read, in the data `listedRequest` searched
+    private var listedLoadErrors = BrowserSearchLists<String?>(bookmarks: nil, history: nil)
 
     public init() {}
 
@@ -257,7 +259,10 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         }
         results = found
         listedRequest = request
-        let first = searchesSameText ? previousList ?? preferredList : preferredList
+        listedLoadErrors = index?.loadErrors ?? .init(bookmarks: nil, history: nil)
+        // A list that has pages again does not take the selection from the
+        // one it went to meanwhile
+        let first = previousList ?? preferredList
         activeList = [first, first.other].first { !found[$0].isEmpty }
         if activeList != previousList { isSelectionChosen = false }
         return true
@@ -336,6 +341,20 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     /// Why no bookmark is listed
     public var emptyMessage: String? { emptyMessage(in: .bookmarks) }
 
+    /// Whether the list has a panel: not once a search found no page in it.
+    /// It goes by the last search done, so one still running neither closes
+    /// nor opens a list
+    public func isListShown(_ list: BrowserSearchList) -> Bool {
+        isAwaitingFirstResults || (isSearching
+            && (!results[list].isEmpty || listedLoadErrors[list] != nil))
+    }
+
+    /// Shown in place of pages when the list could not be searched at all:
+    /// nothing synced yet, or files that could not be read
+    public func loadErrorMessage(in list: BrowserSearchList) -> String? {
+        results[list].isEmpty ? listedLoadErrors[list] : nil
+    }
+
     /// Whether the panels are still waiting for the first pages
     public var isAwaitingFirstResults: Bool {
         stage == .loadingBookmarks || (stage == .searching && listedRequest == nil)
@@ -377,6 +396,7 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         isSelectionChosen = false
         operatesListsWhileComposing = false
         listedRequest = nil
+        listedLoadErrors = BrowserSearchLists(bookmarks: nil, history: nil)
     }
 
     public static func == (left: Self, right: Self) -> Bool {

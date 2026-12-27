@@ -437,10 +437,10 @@ final class InputPanelCoordinator {
     /// Room the first panel leaves for the lists of the ⌥B search, so
     /// placing them does not push it aside after it is shown
     var bookmarkListNeighbors: CandidatePanelNeighbors? {
-        bookmarkPanel.size.map {
-            CandidatePanelNeighbors(
+        bookmarkPanel.size.flatMap {
+            $0.widths.isEmpty ? nil : CandidatePanelNeighbors(
                 width: BookmarkPanelLayout.spacing
-                    + BookmarkPanelLayout.pairWidth($0.widths),
+                    + BookmarkPanelLayout.rowWidth($0.widths),
                 captionHeight: $0.captionHeight
             )
         }
@@ -451,11 +451,12 @@ final class InputPanelCoordinator {
         translationCandidates.prefix(visibleTranslationCandidateCount).map(\.frame)
     }
 
-    /// Shows both lists of the ⌥B search beside every conversion panel on
-    /// screen, or in a row of their own when the screen is too narrow. The
-    /// whole group is laid out before anything moves
+    /// Shows the lists of the ⌥B search that have something to show beside
+    /// every conversion panel on screen, or in a row of their own when the
+    /// screen is too narrow. The whole group is laid out before anything
+    /// moves
     func showBookmarkLists(
-        _ contents: BrowserSearchLists<BookmarkPanelController.Content>,
+        _ contents: BookmarkPanelController.Contents,
         inputFrames: [NSRect],
         translationsOnLeft: Bool
     ) {
@@ -468,28 +469,36 @@ final class InputPanelCoordinator {
             candidateFilterPanel.visibleFrame,
             isRegistering ? dictionaryRegistrationPanel.visibleFrame : nil
         ].compactMap { $0 } + visibleTranslationCandidateFrames
+        let shownCount = bookmarkPanel.size?.widths.count ?? 0
         let size = bookmarkPanel.measure(contents)
+        // Moved aside for a list that is gone, the conversion panels go
+        // back to the input before the room is counted again
+        let leadingFrame = primaryCandidatePanel.isVisible
+            ? primaryCandidatePanel.frame : secondaryCandidatePanel.rowsFrame
+        let returnOffset = !isRegistering && size.widths.count < shownCount
+            ? leadingFrame.map { inputFrame.minX - $0.minX } ?? 0 : 0
         let layout = BookmarkPanelLayout.resolve(BookmarkPanelLayout.Request(
             visibleFrame: NSScreen.inputScreen(containing: inputFrame)?.visibleFrame
                 ?? NSRect(x: 0, y: 0, width: 800, height: 600),
             inputFrames: inputFrames,
-            groupFrames: groupFrames,
+            groupFrames: groupFrames.map { $0.offsetBy(dx: returnOffset, dy: 0) },
             groupTop: primaryCandidatePanel.isVisible
                 ? primaryCandidatePanel.frame.maxY
                 : secondaryCandidatePanel.rowsFrame?.maxY,
             movesGroup: !isRegistering,
             otherFrames: [
                 symbolTips.visibleFrame,
-                candidateFilterDraft.visibleFrame
+                candidateFilterDraft.visibleFrame?.offsetBy(dx: returnOffset, dy: 0)
             ].compactMap { $0 },
-            rowsHeight: CandidatePanelItemStyle.height(
-                ofRows: CandidatePanelItemStyle.maximumVisibleCount
-            ),
+            rowsHeight: size.rowsHeight,
             captionHeight: size.captionHeight,
             widths: size.widths
         ))
-        offsetCandidateGroup(by: layout.groupOffset)
-        candidateFilterDraft.offsetHorizontally(by: layout.groupOffset)
+        // Off the screen first, so nothing moves onto a list being closed
+        bookmarkPanel.hidePanels(notIn: contents)
+        let groupOffset = returnOffset + layout.groupOffset
+        offsetCandidateGroup(by: groupOffset)
+        candidateFilterDraft.offsetHorizontally(by: groupOffset)
         bookmarkPanel.show(contents, size: size, at: layout.lists, near: inputFrame)
     }
 

@@ -5856,23 +5856,34 @@ final class InputController: IMKInputController {
         ].compactMap { $0 }
     }
 
-    /// Both lists, with the conversion panels on screen
+    /// The lists with something to show, with the conversion panels on
+    /// screen; one the search found nothing in has no panel
     private func showBookmarkCandidates() {
         guard let context = bookmarkInsertionContext else { return }
         // With no page left in either list, the keys go back to the
         // conversion
         if bookmarkSearchSession.activeList == nil { leaveBookmarkLists() }
         // On selected text, the search text is not in the input position;
-        // it is shown once, under the bookmarks
+        // it is shown once, under the first list, or alone with no list
         let typedSearch = bookmarkSearchSession.query + compositionAsTyped
+        let shownSearch = context.replacesSelection && !typedSearch.isEmpty
+            ? typedSearch : nil
+        let shownLists = BrowserSearchList.allCases
+            .filter(bookmarkSearchSession.isListShown)
+        func content(_ list: BrowserSearchList) -> BookmarkPanelController.Content? {
+            guard shownLists.contains(list) else { return nil }
+            return bookmarkListContent(
+                list,
+                caption: list == shownLists.first ? shownSearch : nil
+            )
+        }
         panelCoordinator.showBookmarkLists(
-            BrowserSearchLists(
-                bookmarks: bookmarkListContent(
-                    .bookmarks,
-                    caption: context.replacesSelection && !typedSearch.isEmpty
-                        ? typedSearch : nil
+            BookmarkPanelController.Contents(
+                lists: BrowserSearchLists(
+                    bookmarks: content(.bookmarks),
+                    history: content(.history)
                 ),
-                history: bookmarkListContent(.history, caption: nil)
+                searchText: shownLists.isEmpty ? shownSearch : nil
             ),
             inputFrames: bookmarkInputFrames,
             translationsOnLeft: translationCandidateSession.visibleChannel?
@@ -5890,12 +5901,12 @@ final class InputController: IMKInputController {
         )
         let pages = Array(bookmarkSearchSession.results[list][pageRange])
         // A message row has no icon and nothing to select
-        let emptyMessage = bookmarkSearchSession.emptyMessage(in: list)
+        let message = bookmarkSearchSession.loadErrorMessage(in: list)
         return BookmarkPanelController.Content(
             // The title only, after the icon of its kind
-            rows: emptyMessage.map { [$0] }
+            rows: message.map { [$0] }
                 ?? pages.map { $0.title.isEmpty ? $0.url : $0.title },
-            icons: emptyMessage == nil ? pages.map(CandidateRowIcon.init) : [],
+            icons: message == nil ? pages.map(CandidateRowIcon.init) : [],
             caption: caption,
             selectedIndex: bookmarkSearchSession.highlightedIndex(in: list).map {
                 $0 - pageRange.lowerBound
