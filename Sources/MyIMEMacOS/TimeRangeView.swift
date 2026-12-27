@@ -493,12 +493,12 @@ final class TimeRangeView: NSView {
 
     private func tickMarks() -> [TickMark] {
         guard let fineDrag else {
-            return stride(from: 0, through: TimeRangeSelection.dayMinutes, by: 120)
+            return stride(from: 0, through: TimeRangeSelection.dayMinutes, by: 60)
                 .map { minutes in
                     TickMark(
                         minutes: minutes,
-                        // Every tick of the day carries its hour
-                        label: String(minutes / 60),
+                        // Even hours carry their number, odd hours only a tick
+                        label: minutes.isMultiple(of: 120) ? String(minutes / 60) : nil,
                         isEndpoint: minutes == 0 || minutes == TimeRangeSelection.dayMinutes
                     )
                 }

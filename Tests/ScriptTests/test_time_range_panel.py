@@ -174,9 +174,12 @@ class TimeRangePanelTests(unittest.TestCase):
 
     def test_day_ticks_and_zoom_ticks_follow_the_spec(self):
         ticks = self.body(self.view, "private func tickMarks(")
-        self.assertIn("by: 120", ticks)
-        # Every even hour from 0 to 24 is labelled
-        self.assertIn("label: String(minutes / 60),", ticks)
+        self.assertIn("by: 60)", ticks)
+        # Every even hour from 0 to 24 is labelled, odd hours are ticks only
+        self.assertIn(
+            "label: minutes.isMultiple(of: 120) ? String(minutes / 60) : nil,",
+            ticks,
+        )
         self.assertNotIn("isMultiple(of: 360)", ticks)
         self.assertIn("stride(from: first, through: last, by: 5)", ticks)
         self.assertIn('label = "\\(minutes / 60)時"', ticks)
