@@ -31,7 +31,7 @@ final class TimeWindowController: NSObject {
     private var ignoresHeldButton = false
 
     override init() {
-        let size = NSSize(width: 332, height: TimeRangeView.height)
+        let size = NSSize(width: 470, height: TimeRangeView.height)
         rangeView = TimeRangeView(frame: NSRect(
             origin: .zero,
             size: size

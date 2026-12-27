@@ -297,7 +297,7 @@ final class TimeRangeView: NSView {
 
     private var railRect: NSRect {
         // Keep the lower knob's complete hit circle inside the view
-        NSRect(x: 28, y: knobHitRadius + 8, width: 276, height: 56)
+        NSRect(x: 28, y: knobHitRadius + 8, width: 414, height: 56)
     }
 
     /// The rail's horizontal center in the view, which the panel aligns with
@@ -493,7 +493,7 @@ final class TimeRangeView: NSView {
 
     private func tickMarks() -> [TickMark] {
         guard let fineDrag else {
-            return stride(from: 0, through: TimeRangeSelection.dayMinutes, by: 180)
+            return stride(from: 0, through: TimeRangeSelection.dayMinutes, by: 120)
                 .map { minutes in
                     TickMark(
                         minutes: minutes,

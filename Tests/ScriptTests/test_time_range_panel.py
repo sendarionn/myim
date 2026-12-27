@@ -169,13 +169,13 @@ class TimeRangePanelTests(unittest.TestCase):
         self.assertIn("textSize.width", preview)
         self.assertIn("+ 24", preview)
         rail = self.body(self.view, "private var railRect:")
-        self.assertIn("width: 276", rail)
+        self.assertIn("width: 414", rail)
         self.assertIn("height: 56", rail)
 
     def test_day_ticks_and_zoom_ticks_follow_the_spec(self):
         ticks = self.body(self.view, "private func tickMarks(")
-        self.assertIn("by: 180", ticks)
-        # 3, 9, 15 and 21 are labelled as well as 0, 6, 12, 18 and 24
+        self.assertIn("by: 120", ticks)
+        # Every even hour from 0 to 24 is labelled
         self.assertIn("label: String(minutes / 60),", ticks)
         self.assertNotIn("isMultiple(of: 360)", ticks)
         self.assertIn("stride(from: first, through: last, by: 5)", ticks)
