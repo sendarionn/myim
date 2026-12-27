@@ -49,7 +49,8 @@ final class ExternalInformationWindowController: NSObject {
         let showExternalInformation: Bool
         let presentsDefinitionPanel: Bool
         let presentsExternalInformationPanel: Bool
-        let candidateFrame: NSRect
+        var candidateFrame: NSRect
+        var avoidedFrames: [NSRect]
     }
 
     private static let spacing: CGFloat = 8
@@ -64,6 +65,14 @@ final class ExternalInformationWindowController: NSObject {
     private var displayedURL: URL?
     private var displayedPanelTitle = "外部情報"
     private var informationPanelIsVisible = false
+    /// Where the panels go now; it may change while they wait to be shown
+    private var presentationFrame = NSRect.zero
+    /// Panels none of these may cover. Without a free place for one of
+    /// them it is closed until there is one again. Empty outside the ⌥B
+    /// search, where the panels only keep off `presentationFrame`
+    private var avoidedPanelFrames: [NSRect] = []
+    private var definitionAwaitsRoom = false
+    private var informationAwaitsRoom = false
     private var requestID = UUID()
     private var displayTask: Task<Void, Never>?
     private var navigationTask: Task<Void, Never>?
@@ -130,7 +139,8 @@ final class ExternalInformationWindowController: NSObject {
         showExternalInformation: Bool,
         presentsDefinitionPanel: Bool = true,
         presentsExternalInformationPanel: Bool = true,
-        beside candidateFrame: NSRect
+        beside candidateFrame: NSRect,
+        avoiding avoidedFrames: [NSRect] = []
     ) -> UUID {
         let currentRequestID = UUID()
         requestID = currentRequestID
@@ -145,7 +155,8 @@ final class ExternalInformationWindowController: NSObject {
                 presentsDefinitionPanel: presentsDefinitionPanel,
                 presentsExternalInformationPanel:
                     presentsExternalInformationPanel,
-                candidateFrame: candidateFrame
+                candidateFrame: candidateFrame,
+                avoidedFrames: avoidedFrames
             )
             return currentRequestID
         }
@@ -166,7 +177,8 @@ final class ExternalInformationWindowController: NSObject {
             presentsDefinitionPanel: presentsDefinitionPanel,
             presentsExternalInformationPanel:
                 presentsExternalInformationPanel,
-            beside: candidateFrame
+            beside: candidateFrame,
+            avoiding: avoidedFrames
         )
         return currentRequestID
     }
@@ -180,11 +192,16 @@ final class ExternalInformationWindowController: NSObject {
         showExternalInformation: Bool,
         presentsDefinitionPanel: Bool,
         presentsExternalInformationPanel: Bool,
-        beside candidateFrame: NSRect
+        beside candidateFrame: NSRect,
+        avoiding avoidedFrames: [NSRect]
     ) {
         displayTask?.cancel()
         navigationTask?.cancel()
         requestID = currentRequestID
+        presentationFrame = candidateFrame
+        avoidedPanelFrames = avoidedFrames
+        // The page of before is not shown again in place of the new one
+        if displayedURL != url { informationAwaitsRoom = false }
         if !definitions.isEmpty {
             definitionTextView.textStorage?.setAttributedString(
                 attributedDefinitions(definitions)
@@ -199,7 +216,10 @@ final class ExternalInformationWindowController: NSObject {
                 }
                 guard !Task.isCancelled, let self,
                       requestID == currentRequestID else { return }
-                positionInformationPanel(near: candidateFrame)
+                let hasRoom = positionInformationPanel(near: presentationFrame)
+                if informationPanelIsVisible, !hasRoom {
+                    informationPanelIsVisible = false
+                }
                 externalBrowser.send(browserCommand(
                     url: url,
                     title: panelTitle,
@@ -215,30 +235,39 @@ final class ExternalInformationWindowController: NSObject {
             guard !Task.isCancelled, let self,
                   requestID == currentRequestID else { return }
             if presentsDefinitionPanel, !definitions.isEmpty {
-                positionDefinitionPanel(near: candidateFrame)
-                if !definitionPanel.isVisible {
-                    definitionPanel.orderFrontRegardless()
-                    onDiagnosticEvent?("dictionaryPanel.show")
-                }
+                presentDefinitionPanel(near: presentationFrame)
             } else if definitionsPending {
-                if definitionPanel.isVisible {
-                    positionDefinitionPanel(near: candidateFrame)
+                if definitionPanel.isVisible || definitionAwaitsRoom {
+                    presentDefinitionPanel(near: presentationFrame)
                 }
             } else {
                 definitionPanel.orderOut(nil)
+                definitionAwaitsRoom = false
             }
             guard showExternalInformation,
                   presentsExternalInformationPanel,
                   let url else {
                 externalBrowser.hide()
                 informationPanelIsVisible = false
+                informationAwaitsRoom = false
                 return
             }
-            positionInformationPanel(near: candidateFrame)
-            externalBrowser.send(browserCommand(url: url, title: panelTitle, isVisible: true))
+            let hasRoom = positionInformationPanel(near: presentationFrame)
+            externalBrowser.send(browserCommand(url: url, title: panelTitle, isVisible: hasRoom))
             displayedPanelTitle = panelTitle
-            informationPanelIsVisible = true
-            onDiagnosticEvent?("externalPanel.show")
+            informationPanelIsVisible = hasRoom
+            informationAwaitsRoom = !hasRoom
+            if hasRoom { onDiagnosticEvent?("externalPanel.show") }
+        }
+    }
+
+    private func presentDefinitionPanel(near candidateFrame: NSRect) {
+        definitionAwaitsRoom = !positionDefinitionPanel(near: candidateFrame)
+        if definitionAwaitsRoom {
+            definitionPanel.orderOut(nil)
+        } else if !definitionPanel.isVisible {
+            definitionPanel.orderFrontRegardless()
+            onDiagnosticEvent?("dictionaryPanel.show")
         }
     }
 
@@ -258,15 +287,35 @@ final class ExternalInformationWindowController: NSObject {
         )
     }
 
-    /// Moves the page shown now beside other panels, without loading it
-    /// again; the browser keeps a page whose URL is unchanged
-    func moveInformationPanel(beside candidateFrame: NSRect) {
-        guard informationPanelIsVisible, let displayedURL else { return }
-        positionInformationPanel(near: candidateFrame)
+    /// Moves what is shown now, or waits to be, out of the way of panels
+    /// that changed, without loading it again; the browser keeps a page
+    /// whose URL is unchanged. It closes while no place is free
+    func moveInformationPanel(
+        beside candidateFrame: NSRect,
+        avoiding avoidedFrames: [NSRect]
+    ) {
+        presentationFrame = candidateFrame
+        avoidedPanelFrames = avoidedFrames
+        pendingPresentation?.candidateFrame = candidateFrame
+        pendingPresentation?.avoidedFrames = avoidedFrames
+        // Not taken away from under the user operating it
+        guard !isInteractionActive else { return }
+        if definitionPanel.isVisible || definitionAwaitsRoom {
+            presentDefinitionPanel(near: candidateFrame)
+        }
+        guard informationPanelIsVisible || informationAwaitsRoom,
+              let displayedURL else { return }
+        let previousFrame = informationPanelFrame
+        let wasVisible = informationPanelIsVisible
+        let hasRoom = positionInformationPanel(near: candidateFrame)
+        informationPanelIsVisible = hasRoom
+        informationAwaitsRoom = !hasRoom
+        guard hasRoom != wasVisible
+                || (hasRoom && informationPanelFrame != previousFrame) else { return }
         externalBrowser.send(browserCommand(
             url: displayedURL,
             title: displayedPanelTitle,
-            isVisible: true
+            isVisible: hasRoom
         ))
     }
 
@@ -287,6 +336,9 @@ final class ExternalInformationWindowController: NSObject {
         definitionPanel.orderOut(nil)
         externalBrowser.hide()
         informationPanelIsVisible = false
+        definitionAwaitsRoom = false
+        informationAwaitsRoom = false
+        avoidedPanelFrames = []
     }
 
     func showDefinitions(
@@ -299,23 +351,25 @@ final class ExternalInformationWindowController: NSObject {
         guard presentsPanel else { return }
         guard !definitions.isEmpty else {
             definitionPanel.orderOut(nil)
+            definitionAwaitsRoom = false
             return
         }
         definitionTextView.textStorage?.setAttributedString(
             attributedDefinitions(definitions)
         )
         definitionTextView.scrollToBeginningOfDocument(nil)
-        positionDefinitionPanel(near: candidateFrame)
-        if !definitionPanel.isVisible {
-            definitionPanel.orderFrontRegardless()
-            onDiagnosticEvent?("dictionaryPanel.show")
-        }
+        // The panels may have moved while the definitions were looked up
+        let candidateFrame = avoidedPanelFrames.isEmpty
+            ? candidateFrame : presentationFrame
+        presentDefinitionPanel(near: candidateFrame)
         if informationPanelIsVisible, let displayedURL {
-            positionInformationPanel(near: candidateFrame)
+            let hasRoom = positionInformationPanel(near: candidateFrame)
+            informationPanelIsVisible = hasRoom
+            informationAwaitsRoom = !hasRoom
             externalBrowser.send(browserCommand(
                 url: displayedURL,
                 title: displayedPanelTitle,
-                isVisible: true
+                isVisible: hasRoom
             ))
         }
     }
@@ -347,7 +401,8 @@ final class ExternalInformationWindowController: NSObject {
                 pendingPresentation.presentsDefinitionPanel,
             presentsExternalInformationPanel:
                 pendingPresentation.presentsExternalInformationPanel,
-            beside: pendingPresentation.candidateFrame
+            beside: pendingPresentation.candidateFrame,
+            avoiding: pendingPresentation.avoidedFrames
         )
     }
 
@@ -361,6 +416,8 @@ final class ExternalInformationWindowController: NSObject {
         pendingPresentation = nil
         isInteractionActive = false
         informationPanelIsVisible = false
+        definitionAwaitsRoom = false
+        informationAwaitsRoom = false
         definitionPanel.orderOut(nil)
         onInteractionEnded?()
     }
@@ -410,7 +467,9 @@ final class ExternalInformationWindowController: NSObject {
         return panel
     }
 
-    private func positionDefinitionPanel(near candidateFrame: NSRect) {
+    /// Returns false, leaving the panel where it was, when every place would
+    /// cover one of the panels to avoid
+    private func positionDefinitionPanel(near candidateFrame: NSRect) -> Bool {
         let visibleFrame = visibleFrame(near: candidateFrame)
         let panelSize = NSSize(
             width: min(Self.informationPanelSize.width, visibleFrame.width),
@@ -423,6 +482,16 @@ final class ExternalInformationWindowController: NSObject {
                 height: definitionTextView.frame.height
             ))
         }
+        if !avoidedPanelFrames.isEmpty {
+            guard let origin = BookmarkPanelLayout.freeOrigin(
+                for: panelSize,
+                near: candidateFrame,
+                avoiding: avoidedPanelFrames + [candidateFrame],
+                in: visibleFrame
+            ) else { return false }
+            definitionPanel.setFrameOrigin(origin)
+            return true
+        }
         let aboveY = candidateFrame.maxY + Self.spacing
         let belowY = candidateFrame.minY - panelSize.height - Self.spacing
         let preferredY = aboveY + panelSize.height <= visibleFrame.maxY ? aboveY : belowY
@@ -433,9 +502,11 @@ final class ExternalInformationWindowController: NSObject {
         Self.logger.notice(
             "definition candidate=\(String(describing: candidateFrame), privacy: .public) panel=\(String(describing: self.definitionPanel.frame), privacy: .public) intersects=\(self.definitionPanel.frame.intersects(candidateFrame), privacy: .public)"
         )
+        return true
     }
 
-    private func positionInformationPanel(near candidateFrame: NSRect) {
+    /// As `positionDefinitionPanel(near:)`
+    private func positionInformationPanel(near candidateFrame: NSRect) -> Bool {
         let visibleFrame = visibleFrame(near: candidateFrame)
         let panelSize = NSSize(
             width: min(Self.informationPanelSize.width, visibleFrame.width),
@@ -445,6 +516,17 @@ final class ExternalInformationWindowController: NSObject {
             ? definitionPanel.frame
             : nil
         let referenceFrame = definitionFrame ?? candidateFrame
+        if !avoidedPanelFrames.isEmpty {
+            guard let origin = BookmarkPanelLayout.freeOrigin(
+                for: panelSize,
+                near: referenceFrame,
+                avoiding: avoidedPanelFrames
+                    + [candidateFrame, definitionFrame].compactMap { $0 },
+                in: visibleFrame
+            ) else { return false }
+            informationPanelFrame = NSRect(origin: origin, size: panelSize)
+            return true
+        }
         let origins = [
             NSPoint(x: referenceFrame.maxX + Self.spacing, y: referenceFrame.maxY - panelSize.height),
             NSPoint(x: referenceFrame.minX - panelSize.width - Self.spacing, y: referenceFrame.maxY - panelSize.height),
@@ -472,6 +554,7 @@ final class ExternalInformationWindowController: NSObject {
         Self.logger.notice(
             "external candidate=\(String(describing: candidateFrame), privacy: .public) definition=\(String(describing: definitionFrame), privacy: .public) panel=\(String(describing: self.informationPanelFrame), privacy: .public) candidateIntersects=\(self.informationPanelFrame.intersects(candidateFrame), privacy: .public) definitionIntersects=\(definitionFrame.map { self.informationPanelFrame.intersects($0) } ?? false, privacy: .public)"
         )
+        return true
     }
 
     private func visibleArea(

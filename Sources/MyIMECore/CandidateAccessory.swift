@@ -11,12 +11,12 @@ public enum CandidateAccessory: Equatable, Sendable {
 }
 
 /// The icon at the left of a row in the ⌥B search: a bookmark, or a page
-/// found only in the browsing history. Conversion candidates have none
+/// visited. Conversion candidates have none
 public enum CandidateRowIcon: Equatable, Sendable {
     case bookmark
     case history
 
-    /// A page in both is shown as a bookmark
+    /// A page in both is a bookmark in one list and a visit in the other
     public init(_ page: BrowserBookmark) {
         self = page.isBookmarked ? .bookmark : .history
     }

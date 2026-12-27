@@ -1,8 +1,10 @@
 import Foundation
 
-/// The ⌥B search's state. Typing only changes what is searched; the search
-/// itself is a `Search` run apart, off the main thread, and its pages are
-/// taken only while they are still for what is searched now
+/// The ⌥B search's state: one search text for the bookmark list and the
+/// history list, and the one page selected in them. Typing only changes
+/// what is searched; the search itself is a `Search` run apart, off the
+/// main thread, and its pages are taken only while they are still for what
+/// is searched now
 public struct BookmarkSearchSession: Equatable, Sendable {
     public enum Stage: Equatable, Sendable {
         case inactive
@@ -39,15 +41,22 @@ public struct BookmarkSearchSession: Equatable, Sendable {
             )
         }
 
-        /// The pages found, best first; nil once `isCancelled` tells the
-        /// search is no longer wanted
-        public func run(isCancelled: () -> Bool = { false }) -> [BrowserBookmark]? {
-            BrowserSearchRanking.rank(
-                index.pages,
-                normalizedQueries: request.queries,
-                recencies: index.recencies(from: referenceDate),
-                isCancelled: isCancelled
-            )
+        /// The pages found in each list, best first; nil once
+        /// `isCancelled` tells the search is no longer wanted
+        public func run(isCancelled: () -> Bool = { false }) -> BrowserSearchResults? {
+            let recencies = index.recencies(from: referenceDate)
+            func rank(_ list: BrowserSearchList) -> [BrowserBookmark]? {
+                BrowserSearchRanking.rank(
+                    index.lists[list],
+                    normalizedQueries: request.queries,
+                    recencies: recencies[list],
+                    isCancelled: isCancelled
+                )
+            }
+            guard let bookmarks = rank(.bookmarks), let history = rank(.history) else {
+                return nil
+            }
+            return BrowserSearchResults(bookmarks: bookmarks, history: history)
         }
     }
 
@@ -56,14 +65,24 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     /// The synced bookmarks and history searched, shared with other
     /// searches; nil until it is loaded
     public private(set) var index: BrowserSearchIndex?
-    /// What recency is measured from, fixed while the list is open
+    /// What recency is measured from, fixed while the lists are open
     public private(set) var referenceDate = Date()
-    /// The pages found, bookmarks and history alike; the name is kept from
-    /// when only bookmarks were searched
-    public private(set) var filteredBookmarks: [BrowserBookmark] = []
-    public private(set) var selectedBookmarkIndex: Int?
+    /// The pages found in each list
+    public private(set) var results = BrowserSearchResults(bookmarks: [], history: [])
+    /// The list whose page is selected; nil with no page in either
+    public private(set) var activeList: BrowserSearchList?
+    /// The list the user went to last, gone back to once it has pages again
+    private var preferredList = BrowserSearchList.bookmarks
+    /// The page each list is at, which also gives the rows it shows
+    private var positions = BrowserSearchLists(bookmarks: 0, history: 0)
+    /// Whether the user went to the selected page, and it is not just the
+    /// best one found
+    public private(set) var isSelectionChosen = false
+    /// Whether the keys act on the lists while search text is converted;
+    /// with nothing being converted they always do
+    public private(set) var operatesListsWhileComposing = false
     /// What is being typed in the input position and not yet committed;
-    /// the list narrows by it as typed, so ASCII searches work without
+    /// the lists narrow by it as typed, so ASCII searches work without
     /// converting
     public private(set) var composition = ""
     /// What the conversion offers for the composition, such as 利用者 for
@@ -76,11 +95,17 @@ public struct BookmarkSearchSession: Equatable, Sendable {
 
     public var isActive: Bool { stage != .inactive }
     public var isComposing: Bool { !composition.isEmpty }
-    /// What the list is narrowed by
+    /// What the lists are narrowed by
     public var searchText: String { query + composition }
 
     public var loadError: String? { index?.loadError }
-    public var isHistorySynced: Bool { index?.isHistorySynced ?? false }
+
+    public var filteredBookmarks: [BrowserBookmark] { results.bookmarks }
+
+    /// Whether the keys act on the lists, not on the conversion
+    public var operatesLists: Bool {
+        isSearching && (!isComposing || operatesListsWhileComposing)
+    }
 
     /// The input being typed, as the normal conversion holds it, and the
     /// conversions it offers
@@ -89,6 +114,8 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         conversions: [String] = []
     ) {
         guard isSearching else { return }
+        // Typing on goes on with the conversion
+        if text != composition { operatesListsWhileComposing = false }
         composition = text
         compositionConversions = text.isEmpty ? [] : conversions
     }
@@ -106,6 +133,7 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         guard isSearching else { return }
         composition = ""
         compositionConversions = []
+        operatesListsWhileComposing = false
         query += text
     }
 
@@ -124,12 +152,18 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         stage == .loadingBookmarks || stage == .searching
     }
 
+    /// The one page selected in the two lists
     public var selectedBookmark: BrowserBookmark? {
-        guard let selectedBookmarkIndex,
-              filteredBookmarks.indices.contains(selectedBookmarkIndex) else {
-            return nil
-        }
-        return filteredBookmarks[selectedBookmarkIndex]
+        activeList.flatMap { page(at: positions[$0], in: $0) }
+    }
+
+    private func page(at index: Int, in list: BrowserSearchList) -> BrowserBookmark? {
+        results[list].indices.contains(index) ? results[list][index] : nil
+    }
+
+    /// The page the keys act on in the list, the only one highlighted
+    public func highlightedIndex(in list: BrowserSearchList) -> Int? {
+        operatesLists && activeList == list ? positions[list] : nil
     }
 
     public mutating func begin(now: Date = Date()) {
@@ -189,7 +223,7 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         listedRequest != nil && listedRequest == currentRequest
     }
 
-    /// The search to run for what is searched now, nil when the list is
+    /// The search to run for what is searched now, nil when the lists are
     /// found for it already, so the same search is never run twice
     public var pendingSearch: Search? {
         guard let request = currentRequest, request != listedRequest,
@@ -199,16 +233,33 @@ public struct BookmarkSearchSession: Equatable, Sendable {
 
     /// Lists the pages a search found, only while they are for what is
     /// searched now; pages of an earlier search text or data, or of a
-    /// search that ended, are dropped. The first page is selected
+    /// search that ended, are dropped. A page the user went to stays
+    /// selected while its own list has it. The best page, selected until
+    /// the user goes to another, follows a changed search text and stays
+    /// the same page when only the synced data changed
     @discardableResult
     public mutating func applySearchResults(
-        _ pages: [BrowserBookmark],
+        _ found: BrowserSearchResults,
         for request: Request
     ) -> Bool {
         guard request == currentRequest else { return false }
-        filteredBookmarks = pages
+        let searchesSameText = listedRequest?.queries == request.queries
+        let previousList = activeList
+        for list in BrowserSearchList.allCases {
+            let isChosen = isSelectionChosen && list == previousList
+            let kept = searchesSameText || isChosen
+                ? page(at: positions[list], in: list).flatMap { page in
+                    found[list].firstIndex { $0.url == page.url }
+                }
+                : nil
+            if isChosen, kept == nil { isSelectionChosen = false }
+            positions[list] = kept ?? 0
+        }
+        results = found
         listedRequest = request
-        selectedBookmarkIndex = pages.isEmpty ? nil : 0
+        let first = searchesSameText ? previousList ?? preferredList : preferredList
+        activeList = [first, first.other].first { !found[$0].isEmpty }
+        if activeList != previousList { isSelectionChosen = false }
         return true
     }
 
@@ -219,45 +270,73 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         applySearchResults(pages, for: search.request)
     }
 
+    /// Moves within the list the keys act on
     public mutating func moveBookmarkSelection(by offset: Int) {
-        guard stage == .searching else { return }
-        selectedBookmarkIndex = LinearCandidateNavigator.index(
-            from: selectedBookmarkIndex,
-            offset: offset,
-            candidateCount: filteredBookmarks.count
-        )
+        guard stage == .searching, let activeList,
+              let index = LinearCandidateNavigator.index(
+                from: positions[activeList],
+                offset: offset,
+                candidateCount: results[activeList].count
+              ) else { return }
+        selectBookmark(at: index)
     }
 
-    public mutating func selectBookmark(at index: Int?) {
-        guard stage == .searching else { return }
-        guard let index else {
-            selectedBookmarkIndex = nil
-            return
+    /// Goes to a page of the list, or of the one the keys act on
+    public mutating func selectBookmark(
+        at index: Int,
+        in list: BrowserSearchList? = nil
+    ) {
+        guard stage == .searching, let list = list ?? activeList,
+              results[list].indices.contains(index) else { return }
+        preferredList = list
+        activeList = list
+        positions[list] = index
+        isSelectionChosen = true
+    }
+
+    /// Goes to the page of that address in the list; false when that list
+    /// has none, whether or not the other does
+    public mutating func selectBookmark(
+        url: String,
+        in list: BrowserSearchList
+    ) -> Bool {
+        guard let index = results[list].firstIndex(where: { $0.url == url }) else {
+            return false
         }
-        guard filteredBookmarks.indices.contains(index) else { return }
-        selectedBookmarkIndex = index
+        selectBookmark(at: index, in: list)
+        return true
     }
 
-    /// Why no bookmark is listed: nothing synced from the extension yet, a
-    /// synced list with no bookmarks, or no bookmark matching the query.
-    /// Nothing is told before the first search has found its pages
-    public var emptyMessage: String? {
+    /// The keys go to the lists, or back to the conversion of the search
+    /// text; neither changes what is searched
+    public mutating func setOperatesListsWhileComposing(_ operates: Bool) {
+        operatesListsWhileComposing = operates && isSearching && isComposing
+    }
+
+    /// Why a list has no page: nothing synced from the extension yet,
+    /// files that could not be read, a synced list with nothing in it, or
+    /// no page matching the query. Nothing is told before the first search
+    /// has found its pages
+    public func emptyMessage(in list: BrowserSearchList) -> String? {
         guard stage == .searching, listedRequest != nil,
-              filteredBookmarks.isEmpty, let index else {
+              results[list].isEmpty, let index else {
             return nil
         }
-        // The search text is in the input position, so it is not repeated.
-        // Without synced history, the messages are the bookmarks' as before
-        guard index.isHistorySynced else {
-            if let loadError = index.loadError { return loadError }
-            return index.bookmarkCount == 0 ? Self.syncedButEmptyMessage : Self.noMatchMessage
+        if let loadError = index.loadErrors[list] { return loadError }
+        // The search text is in the input position, so it is not repeated
+        let isListEmpty = index.lists[list].isEmpty
+        return switch list {
+        case .bookmarks:
+            isListEmpty ? Self.syncedButEmptyMessage : Self.noMatchMessage
+        case .history:
+            isListEmpty ? Self.pagesSyncedButEmptyMessage : Self.pagesNoMatchMessage
         }
-        return index.bookmarkCount == 0 && index.historyCount == 0
-            ? Self.pagesSyncedButEmptyMessage
-            : Self.pagesNoMatchMessage
     }
 
-    /// Whether the panel is still waiting for the first pages
+    /// Why no bookmark is listed
+    public var emptyMessage: String? { emptyMessage(in: .bookmarks) }
+
+    /// Whether the panels are still waiting for the first pages
     public var isAwaitingFirstResults: Bool {
         stage == .loadingBookmarks || (stage == .searching && listedRequest == nil)
     }
@@ -267,15 +346,20 @@ public struct BookmarkSearchSession: Equatable, Sendable {
     public static let noMatchMessage = "一致するブックマークがありません"
     public static let syncedButEmptyMessage =
         "同期済みのブックマークが0件です"
-    public static let pagesNoMatchMessage = "一致するページがありません"
+    public static let unreadableMessage = "ブックマークを読み込めません"
+    public static let historyNotSyncedMessage =
+        "閲覧履歴はまだ同期されていません"
+    public static let pagesNoMatchMessage = "一致する閲覧履歴がありません"
     public static let pagesSyncedButEmptyMessage =
-        "同期済みのブックマークと閲覧履歴が0件です"
+        "同期済みの閲覧履歴が0件です"
+    public static let historyUnreadableMessage = "閲覧履歴を読み込めません"
 
-    public func bookmarkPageRange(pageSize: Int) -> Range<Int> {
+    /// The rows the list shows
+    public func pageRange(in list: BrowserSearchList, pageSize: Int) -> Range<Int> {
         LinearCandidateNavigator.pageRange(
-            containing: selectedBookmarkIndex,
+            containing: positions[list],
             pageSize: pageSize,
-            candidateCount: filteredBookmarks.count
+            candidateCount: results[list].count
         )
     }
 
@@ -286,8 +370,12 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         composition = ""
         compositionConversions = []
         index = nil
-        filteredBookmarks = []
-        selectedBookmarkIndex = nil
+        results = BrowserSearchResults(bookmarks: [], history: [])
+        activeList = nil
+        preferredList = .bookmarks
+        positions = BrowserSearchLists(bookmarks: 0, history: 0)
+        isSelectionChosen = false
+        operatesListsWhileComposing = false
         listedRequest = nil
     }
 
@@ -295,8 +383,12 @@ public struct BookmarkSearchSession: Equatable, Sendable {
         left.stage == right.stage && left.query == right.query
             && left.index?.generation == right.index?.generation
             && left.referenceDate == right.referenceDate
-            && left.filteredBookmarks == right.filteredBookmarks
-            && left.selectedBookmarkIndex == right.selectedBookmarkIndex
+            && left.results == right.results
+            && left.activeList == right.activeList
+            && left.preferredList == right.preferredList
+            && left.positions == right.positions
+            && left.isSelectionChosen == right.isSelectionChosen
+            && left.operatesListsWhileComposing == right.operatesListsWhileComposing
             && left.composition == right.composition
             && left.compositionConversions == right.compositionConversions
             && left.listedRequest == right.listedRequest

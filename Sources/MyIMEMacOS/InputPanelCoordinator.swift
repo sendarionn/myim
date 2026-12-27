@@ -305,7 +305,8 @@ final class InputPanelCoordinator {
         _ panels: [(candidates: [String], caption: String?)],
         beside sourceFrame: NSRect,
         onLeft: Bool,
-        near anchorFrame: NSRect
+        near anchorFrame: NSRect,
+        onRowClick: ((TranslationCandidateSelection) -> Bool)? = nil
     ) -> Int {
         // Reuse the panels already on screen when the source changes.
         for window in translationCandidates.dropFirst(panels.count) {
@@ -315,13 +316,21 @@ final class InputPanelCoordinator {
             translationCandidates.append(CandidatePanelController())
         }
         var previousFrame = sourceFrame
-        for (window, panel) in zip(translationCandidates, panels) {
+        for (groupIndex, (window, panel)) in zip(translationCandidates, panels).enumerated() {
             window.show(
                 candidates: panel.candidates,
                 selectedIndex: nil,
                 near: anchorFrame,
                 caption: panel.caption,
-                isAccented: false
+                isAccented: false,
+                onRowClick: onRowClick.map { handler in
+                    { row in
+                        handler(TranslationCandidateSelection(
+                            groupIndex: groupIndex,
+                            candidateIndex: row
+                        ))
+                    }
+                }
             )
             if onLeft {
                 window.placeLeft(
@@ -412,11 +421,106 @@ final class InputPanelCoordinator {
             reservedLeftWidth: reservedLeftWidth,
             reservedRightWidth: reservedRightWidth
         )
+        offsetCandidateGroup(by: offset)
+    }
+
+    private func offsetCandidateGroup(by offset: CGFloat) {
         primaryCandidatePanel.offsetHorizontally(by: offset)
         secondaryCandidatePanel.offsetHorizontally(by: offset)
         candidateFilterPanel.offsetHorizontally(by: offset)
         translationCandidates.prefix(visibleTranslationCandidateCount)
             .forEach { $0.offsetHorizontally(by: offset) }
+    }
+
+    // MARK: Bookmark search
+
+    /// Room the first panel leaves for the lists of the ⌥B search, so
+    /// placing them does not push it aside after it is shown
+    var bookmarkListNeighbors: CandidatePanelNeighbors? {
+        bookmarkPanel.size.map {
+            CandidatePanelNeighbors(
+                width: BookmarkPanelLayout.spacing
+                    + BookmarkPanelLayout.pairWidth($0.widths),
+                captionHeight: $0.captionHeight
+            )
+        }
+    }
+
+    /// The rows of the translation panels, without their captions
+    var translationCandidateRowsFrames: [NSRect] {
+        translationCandidates.prefix(visibleTranslationCandidateCount).map(\.frame)
+    }
+
+    /// Shows both lists of the ⌥B search beside every conversion panel on
+    /// screen, or in a row of their own when the screen is too narrow. The
+    /// whole group is laid out before anything moves
+    func showBookmarkLists(
+        _ contents: BrowserSearchLists<BookmarkPanelController.Content>,
+        inputFrames: [NSRect],
+        translationsOnLeft: Bool
+    ) {
+        guard let inputFrame = inputFrames.last else { return }
+        realignTranslationCandidates(onLeft: translationsOnLeft)
+        let isRegistering = dictionaryRegistrationPanel.isVisible
+        let groupFrames = [
+            primaryCandidatePanel.visibleFrame,
+            secondaryCandidatePanel.visibleFrame,
+            candidateFilterPanel.visibleFrame,
+            isRegistering ? dictionaryRegistrationPanel.visibleFrame : nil
+        ].compactMap { $0 } + visibleTranslationCandidateFrames
+        let size = bookmarkPanel.measure(contents)
+        let layout = BookmarkPanelLayout.resolve(BookmarkPanelLayout.Request(
+            visibleFrame: NSScreen.inputScreen(containing: inputFrame)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 800, height: 600),
+            inputFrames: inputFrames,
+            groupFrames: groupFrames,
+            groupTop: primaryCandidatePanel.isVisible
+                ? primaryCandidatePanel.frame.maxY
+                : secondaryCandidatePanel.rowsFrame?.maxY,
+            movesGroup: !isRegistering,
+            otherFrames: [
+                symbolTips.visibleFrame,
+                candidateFilterDraft.visibleFrame
+            ].compactMap { $0 },
+            rowsHeight: CandidatePanelItemStyle.height(
+                ofRows: CandidatePanelItemStyle.maximumVisibleCount
+            ),
+            captionHeight: size.captionHeight,
+            widths: size.widths
+        ))
+        offsetCandidateGroup(by: layout.groupOffset)
+        candidateFilterDraft.offsetHorizontally(by: layout.groupOffset)
+        bookmarkPanel.show(contents, size: size, at: layout.lists, near: inputFrame)
+    }
+
+    /// The panel translated from may have been placed again since the
+    /// translations were put beside it
+    private func realignTranslationCandidates(onLeft: Bool) {
+        let source = onLeft
+            ? (primaryCandidatePanel.isVisible ? primaryCandidatePanel.frame : nil)
+            : secondaryCandidatePanel.rowsFrame
+        guard var previousFrame = source else { return }
+        for window in translationCandidates.prefix(visibleTranslationCandidateCount) {
+            if onLeft {
+                window.placeLeft(of: previousFrame, spacing: Self.translationPanelSpacing)
+            } else {
+                window.placeRight(of: previousFrame, spacing: Self.translationPanelSpacing)
+            }
+            previousFrame = window.frame
+        }
+    }
+
+    /// Everything shown for the input, which a preview must not cover
+    var occupiedFrames: [NSRect] {
+        [
+            primaryCandidatePanel.visibleFrame,
+            secondaryCandidatePanel.visibleFrame,
+            candidateFilterPanel.visibleFrame,
+            candidateFilterDraft.visibleFrame,
+            dictionaryRegistrationPanel.visibleFrame,
+            symbolTips.visibleFrame
+        ].compactMap { $0 } + visibleTranslationCandidateFrames
+            + bookmarkPanel.visibleFrames
     }
 
     func hideConversionPanels() {

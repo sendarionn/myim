@@ -34,22 +34,60 @@ public struct SyncedFilesSignature: Equatable, Sendable {
     }
 }
 
-/// The synced bookmarks and history merged and folded for searching,
+/// The two lists the ⌥B search shows. A page both bookmarked and visited
+/// is in each of them
+public enum BrowserSearchList: CaseIterable, Hashable, Sendable {
+    case bookmarks
+    case history
+
+    public var other: Self { self == .bookmarks ? .history : .bookmarks }
+}
+
+/// Something of each list, such as its pages
+public struct BrowserSearchLists<Value> {
+    public var bookmarks: Value
+    public var history: Value
+
+    public init(bookmarks: Value, history: Value) {
+        self.bookmarks = bookmarks
+        self.history = history
+    }
+
+    public subscript(list: BrowserSearchList) -> Value {
+        get { list == .bookmarks ? bookmarks : history }
+        set {
+            switch list {
+            case .bookmarks: bookmarks = newValue
+            case .history: history = newValue
+            }
+        }
+    }
+}
+
+extension BrowserSearchLists: Equatable where Value: Equatable {}
+extension BrowserSearchLists: Sendable where Value: Sendable {}
+
+/// The pages found in each list, best first
+public typealias BrowserSearchResults = BrowserSearchLists<[BrowserBookmark]>
+
+/// The synced bookmarks and history, each folded for searching,
 /// built once for a version of the synced files and shared by every
 /// search until the files change. It never changes once built
 public final class BrowserSearchIndex: @unchecked Sendable {
     /// Tells one index from another; a later one has a larger number
     public let generation: UInt64
     let signature: SyncedFilesSignature?
-    /// Why nothing could be read, such as nothing synced yet
-    public let loadError: String?
-    public let isHistorySynced: Bool
-    public let bookmarkCount: Int
-    public let historyCount: Int
-    public let pages: [BrowserSearchRanking.Indexed]
+    /// Why a list could not be read, such as nothing synced yet
+    public let loadErrors: BrowserSearchLists<String?>
+    public let lists: BrowserSearchLists<[BrowserSearchRanking.Indexed]>
+
+    /// Why the bookmarks could not be read
+    public var loadError: String? { loadErrors.bookmarks }
+    /// Every page of both lists
+    public var pages: [BrowserSearchRanking.Indexed] { lists.bookmarks + lists.history }
 
     private let lock = NSLock()
-    private var recencyCache: (date: Date, values: [Double])?
+    private var recencyCache: (date: Date, values: BrowserSearchLists<[Double]>)?
 
     /// Both lists as synced; nil for one the extension has not synced.
     /// Bookmarklets are left out
@@ -64,37 +102,49 @@ public final class BrowserSearchIndex: @unchecked Sendable {
         bookmarks: [BrowserBookmark]?,
         history: [BrowserBookmark]?,
         signature: SyncedFilesSignature?,
-        loadError: String? = nil
+        loadErrors: BrowserSearchLists<String?> = .init(bookmarks: nil, history: nil)
     ) {
         let bookmarkList = (bookmarks ?? []).filter { !$0.isBookmarklet }
         let historyList = (history ?? []).filter { !$0.isBookmarklet }
         generation = Self.nextGeneration()
         self.signature = signature
-        self.loadError = loadError
-            ?? (bookmarks == nil ? BookmarkSearchSession.notSyncedMessage : nil)
-        isHistorySynced = history != nil
-        bookmarkCount = bookmarkList.count
-        historyCount = historyList.count
-        pages = BrowserSearchRanking.index(BrowserSearchRanking.merge(
-            bookmarks: bookmarkList,
-            history: historyList
-        ))
+        self.loadErrors = BrowserSearchLists(
+            bookmarks: loadErrors.bookmarks
+                ?? (bookmarks == nil ? BookmarkSearchSession.notSyncedMessage : nil),
+            history: loadErrors.history
+                ?? (history == nil ? BookmarkSearchSession.historyNotSyncedMessage : nil)
+        )
+        lists = BrowserSearchLists(
+            bookmarks: BrowserSearchRanking.index(BrowserSearchRanking.bookmarkPages(
+                bookmarkList,
+                visitedIn: historyList
+            )),
+            history: BrowserSearchRanking.index(BrowserSearchRanking.historyPages(historyList))
+        )
     }
 
     /// Nothing to search, with the reason
     public static func failed(_ message: String) -> BrowserSearchIndex {
-        BrowserSearchIndex(bookmarks: [], history: nil, signature: nil, loadError: message)
+        BrowserSearchIndex(
+            bookmarks: nil,
+            history: nil,
+            signature: nil,
+            loadErrors: .init(bookmarks: message, history: message)
+        )
     }
 
     /// Every page's recency from the date a search measures from; counted
     /// once for the date and kept while searches use it
-    public func recencies(from date: Date) -> [Double] {
+    public func recencies(from date: Date) -> BrowserSearchLists<[Double]> {
         lock.lock()
         defer { lock.unlock() }
         if let recencyCache, recencyCache.date == date {
             return recencyCache.values
         }
-        let values = BrowserSearchRanking.recencies(pages, now: date)
+        let values = BrowserSearchLists(
+            bookmarks: BrowserSearchRanking.recencies(lists.bookmarks, now: date),
+            history: BrowserSearchRanking.recencies(lists.history, now: date)
+        )
         recencyCache = (date, values)
         return values
     }
@@ -202,7 +252,27 @@ public final class BrowserSearchIndexStore: @unchecked Sendable {
         case .notSynced: nil
         case let .synced(pages): pages
         }
-        return BrowserSearchIndex(bookmarks: bookmarks, history: history, signature: signature)
+        return BrowserSearchIndex(
+            bookmarks: bookmarks,
+            history: history,
+            signature: signature,
+            loadErrors: .init(
+                bookmarks: bookmarks == nil && hasUnreadableFiles(in: bookmarkDirectory)
+                    ? BookmarkSearchSession.unreadableMessage : nil,
+                history: history == nil && hasUnreadableFiles(in: historyDirectory)
+                    ? BookmarkSearchSession.historyUnreadableMessage : nil
+            )
+        )
+    }
+
+    /// Asked when no profile was read: whether something was synced there
+    /// all the same, so it is not told as nothing synced yet
+    private func hasUnreadableFiles(in directory: URL?) -> Bool {
+        guard let directory else { return false }
+        guard let files = SyncedBrowser.profileFiles(in: directory, of: browser) else {
+            return FileManager.default.fileExists(atPath: directory.path)
+        }
+        return !files.isEmpty
     }
 }
 

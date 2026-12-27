@@ -256,6 +256,27 @@ final class CandidatePanelRowView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// For a row outside a collection view, which takes the clicks of its
+    /// own rows
+    var onClick: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let view = super.hitTest(point)
+        return view != nil && onClick != nil ? self : view
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        onClick != nil || super.acceptsFirstMouse(for: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let onClick else {
+            super.mouseDown(with: event)
+            return
+        }
+        onClick()
+    }
+
     func configure(
         text: String,
         isSelected: Bool,
@@ -358,6 +379,15 @@ private final class CandidateCollectionItem: NSCollectionViewItem {
 
         rowView.updateSelection(isSelected)
     }
+}
+
+/// Panels to be placed right of a candidate panel, which it leaves room
+/// for before they are shown
+struct CandidatePanelNeighbors {
+    /// With the space before them
+    var width: CGFloat
+    /// What their caption adds to the height of the row
+    var captionHeight: CGFloat
 }
 
 final class CandidatePanelController: NSObject {
@@ -664,6 +694,8 @@ final class CandidatePanelController: NSObject {
         reservesEmptyRow: Bool = false,
         alignsToReservedTop: Bool = false,
         minimumPanelText: String? = nil,
+        neighbors: CandidatePanelNeighbors? = nil,
+        placement: CandidatePanelPlacement? = nil,
         onRowClick: ((Int) -> Bool)? = nil,
         file: StaticString = #fileID,
         line: UInt = #line
@@ -717,31 +749,13 @@ final class CandidatePanelController: NSObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasGuide = (caption != nil || PanelShortcutGuideStyle.isEnabled)
             && !guideText.isEmpty
-        let guideParagraphStyle = NSMutableParagraphStyle()
-        guideParagraphStyle.lineBreakMode = .byCharWrapping
-        guideLabel.textStorage?.setAttributedString(NSAttributedString(
-            string: guideText,
-            attributes: [
-                .font: PanelShortcutGuideStyle.font,
-                .foregroundColor: PanelShortcutGuideStyle.color,
-                .paragraphStyle: guideParagraphStyle
-            ]
-        ))
         guideLabel.isHidden = !hasGuide
         let maximumPanelWidth = min(
             CandidatePanelItemStyle.maximumPanelWidth,
-            visibleFrame.width
+            visibleFrame.width,
+            placement?.maximumWidth ?? .greatestFiniteMagnitude
         )
-        let measuredGuideWidth = hasGuide
-            ? guideText
-                .components(separatedBy: .newlines)
-                .map {
-                    ceil(($0 as NSString).size(
-                        withAttributes: [.font: PanelShortcutGuideStyle.font]
-                    ).width)
-                }
-                .max() ?? 0
-            : 0
+        let measuredGuideWidth = hasGuide ? Self.guideTextWidth(guideText) : 0
         let shortcutGuideWidth = hasGuide
             ? min(
                 max(
@@ -796,34 +810,8 @@ final class CandidatePanelController: NSObject {
         let reservedPanelHeight = CandidatePanelItemStyle.height(
             ofRows: Self.maximumRows
         )
-        let guideContentWidth = max(
-            guideWidth - PanelShortcutGuideStyle.horizontalPadding * 2,
-            1
-        )
-        guideLabel.frame = NSRect(
-            x: 0,
-            y: 0,
-            width: guideContentWidth,
-            height: 10_000
-        )
-        guideLabel.textContainer?.containerSize = NSSize(
-            width: guideContentWidth,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        let guideTextHeight: CGFloat
-        if hasGuide,
-           let textContainer = guideLabel.textContainer,
-           let layoutManager = guideLabel.layoutManager {
-            layoutManager.ensureLayout(for: textContainer)
-            guideTextHeight = ceil(
-                layoutManager.usedRect(for: textContainer).height
-            ) + 2
-        } else {
-            guideTextHeight = 0
-        }
-        let guideHeight = hasGuide
-            ? guideTextHeight + PanelShortcutGuideStyle.verticalPadding * 2
-            : 0
+        let guideTextHeight = layOutGuide(guideText, width: guideWidth)
+        let guideHeight = hasGuide ? guideTextHeight : 0
         let panelSize = NSSize(
             width: panelWidth,
             height: panelHeight
@@ -880,16 +868,21 @@ final class CandidatePanelController: NSObject {
             clearSelection()
         }
 
-        positionPanels(
-            near: anchorFrame,
-            visibleFrame: visibleFrame,
-            hasGuide: hasGuide,
-            panelSize: panelSize,
-            guideSize: guideSize,
-            reservedPanelHeight: reservedPanelHeight,
-            reservedRightWidth: reservedRightWidth,
-            alignsToReservedTop: alignsToReservedTop
-        )
+        if let placement {
+            place(panelSize, guideSize: hasGuide ? guideSize : nil, at: placement)
+        } else {
+            positionPanels(
+                near: anchorFrame,
+                visibleFrame: visibleFrame,
+                hasGuide: hasGuide,
+                panelSize: panelSize,
+                guideSize: guideSize,
+                reservedPanelHeight: reservedPanelHeight,
+                reservedRightWidth: reservedRightWidth,
+                neighbors: neighbors,
+                alignsToReservedTop: alignsToReservedTop
+            )
+        }
         // Brought to the front only when not already in front
         let ordersFront = !panel.isVisible || !panel.occlusionState.contains(.visible)
         Self.orderFrontIfNeeded(panel)
@@ -914,6 +907,75 @@ final class CandidatePanelController: NSObject {
         } else {
             guidePanel.orderOut(nil)
         }
+    }
+
+    /// The width the rows and their caption take, and the height the
+    /// caption adds with the space before it, before any of it is shown
+    func measure(
+        candidates: [String],
+        rowIcons: [CandidateRowIcon?],
+        caption: String?
+    ) -> (width: CGFloat, captionHeight: CGFloat) {
+        let contentWidth = candidates.indices.map {
+            itemSize(
+                for: candidates[$0],
+                accessory: .none,
+                icon: rowIcons.indices.contains($0) ? rowIcons[$0] : nil,
+                showsInputCaret: false
+            ).width
+        }.max() ?? CandidatePanelItemStyle.minimumWidth
+        let caption = caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !caption.isEmpty else { return (contentWidth, 0) }
+        let width = CaptionedPanelWidth.resolve(
+            contentWidth: contentWidth,
+            captionWidth: Self.guideTextWidth(caption)
+                + PanelShortcutGuideStyle.horizontalPadding * 2,
+            maximumWidth: CandidatePanelItemStyle.maximumPanelWidth
+        )
+        return (
+            width.panel,
+            Self.guideSpacing + layOutGuide(caption, width: width.caption)
+        )
+    }
+
+    private static func guideTextWidth(_ text: String) -> CGFloat {
+        text.components(separatedBy: .newlines)
+            .map {
+                ceil(($0 as NSString).size(
+                    withAttributes: [.font: PanelShortcutGuideStyle.font]
+                ).width)
+            }
+            .max() ?? 0
+    }
+
+    /// Lays the guide's text out in a panel of the width, and returns the
+    /// height the panel needs for it
+    private func layOutGuide(_ text: String, width: CGFloat) -> CGFloat {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineBreakMode = .byCharWrapping
+        guideLabel.textStorage?.setAttributedString(NSAttributedString(
+            string: text,
+            attributes: [
+                .font: PanelShortcutGuideStyle.font,
+                .foregroundColor: PanelShortcutGuideStyle.color,
+                .paragraphStyle: paragraphStyle
+            ]
+        ))
+        let contentWidth = max(
+            width - PanelShortcutGuideStyle.horizontalPadding * 2,
+            1
+        )
+        guideLabel.frame = NSRect(x: 0, y: 0, width: contentWidth, height: 10_000)
+        guideLabel.textContainer?.containerSize = NSSize(
+            width: contentWidth,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        guard !text.isEmpty,
+              let textContainer = guideLabel.textContainer,
+              let layoutManager = guideLabel.layoutManager else { return 0 }
+        layoutManager.ensureLayout(for: textContainer)
+        return ceil(layoutManager.usedRect(for: textContainer).height)
+            + 2 + PanelShortcutGuideStyle.verticalPadding * 2
     }
 
     private static func orderFrontIfNeeded(_ panel: NSPanel) {
@@ -1098,11 +1160,20 @@ final class CandidatePanelController: NSObject {
         guideSize: NSSize,
         reservedPanelHeight: CGFloat,
         reservedRightWidth: CGFloat,
+        neighbors: CandidatePanelNeighbors?,
         alignsToReservedTop: Bool
     ) {
-        let guideExtent = hasGuide
-            ? Self.guideSpacing + guideSize.height
-            : 0
+        let guideExtent = max(
+            hasGuide ? Self.guideSpacing + guideSize.height : 0,
+            neighbors?.captionHeight ?? 0
+        )
+        // Room is left for panels of another group only where all of them
+        // fit; otherwise they go in a row of their own
+        let reservedWidth = max(reservedRightWidth, 0)
+        let trailingWidth = neighbors.map {
+            panelSize.width + reservedWidth + $0.width <= visibleFrame.width
+                ? $0.width : 0
+        } ?? 0
         let groupHeight = panelSize.height + guideExtent
         let reservedGroupHeight = reservedPanelHeight + guideExtent
         let fitsBelow = anchorFrame.minY - Self.anchorSpacing
@@ -1118,7 +1189,7 @@ final class CandidatePanelController: NSObject {
             : anchorFrame.maxY + Self.anchorSpacing + raisedHeight
         let maximumPanelX = max(
             visibleFrame.minX,
-            visibleFrame.maxX - panelSize.width - max(reservedRightWidth, 0)
+            visibleFrame.maxX - panelSize.width - reservedWidth - trailingWidth
         )
         let panelX = min(
             max(anchorFrame.minX, visibleFrame.minX),
@@ -1141,6 +1212,34 @@ final class CandidatePanelController: NSObject {
             ? panelOrigin.y - Self.guideSpacing - guideSize.height
             : panelOrigin.y + panelSize.height + Self.guideSpacing
         let guideFrame = NSRect(origin: NSPoint(x: guideX, y: guideY), size: guideSize)
+        if guidePanel.frame != guideFrame {
+            guidePanel.setFrame(guideFrame, display: false)
+        }
+    }
+
+    private func place(
+        _ size: NSSize,
+        guideSize: NSSize?,
+        at placement: CandidatePanelPlacement
+    ) {
+        let panelFrame = NSRect(
+            x: placement.topLeft.x,
+            y: placement.topLeft.y - size.height,
+            width: size.width,
+            height: size.height
+        )
+        if panel.frame != panelFrame {
+            panel.setFrame(panelFrame, display: false)
+        }
+        guard let guideSize else { return }
+        let guideFrame = NSRect(
+            x: panelFrame.minX,
+            y: placement.isCaptionBelow
+                ? panelFrame.minY - Self.guideSpacing - guideSize.height
+                : panelFrame.maxY + Self.guideSpacing,
+            width: guideSize.width,
+            height: guideSize.height
+        )
         if guidePanel.frame != guideFrame {
             guidePanel.setFrame(guideFrame, display: false)
         }

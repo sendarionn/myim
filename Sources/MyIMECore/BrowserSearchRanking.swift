@@ -2,6 +2,7 @@ import Foundation
 
 /// Orders the pages found: how well the search text matches, then whether
 /// the page is bookmarked, then how recently and often it was visited.
+/// Bookmarks and history are ranked each on their own by the same rules.
 /// Visits count for less as they age, so many old visits do not keep a
 /// page above the ones visited lately
 public enum BrowserSearchRanking {
@@ -86,27 +87,31 @@ public enum BrowserSearchRanking {
         }
     }
 
-    /// Bookmarks with their pages' visits, then the history's other pages
-    public static func merge(
-        bookmarks: [BrowserBookmark],
-        history: [BrowserBookmark]
+    /// The bookmarked pages with what the history knows of their visits,
+    /// which counts for their order. A page bookmarked in several browsers,
+    /// profiles or folders is listed once, as the first of them
+    public static func bookmarkPages(
+        _ bookmarks: [BrowserBookmark],
+        visitedIn history: [BrowserBookmark]
     ) -> [BrowserBookmark] {
         var visits: [String: BrowserBookmark] = [:]
         for page in history where visits[page.url] == nil {
             visits[page.url] = page
         }
-        // A page bookmarked in several browsers, profiles or folders is
-        // listed once, as the first of them
         var bookmarkedURLs = Set<String>()
-        let bookmarks = bookmarks.filter { bookmarkedURLs.insert($0.url).inserted }
-        let withVisits = bookmarks.map { bookmark in
+        return bookmarks.filter { bookmarkedURLs.insert($0.url).inserted }.map { bookmark in
             guard let visit = visits[bookmark.url] else { return bookmark }
             return bookmark.withVisits(
                 lastVisitDate: visit.lastVisitDate,
                 visitCount: visit.visitCount
             )
         }
-        return withVisits + history.filter { !bookmarkedURLs.contains($0.url) }
+    }
+
+    /// The visited pages, bookmarked or not, each listed once
+    public static func historyPages(_ history: [BrowserBookmark]) -> [BrowserBookmark] {
+        var visitedURLs = Set<String>()
+        return history.filter { visitedURLs.insert($0.url).inserted }
     }
 
     /// How well a folded search text matches, higher first; nil when it

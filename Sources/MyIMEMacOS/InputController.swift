@@ -678,6 +678,9 @@ final class InputController: IMKInputController {
             if MyIMFeatureShortcut.bookmarks.shortcut.matches(event) {
                 return true
             }
+            if let handled = handleBookmarkKeyWhileConverting(event, client: sender) {
+                return handled
+            }
         }
 
         if mapSearchSession.isActive {
@@ -3308,9 +3311,9 @@ final class InputController: IMKInputController {
         guard let session = clipboardReconversion else { return }
         let offset: Int
         switch key {
-        case .previous, .backTab:
+        case .previous, .left, .backTab:
             offset = -1
-        case .next, .tab:
+        case .next, .right, .tab:
             offset = 1
         case .apply:
             if let reading = session.readingChoice?.selectedReading {
@@ -3729,8 +3732,8 @@ final class InputController: IMKInputController {
     static func handleSelectionBracketCommand(_ key: PanelKeyCommand) {
         let command: SelectionBracketCommand
         switch key {
-        case .previous, .backTab: command = .previous
-        case .next, .tab: command = .next
+        case .previous, .left, .backTab: command = .previous
+        case .next, .right, .tab: command = .next
         case .apply: command = .apply
         case .cancel: command = .cancel
         case .deleteBackward: return
@@ -3873,10 +3876,10 @@ final class InputController: IMKInputController {
         guard let selection = inputHistorySelection else { return }
         let entries = Self.inputHistory.entries
         switch key {
-        case .previous, .backTab:
+        case .previous, .left, .backTab:
             inputHistorySelection = max(selection - 1, 0)
             showInputHistory(client: sender)
-        case .next, .tab:
+        case .next, .right, .tab:
             inputHistorySelection = min(selection + 1, entries.count - 1)
             showInputHistory(client: sender)
         case .apply:
@@ -5155,6 +5158,7 @@ final class InputController: IMKInputController {
         }
         Self.bookmarkPanelController = self
         bookmarkInsertionContext = context
+        bookmarkConversionAnchor = nil
         bookmarkSearchSession.begin()
         showBookmarkCandidates()
 
@@ -5218,7 +5222,7 @@ final class InputController: IMKInputController {
             query: UUID().uuidString,
             operation: { () async throws
                 -> (index: BrowserSearchIndex, request: BookmarkSearchSession.Request,
-                    pages: [BrowserBookmark]) in
+                    pages: BrowserSearchResults) in
                 try await withTaskCancellationHandler {
                     try await Task.detached(priority: .userInitiated) {
                         let index = store.currentIndex()
@@ -5273,29 +5277,32 @@ final class InputController: IMKInputController {
     }
 
     /// Before Return inserts a page: the files are checked, and when a
-    /// sync or removal changed them the list is found again from them. A
-    /// page the list showed that is gone now is not inserted; false then
+    /// sync or removal changed them the lists are found again from them. A
+    /// page gone from the list it was selected in is not inserted, even
+    /// when the other list has the same page; false then
     private func confirmSelectedBookmarkIsCurrent() -> Bool {
         guard bookmarkSearchSession.stage == .searching else { return false }
         let store = BrowserSearchIndexStore.shared
-        let wasListed = bookmarkSearchSession.isListCurrent
+        // The page is known to the user when it was listed for what is
+        // typed now, or when the user went to it
+        let isPageMeant = bookmarkSearchSession.isListCurrent
+            || bookmarkSearchSession.isSelectionChosen
+        let selectedList = bookmarkSearchSession.activeList
         let selectedURL = bookmarkSearchSession.selectedBookmark?.url
         if let index = bookmarkSearchSession.index, !store.isCurrent(index) {
             bookmarkSearchSession.replaceIndex(store.currentIndex())
         }
         guard !bookmarkSearchSession.isListCurrent else { return true }
-        let dataChanged = wasListed
         finishBookmarkSearchNow()
-        guard dataChanged else { return true }
-        // The page chosen on the list shown, if it is still there
-        guard let selectedURL,
-              let position = bookmarkSearchSession.filteredBookmarks.firstIndex(where: {
-                  $0.url == selectedURL
-              }) else {
+        guard isPageMeant else { return true }
+        guard let selectedList, let selectedURL,
+              bookmarkSearchSession.selectBookmark(
+                  url: selectedURL,
+                  in: selectedList
+              ) else {
             updateBookmarkPreview()
             return false
         }
-        bookmarkSearchSession.selectBookmark(at: position)
         return true
     }
 
@@ -5356,8 +5363,9 @@ final class InputController: IMKInputController {
         controller.handleBookmarkCommand(command, client: client)
     }
 
-    /// Keys for the bookmark panel, taken while nothing is being converted;
-    /// conversion keys reach the normal handling instead
+    /// Keys for the two lists, from the hot keys while nothing is being
+    /// converted and from the lists' own handling while they are operated
+    /// during a conversion; other keys reach the normal handling instead
     private func handleBookmarkCommand(
         _ command: PanelKeyCommand,
         client sender: Any,
@@ -5381,6 +5389,10 @@ final class InputController: IMKInputController {
             moveBookmarkSelection(by: -1)
         case .next, .tab:
             moveBookmarkSelection(by: 1)
+        case .left:
+            crossBookmarkPanels(movingRight: false, client: sender)
+        case .right:
+            crossBookmarkPanels(movingRight: true, client: sender)
         case .deleteBackward:
             handleBookmarkDelete(client: sender, isRepeat: isRepeat)
         }
@@ -5423,9 +5435,13 @@ final class InputController: IMKInputController {
                 event.modifierFlags.contains(.shift) ? .backTab : .tab,
                 client: sender
             )
-        case 125, 124:
+        case 123:
+            handleBookmarkCommand(.left, client: sender)
+        case 124:
+            handleBookmarkCommand(.right, client: sender)
+        case 125:
             handleBookmarkCommand(.next, client: sender)
-        case 123, 126:
+        case 126:
             handleBookmarkCommand(.previous, client: sender)
         case 51:
             handleBookmarkCommand(
@@ -5450,6 +5466,317 @@ final class InputController: IMKInputController {
         showBookmarkCandidates()
     }
 
+    // MARK: Keys across the conversion panels and the two lists
+
+    /// A panel the left and right arrows go to during the ⌥B search
+    private enum BookmarkSearchPanel: Equatable {
+        case standard
+        case fuzzy
+        case translation(Int)
+        case filter
+        case list(BrowserSearchList)
+    }
+
+    /// Keys while search text is converted. Left and right go across every
+    /// panel shown; the others work on the panel gone to, and one a list
+    /// does not take goes back to the conversion, where it works as usual
+    private func handleBookmarkKeyWhileConverting(
+        _ event: NSEvent,
+        client sender: Any
+    ) -> Bool? {
+        guard bookmarkSearchSession.isSearching, !inputBuffer.isEmpty,
+              dictionaryRegistrationSession == nil else { return nil }
+        let key = InputKey(keyCode: event.keyCode)
+        let operatesLists = bookmarkSearchSession.operatesListsWhileComposing
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+            if key != .other || isCandidateFilterShortcut(event) {
+                leaveBookmarkLists()
+            }
+            return nil
+        }
+        switch key {
+        case .leftArrow, .rightArrow:
+            // Within a row of the filter panel its own items come first
+            guard operatesLists || candidateFilterCoordinator.focusedItem == nil else {
+                return nil
+            }
+            crossBookmarkPanels(movingRight: key == .rightArrow, client: sender)
+            return true
+        case .upArrow, .downArrow:
+            if operatesLists {
+                handleBookmarkCommand(key == .upArrow ? .previous : .next, client: sender)
+                return true
+            }
+            guard selectedCandidateIndex == nil, selectedFuzzyCandidateIndex == nil,
+                  translationCandidateSession.selection == nil,
+                  !isFilteringCandidates else { return nil }
+            if currentCandidates.isEmpty, !fuzzyCandidateSession.isEmpty {
+                return selectFuzzyCandidate(index: 0, client: sender)
+            }
+            return moveDisplayedCandidate(key == .upArrow ? .up : .down, client: sender)
+        case .tab where operatesLists:
+            handleBookmarkCommand(
+                event.modifierFlags.contains(.shift) ? .backTab : .tab,
+                client: sender
+            )
+            return true
+        case .returnKey where operatesLists:
+            handleBookmarkCommand(.apply, client: sender)
+            return true
+        default:
+            leaveBookmarkLists()
+            return nil
+        }
+    }
+
+    /// The panels with something to select, where they stand now
+    private var selectableBookmarkSearchPanels: [(panel: BookmarkSearchPanel, frame: NSRect)] {
+        var panels: [(panel: BookmarkSearchPanel, frame: NSRect)] = []
+        if !inputBuffer.isEmpty {
+            if primaryCandidatePanel.isVisible, !currentCandidates.isEmpty {
+                panels.append((.standard, primaryCandidatePanel.frame))
+            }
+            if let frame = secondaryCandidatePanel.rowsFrame, !fuzzyCandidateSession.isEmpty {
+                panels.append((.fuzzy, frame))
+            }
+            if let source = currentTranslationSource,
+               translationCandidateSession.isShowingTranslations(of: source) {
+                panels += panelCoordinator.translationCandidateRowsFrames.enumerated()
+                    .map { (.translation($0.offset), $0.element) }
+            }
+            if isFilteringCandidates,
+               let frame = panelCoordinator.candidateFilterPanel.visibleFrame {
+                panels.append((.filter, frame))
+            }
+        }
+        for list in BrowserSearchList.allCases
+        where !bookmarkSearchSession.results[list].isEmpty {
+            if let frame = bookmarkPanel.rowsFrame(of: list) {
+                panels.append((.list(list), frame))
+            }
+        }
+        return panels
+    }
+
+    /// The panel the keys act on and the row selected in it; the first
+    /// conversion panel while no candidate is selected
+    private var operatedBookmarkSearchPanel: (panel: BookmarkSearchPanel, row: Int) {
+        if bookmarkSearchSession.operatesLists, let list = bookmarkSearchSession.activeList {
+            let page = bookmarkSearchSession.pageRange(
+                in: list,
+                pageSize: Self.maximumCandidateCount
+            )
+            let index = bookmarkSearchSession.highlightedIndex(in: list) ?? page.lowerBound
+            return (.list(list), index - page.lowerBound)
+        }
+        if let selection = translationCandidateSession.selection {
+            return (.translation(selection.groupIndex), selection.candidateIndex)
+        }
+        if let item = candidateFilterCoordinator.focusedItem {
+            return (.filter, item.row)
+        }
+        if let index = selectedFuzzyCandidateIndex {
+            return (.fuzzy, index % Self.maximumCandidateCount)
+        }
+        guard primaryCandidatePanel.isVisible, !currentCandidates.isEmpty else {
+            return (.fuzzy, 0)
+        }
+        return (.standard, (selectedCandidateIndex ?? 0) % Self.maximumCandidateCount)
+    }
+
+    /// To the panel beside, at the same row or the nearest one it has. The
+    /// search text is neither committed nor changed by it
+    private func crossBookmarkPanels(movingRight: Bool, client sender: Any) {
+        guard bookmarkSearchSession.isSearching else { return }
+        finishBookmarkSearchNow()
+        let row = operatedBookmarkSearchPanel.row
+        // What is typed in the filter can change the candidates and so
+        // where the panels are
+        if candidateFilterCoordinator.focusedItem != nil {
+            confirmCandidateFilterInput(client: sender)
+        }
+        let current = operatedBookmarkSearchPanel.panel
+        let panels = selectableBookmarkSearchPanels
+        guard let position = panels.firstIndex(where: { $0.panel == current }),
+              let next = BookmarkPanelLayout.neighbor(
+                  of: position,
+                  in: panels.map(\.frame),
+                  movingRight: movingRight
+              ) else { return }
+        noteNavigation("crossBookmarkPanels to=\(panels[next].panel)")
+        switch panels[next].panel {
+        case .standard:
+            let page = displayedCandidatePageRange
+            operateStandardCandidate(
+                at: min(page.lowerBound + row, page.upperBound - 1),
+                client: sender
+            )
+        case .fuzzy:
+            let start = (selectedFuzzyCandidateIndex ?? 0)
+                / Self.maximumCandidateCount * Self.maximumCandidateCount
+            operateFuzzyCandidate(
+                at: min(start + row, fuzzyCandidateSession.candidates.count - 1),
+                client: sender
+            )
+        case let .translation(group):
+            let count = translationCandidateSession.visibleGroups.indices.contains(group)
+                ? translationCandidateSession.visibleGroups[group].candidates.count : 0
+            operateTranslationCandidate(
+                TranslationCandidateSelection(
+                    groupIndex: group,
+                    candidateIndex: min(row, max(count - 1, 0))
+                ),
+                client: sender
+            )
+        case .filter:
+            leaveBookmarkLists()
+            endTranslationSelection(client: sender)
+            focusCandidateFilterItem(
+                .endItem(inRow: row, onRight: !movingRight),
+                client: sender
+            )
+        case let .list(list):
+            let page = bookmarkSearchSession.pageRange(
+                in: list,
+                pageSize: Self.maximumCandidateCount
+            )
+            operateBookmarkList(
+                list,
+                at: min(page.lowerBound + row, page.upperBound - 1),
+                client: sender
+            )
+        }
+    }
+
+    private func operateStandardCandidate(at index: Int, client sender: Any) {
+        leaveBookmarkLists()
+        candidateFilterCoordinator.endEditing()
+        translationCandidateSession.clearSelection()
+        panelCoordinator.clearTranslationCandidateSelection()
+        selectedFuzzyCandidateIndex = nil
+        // Translations of the fuzzy candidate left have no source now
+        if translationCandidateSession.visibleChannel == .fuzzy {
+            cancelCandidateTranslation()
+            hideTranslationCandidatePanels()
+        }
+        secondaryCandidatePanel.clearSelection()
+        _ = selectCandidate(index: index, client: sender)
+    }
+
+    private func operateFuzzyCandidate(at index: Int, client sender: Any) {
+        leaveBookmarkLists()
+        translationCandidateSession.clearSelection()
+        panelCoordinator.clearTranslationCandidateSelection()
+        _ = selectFuzzyCandidate(index: index, client: sender)
+    }
+
+    private func operateTranslationCandidate(
+        _ selection: TranslationCandidateSelection,
+        client sender: Any
+    ) {
+        leaveBookmarkLists()
+        guard let candidate = translationCandidateSession.select(
+            selection,
+            returningToFuzzy: selectedFuzzyCandidateIndex != nil
+        ) else { return }
+        _ = showTranslationCandidateSelection(candidate, client: sender)
+    }
+
+    /// The keys go to a page of the list. A candidate selected in the
+    /// conversion stays in the input position and is gone back to
+    private func operateBookmarkList(
+        _ list: BrowserSearchList,
+        at index: Int,
+        client sender: Any
+    ) {
+        let operatedLists = bookmarkSearchSession.operatesLists
+        bookmarkSearchSession.selectBookmark(at: index, in: list)
+        if !inputBuffer.isEmpty, !operatedLists {
+            endTranslationSelection(client: sender)
+            if candidateFilterCoordinator.focusedItem != nil {
+                candidateFilterCoordinator.endEditing()
+                showCandidateFilterPanel(client: sender)
+            }
+            bookmarkSearchSession.setOperatesListsWhileComposing(true)
+            primaryCandidatePanel.clearSelection()
+            secondaryCandidatePanel.clearSelection()
+            // The one preview goes from the candidate to the page
+            candidateSearchCoordinator.cancel(.dictionaryDefinition)
+            previewWindow.hide()
+            updateCandidateDeletionShortcutCapture()
+        }
+        showBookmarkCandidates()
+        updateBookmarkPreview()
+    }
+
+    /// From a translation back to the candidate translated, which is shown
+    /// in the input position again
+    private func endTranslationSelection(client sender: Any) {
+        guard translationCandidateSession.selection != nil else { return }
+        translationCandidateSession.clearSelection()
+        panelCoordinator.clearTranslationCandidateSelection()
+        if let candidate = fuzzyCandidateSession.selectedCandidate {
+            setMarkedText(
+                candidate.storageText + fuzzySuffix + compositionSuffix,
+                in: sender
+            )
+        } else if let selectedCandidateIndex,
+                  currentCandidateModels.indices.contains(selectedCandidateIndex) {
+            showSelectedCandidateInComposition(
+                currentCandidateModels[selectedCandidateIndex],
+                in: sender
+            )
+        }
+    }
+
+    /// The keys go back to the conversion, at the candidate selected there
+    private func leaveBookmarkLists() {
+        guard bookmarkSearchSession.operatesListsWhileComposing else { return }
+        bookmarkSearchSession.setOperatesListsWhileComposing(false)
+        closeBookmarkPreview()
+        if let selectedFuzzyCandidateIndex {
+            secondaryCandidatePanel.select(
+                index: selectedFuzzyCandidateIndex % Self.maximumCandidateCount
+            )
+        } else if let selectedCandidateIndex {
+            primaryCandidatePanel.select(
+                index: selectedCandidateIndex % Self.maximumCandidateCount
+            )
+        }
+        updateCandidateDeletionShortcutCapture()
+    }
+
+    /// The candidate highlighted in a conversion panel; none while the keys
+    /// go to the lists, so only one row of all the panels is highlighted
+    private func highlightedConversionRow(_ row: Int?) -> Int? {
+        bookmarkSearchSession.operatesListsWhileComposing ? nil : row
+    }
+
+    /// A row clicked in any panel of the search takes the keys there,
+    /// without committing or inserting it
+    private func operateByClick(_ action: (Any) -> Void) {
+        guard bookmarkSearchSession.isSearching,
+              dictionaryRegistrationSession == nil,
+              !emojiWindow.isVisible,
+              let client = activeInputClient ?? (client() as Any?),
+              bookmarkInsertionContext?.matches(client) == true else { return }
+        action(client)
+        updateBookmarkSearchPresentation()
+        updateCandidateDeletionShortcutCapture()
+    }
+
+    private func fuzzyRowClickHandler(for page: FuzzyCandidatePage) -> ((Int) -> Void)? {
+        guard bookmarkSearchSession.isSearching else { return nil }
+        return { [weak self] row in
+            self?.operateByClick { client in
+                guard let self, page.candidates.indices.contains(row),
+                      let index = self.fuzzyCandidateSession.candidates
+                        .firstIndex(of: page.candidates[row]) else { return }
+                self.operateFuzzyCandidate(at: index, client: client)
+            }
+        }
+    }
+
     /// The selected page's URL, as plain text, replaces the search text in
     /// the input position; bookmarks and history pages alike
     private func commitSelectedBookmarkURL(client sender: Any) {
@@ -5461,6 +5788,7 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return
         }
+        symbolTipsWindow.hide()
         // The selection the search began on, when it is still the same text;
         // otherwise nothing is put anywhere
         if context.replacesSelection {
@@ -5480,6 +5808,17 @@ final class InputController: IMKInputController {
             && markedRange.length > 0
             ? markedRange
             : NSRange(location: NSNotFound, length: 0)
+        // Search text still being converted goes too, neither committed
+        // nor learned; the URL takes its place
+        if !inputBuffer.isEmpty {
+            cancelInputCandidateSearches()
+            cancelCandidateTranslation()
+            candidateSearchCoordinator.cancel(.dictionaryDefinition)
+            clearInputBuffer()
+            reconversionOriginal = nil
+            clearCandidateState(includingFuzzy: true)
+            hideConversionPanels()
+        }
         clearBookmarkSearch()
         clearMapSearch()
         isInsertingCommittedText = true
@@ -5491,8 +5830,8 @@ final class InputController: IMKInputController {
         panelCoordinator.bookmarkPanel
     }
 
-    /// What the conversion panels cover now, so the bookmark panel opens
-    /// beside them instead of over them
+    /// What the conversion panels cover now, so the map panel opens beside
+    /// them instead of over them
     private var occupiedConversionFrame: NSRect? {
         var frames = [
             primaryCandidatePanel.visibleFrame,
@@ -5505,63 +5844,81 @@ final class InputController: IMKInputController {
         return result
     }
 
-    /// The titles found, kept while a format is chosen beside them
+    /// Where the conversion panels were last placed for, while the search
+    /// text is converted
+    private var bookmarkConversionAnchor: NSRect?
+
+    /// The input position, which no panel of the search covers
+    private var bookmarkInputFrames: [NSRect] {
+        [
+            bookmarkInsertionContext?.anchorFrame,
+            inputBuffer.isEmpty ? nil : bookmarkConversionAnchor
+        ].compactMap { $0 }
+    }
+
+    /// Both lists, with the conversion panels on screen
     private func showBookmarkCandidates() {
         guard let context = bookmarkInsertionContext else { return }
-        let candidates = bookmarkSearchSession.filteredBookmarks
-        let pageRange = bookmarkSearchSession.bookmarkPageRange(
-            pageSize: Self.maximumCandidateCount
-        )
-        let selectedIndex = bookmarkSearchSession.selectedBookmarkIndex.map {
-            $0 - pageRange.lowerBound
-        }
-        bookmarkPanel.onListSelectionChanged = { [weak self] localIndex in
-            self?.selectBookmarkTitle(at: localIndex.map { pageRange.lowerBound + $0 })
-        }
-        let displayedCandidates: [String]
-        if bookmarkSearchSession.isSearching,
-           let emptyMessage = bookmarkSearchSession.emptyMessage {
-            displayedCandidates = [emptyMessage]
-        } else {
-            // The title only, after the icon of its kind; the search text
-            // is in the input position already
-            displayedCandidates = candidates[pageRange].map {
-                $0.title.isEmpty ? $0.url : $0.title
-            }
-        }
-        // A message row has no icon
-        let icons: [CandidateRowIcon?] = bookmarkSearchSession.emptyMessage == nil
-            ? candidates[pageRange].map(CandidateRowIcon.init)
-            : []
-        // On selected text, the search text is not in the input position
+        // With no page left in either list, the keys go back to the
+        // conversion
+        if bookmarkSearchSession.activeList == nil { leaveBookmarkLists() }
+        // On selected text, the search text is not in the input position;
+        // it is shown once, under the bookmarks
         let typedSearch = bookmarkSearchSession.query + compositionAsTyped
-        bookmarkPanel.showList(
-            candidates: displayedCandidates,
-            icons: icons,
-            caption: context.replacesSelection && !typedSearch.isEmpty ? typedSearch : nil,
-            selectedIndex: selectedIndex,
-            reservesEmptyRow: bookmarkSearchSession.isAwaitingFirstResults,
-            near: context.anchorFrame,
-            beside: occupiedConversionFrame
+        panelCoordinator.showBookmarkLists(
+            BrowserSearchLists(
+                bookmarks: bookmarkListContent(
+                    .bookmarks,
+                    caption: context.replacesSelection && !typedSearch.isEmpty
+                        ? typedSearch : nil
+                ),
+                history: bookmarkListContent(.history, caption: nil)
+            ),
+            inputFrames: bookmarkInputFrames,
+            translationsOnLeft: translationCandidateSession.visibleChannel?
+                .extendsLeft ?? true
         )
     }
 
-    /// A page clicked is selected; Return inserts it
-    private func selectBookmarkTitle(at index: Int?) {
-        // A page clicked on a list still being searched again is found on
-        // the new list, and nothing is selected when it is not there
-        if let index, !bookmarkSearchSession.isListCurrent,
-           bookmarkSearchSession.filteredBookmarks.indices.contains(index) {
-            let url = bookmarkSearchSession.filteredBookmarks[index].url
+    private func bookmarkListContent(
+        _ list: BrowserSearchList,
+        caption: String?
+    ) -> BookmarkPanelController.Content {
+        let pageRange = bookmarkSearchSession.pageRange(
+            in: list,
+            pageSize: Self.maximumCandidateCount
+        )
+        let pages = Array(bookmarkSearchSession.results[list][pageRange])
+        // A message row has no icon and nothing to select
+        let emptyMessage = bookmarkSearchSession.emptyMessage(in: list)
+        return BookmarkPanelController.Content(
+            // The title only, after the icon of its kind
+            rows: emptyMessage.map { [$0] }
+                ?? pages.map { $0.title.isEmpty ? $0.url : $0.title },
+            icons: emptyMessage == nil ? pages.map(CandidateRowIcon.init) : [],
+            caption: caption,
+            selectedIndex: bookmarkSearchSession.highlightedIndex(in: list).map {
+                $0 - pageRange.lowerBound
+            },
+            reservesEmptyRow: bookmarkSearchSession.isAwaitingFirstResults,
+            onRowClick: { [weak self] row in
+                guard pages.indices.contains(row) else { return }
+                self?.selectClickedPage(pages[row].url, in: list)
+            }
+        )
+    }
+
+    /// A page clicked is selected; Return inserts it. A page clicked on a
+    /// list still being searched again is found on the new one, and nothing
+    /// is selected when it is not there
+    private func selectClickedPage(_ url: String, in list: BrowserSearchList) {
+        operateByClick { client in
             finishBookmarkSearchNow()
-            bookmarkSearchSession.selectBookmark(
-                at: bookmarkSearchSession.filteredBookmarks.firstIndex { $0.url == url }
-            )
-            showBookmarkCandidates()
-        } else {
-            bookmarkSearchSession.selectBookmark(at: index)
+            guard let index = bookmarkSearchSession.results[list].firstIndex(where: {
+                $0.url == url
+            }) else { return }
+            operateBookmarkList(list, at: index, client: client)
         }
-        updateBookmarkPreview()
     }
 
     /// Shows the search text, the committed query and what is being typed,
@@ -5575,18 +5932,21 @@ final class InputController: IMKInputController {
         }
     }
 
-    /// After every key while searching: the list follows what is typed,
-    /// keys go to the panel only while nothing is being converted, and the
-    /// panel stays beside the conversion candidates
+    /// The conversions offered now are searched before one is chosen
+    private func followBookmarkSearchComposition() {
+        guard bookmarkSearchSession.isSearching else { return }
+        bookmarkSearchSession.setComposition(
+            inputBuffer,
+            conversions: Array(currentCandidates.prefix(Self.maximumCandidateCount))
+        )
+    }
+
+    /// After every key while searching: the lists follow what is typed,
+    /// keys are taken from the application only while nothing is being
+    /// converted, and the lists stay beside the conversion candidates
     private func updateBookmarkSearchPresentation() {
         guard bookmarkSearchSession.isActive else { return }
-        if bookmarkSearchSession.isSearching {
-            // The conversions offered now are searched before one is chosen
-            bookmarkSearchSession.setComposition(
-                inputBuffer,
-                conversions: Array(currentCandidates.prefix(Self.maximumCandidateCount))
-            )
-        }
+        followBookmarkSearchComposition()
         let capturesKeys = inputBuffer.isEmpty
         if capturesKeys, !PanelKeyCapture.bookmark.isCapturing {
             _ = PanelKeyCapture.bookmark.begin()
@@ -5598,35 +5958,55 @@ final class InputController: IMKInputController {
         updateBookmarkPreview()
     }
 
-    /// Moves the bookmark panel beside panels that opened after it, such as
-    /// the second panel of corrected candidates
+    /// Lays all the panels of the search out again after a conversion panel
+    /// opened, closed or changed its size, such as the second panel of
+    /// corrected candidates
     private func realignBookmarkPanel() {
         guard bookmarkSearchSession.isActive else { return }
+        followBookmarkSearchComposition()
         showBookmarkCandidates()
+        updateBookmarkPreview()
     }
 
     /// The URL the bookmark preview shows now, nil while it is closed
     private var bookmarkPreviewURL: URL?
 
-    /// The selected bookmark's page beside the panel, opened directly
-    /// without a search engine and without the default browser. While the
-    /// search text is converted, the preview belongs to the conversion
-    /// candidates, so it closes; no selection closes it too. Bookmarks and
-    /// history pages are previewed alike
+    /// What the preview keeps off during the search; empty otherwise
+    private var previewAvoidedFrames: [NSRect] {
+        bookmarkSearchSession.isActive
+            ? panelCoordinator.occupiedFrames + bookmarkInputFrames
+            : []
+    }
+
+    /// The selected page beside its list, opened directly without a search
+    /// engine and without the default browser. There is one preview for all
+    /// the panels: while the keys are in the conversion, it belongs to the
+    /// conversion candidates and is only moved. Bookmarks and history pages
+    /// are previewed alike
     private func updateBookmarkPreview() {
-        let bookmark = bookmarkSearchSession.selectedBookmark
         guard bookmarkSearchSession.isActive,
-              inputBuffer.isEmpty,
-              let bookmark,
+              bookmarkSearchSession.operatesLists,
+              let list = bookmarkSearchSession.activeList,
+              let bookmark = bookmarkSearchSession.selectedBookmark,
               let url = URL(string: bookmark.url),
               url.scheme?.lowercased() == "https",
-              let panelFrame = bookmarkPanel.visibleFrame else {
+              let panelFrame = bookmarkPanel.visibleFrame(of: list) else {
             closeBookmarkPreview()
+            if bookmarkSearchSession.isActive, !bookmarkSearchSession.operatesLists,
+               let conversionFrame = conversionPreviewFrame {
+                previewWindow.moveInformationPanel(
+                    beside: conversionFrame,
+                    avoiding: previewAvoidedFrames
+                )
+            }
             return
         }
-        // Only a new title loads a page; panels that moved move it only
+        // Only a new page is loaded; panels that moved move it only
         guard url != bookmarkPreviewURL else {
-            previewWindow.moveInformationPanel(beside: panelFrame)
+            previewWindow.moveInformationPanel(
+                beside: panelFrame,
+                avoiding: previewAvoidedFrames
+            )
             return
         }
         bookmarkPreviewURL = url
@@ -5638,7 +6018,8 @@ final class InputController: IMKInputController {
             showExternalInformation: true,
             presentsDefinitionPanel: false,
             presentsExternalInformationPanel: true,
-            beside: panelFrame
+            beside: panelFrame,
+            avoiding: previewAvoidedFrames
         )
     }
 
@@ -5663,6 +6044,7 @@ final class InputController: IMKInputController {
         // state ends
         bookmarkSearchSession.reset()
         bookmarkInsertionContext = nil
+        bookmarkConversionAnchor = nil
         // Another controller's open panel keeps its keys
         if Self.bookmarkPanelController === self
             || Self.bookmarkPanelController == nil {
@@ -5812,9 +6194,9 @@ final class InputController: IMKInputController {
             case .none:
                 NSSound.beep()
             }
-        case .previous, .backTab:
+        case .previous, .left, .backTab:
             moveMapPlaceSelection(by: -1)
-        case .next, .tab:
+        case .next, .right, .tab:
             moveMapPlaceSelection(by: 1)
         case .deleteBackward:
             if !mapSearchSession.query.isEmpty {
@@ -6192,6 +6574,10 @@ final class InputController: IMKInputController {
         guard let item = candidateFilterCoordinator.focusedItem else { return }
         if let neighbor = item.movedWithinRow(by: offset) {
             focusCandidateFilterItem(neighbor, client: sender)
+            return
+        }
+        if bookmarkSearchSession.isSearching {
+            crossBookmarkPanels(movingRight: offset > 0, client: sender)
             return
         }
         guard (offset < 0)
@@ -6621,6 +7007,7 @@ final class InputController: IMKInputController {
             }
             updateFuzzyCandidatesIfNeeded()
             showInputPreview(client: sender)
+            realignBookmarkPanel()
             presentationDuration = performanceClock.now - presentationStart
             // Letters ordinary conversion finds nothing for, as a sentence
             // with a number in it, are still converted live
@@ -6631,6 +7018,7 @@ final class InputController: IMKInputController {
         showPrimaryCandidatePanel(client: sender)
         updateFuzzyCandidatesIfNeeded()
         showInputPreview(client: sender)
+        realignBookmarkPanel()
         presentationDuration = performanceClock.now - presentationStart
         requestLiveConversion(client: sender)
     }
@@ -7419,6 +7807,7 @@ final class InputController: IMKInputController {
         )
         guard !fuzzyCandidateSession.isEmpty else {
             secondaryCandidatePanel.hide()
+            realignBookmarkPanel()
             return
         }
         showInitialFuzzyCandidates()
@@ -7440,16 +7829,17 @@ final class InputController: IMKInputController {
             showFuzzyCandidatesWithoutStandardCandidates(page)
             return
         }
+        secondaryCandidatePanel.onRowClick = fuzzyRowClickHandler(for: page)
         secondaryCandidatePanel.show(
             candidates: page.candidates,
-            selectedIndex: page.selectedIndex,
+            selectedIndex: highlightedConversionRow(page.selectedIndex),
             near: primaryCandidatePanel.frame,
             avoidingFrames: [primaryCandidatePanel.frame]
                 + primaryCandidatePanel.auxiliaryFrames,
             isAccented: false,
             prepareAnchor: prepareAnchorForSecondaryCandidatePanel
         )
-        // The second panel opens after the bookmark panel was placed
+        // The second panel opens after the bookmark lists were placed
         realignBookmarkPanel()
     }
 
@@ -7466,19 +7856,34 @@ final class InputController: IMKInputController {
             return
         }
         let spacing = secondaryCandidatePanel.spacingFromCandidatePanel
+        var top = inputFrame.minY - Self.candidatePanelAnchorSpacing
+        if bookmarkSearchSession.isSearching {
+            bookmarkConversionAnchor = inputFrame
+            // The lists beside it have the same top, and four rows
+            let rowsHeight = CandidatePanelItemStyle.height(
+                ofRows: Self.maximumCandidateCount
+            )
+            let bottom = top - rowsHeight
+                - (panelCoordinator.bookmarkListNeighbors?.captionHeight ?? 0)
+            if let visibleFrame = NSScreen.inputScreen(containing: inputFrame)?.visibleFrame,
+               bottom < visibleFrame.minY {
+                top = inputFrame.maxY + Self.candidatePanelAnchorSpacing + rowsHeight
+            }
+        }
+        secondaryCandidatePanel.onRowClick = fuzzyRowClickHandler(for: page)
         secondaryCandidatePanel.show(
             candidates: page.candidates,
-            selectedIndex: page.selectedIndex,
+            selectedIndex: highlightedConversionRow(page.selectedIndex),
             near: NSRect(
                 x: inputFrame.minX - spacing,
-                y: inputFrame.minY - Self.candidatePanelAnchorSpacing,
+                y: top,
                 width: 0,
                 height: 0
             ),
             avoidingFrames: [inputFrame],
             isAccented: false
         )
-        // The second panel opens after the bookmark panel was placed
+        // The second panel opens after the bookmark lists were placed
         realignBookmarkPanel()
     }
 
@@ -7777,16 +8182,17 @@ final class InputController: IMKInputController {
             showFuzzyCandidatesWithoutStandardCandidates(page)
             return
         }
+        secondaryCandidatePanel.onRowClick = fuzzyRowClickHandler(for: page)
         secondaryCandidatePanel.show(
             candidates: page.candidates,
-            selectedIndex: page.selectedIndex,
+            selectedIndex: highlightedConversionRow(page.selectedIndex),
             near: primaryCandidatePanel.frame,
             avoidingFrames: [primaryCandidatePanel.frame]
                 + primaryCandidatePanel.auxiliaryFrames,
             isAccented: false,
             prepareAnchor: prepareAnchorForSecondaryCandidatePanel
         )
-        // The second panel opens after the bookmark panel was placed
+        // The second panel opens after the bookmark lists were placed
         realignBookmarkPanel()
     }
 
@@ -8120,6 +8526,7 @@ final class InputController: IMKInputController {
                     languageCount: targets.count,
                     onLeft: destination.channel.extendsLeft
                 )
+                self.realignBookmarkPanel()
                 self.logTranslationDiagnostics("request from=\(direction.sourceIdentifier) targets=\(targets)")
                 let groups = try await AppleTranslationCandidateSource(
                     sourceIdentifier: direction.sourceIdentifier,
@@ -8135,6 +8542,7 @@ final class InputController: IMKInputController {
                 guard !groups.isEmpty else {
                     self.logTranslationDiagnostics("panel closed reason=\(result.languageCount == 0 ? "noInstalledPair" : "emptyResponse")")
                     self.hideTranslationCandidatePanels()
+                    self.realignBookmarkPanel()
                     return
                 }
                 let channel = destination.channel
@@ -8205,6 +8613,13 @@ final class InputController: IMKInputController {
         let visibleGroups = groups.map {
             $0.prefix(Self.maximumCandidateCount)
         }
+        // All the panels of the ⌥B search have the same top, so a row leads
+        // to the row beside it
+        let searchesBookmarks = bookmarkSearchSession.isSearching
+        let panelFrame = channel == .standard
+            ? primaryCandidatePanel.frame
+            : secondaryCandidatePanel.rowsFrame
+        let sourceFrame = searchesBookmarks ? panelFrame ?? sourceFrame : sourceFrame
         let shownCount = panelCoordinator.showTranslationCandidates(
             TranslationPanelContent.panels(
                 for: visibleGroups,
@@ -8214,13 +8629,22 @@ final class InputController: IMKInputController {
             },
             beside: sourceFrame,
             onLeft: channel.extendsLeft,
-            near: sourceFrame
+            near: sourceFrame,
+            onRowClick: searchesBookmarks
+                ? { [weak self] selection in
+                    self?.operateByClick { client in
+                        self?.operateTranslationCandidate(selection, client: client)
+                    }
+                    return true
+                }
+                : nil
         )
         translationCandidateSession.show(
             Array(visibleGroups.prefix(shownCount)),
             channel: channel,
             source: source
         )
+        realignBookmarkPanel()
     }
 
     private func hideTranslationCandidatePanels() {
@@ -8525,7 +8949,10 @@ final class InputController: IMKInputController {
     }
 
     private var selectedCandidateDeletionTarget: CandidateDeletionTarget? {
-        CandidateDeletionCommandPolicy.target(
+        // The candidate kept while the keys are in the ⌥B lists is not the
+        // one highlighted
+        guard !bookmarkSearchSession.operatesListsWhileComposing else { return nil }
+        return CandidateDeletionCommandPolicy.target(
             hasInput: !inputBuffer.isEmpty,
             hasStandardSelection: selectedCandidateIndex != nil,
             hasFuzzySelection: selectedFuzzyCandidateIndex != nil,
@@ -8730,12 +9157,16 @@ final class InputController: IMKInputController {
         let pageStart = pageRange.lowerBound
         let pageCandidates = Array(currentCandidateModels[pageRange])
         let clickSnapshot = currentInputSessionSnapshot()
+        let searchesBookmarks = bookmarkSearchSession.isSearching
+        if searchesBookmarks { bookmarkConversionAnchor = anchorFrame }
         primaryCandidatePanel.show(
             candidates: pageCandidates.map(\.displayText),
             alternateCommitIndicators: pageCandidates.map(
                 \.hasDistinctCommitText
             ),
-            selectedIndex: selectedCandidateIndex.map { $0 - pageStart },
+            selectedIndex: highlightedConversionRow(
+                selectedCandidateIndex.map { $0 - pageStart }
+            ),
             near: anchorFrame,
             isAccented: isAccentedInput,
             reservedRightWidth: isFilteringCandidates
@@ -8746,13 +9177,15 @@ final class InputController: IMKInputController {
                 ? secondaryCandidatePanel.panelWidth
                     + secondaryCandidatePanel.spacingFromCandidatePanel
                 : 0,
-            alignsToReservedTop: isFilteringCandidates,
+            alignsToReservedTop: isFilteringCandidates || searchesBookmarks,
+            neighbors: searchesBookmarks && dictionaryRegistrationSession == nil
+                ? panelCoordinator.bookmarkListNeighbors
+                : nil,
             onRowClick: { [weak self] row in
                 guard let self, let clickSnapshot,
                       self.primaryCandidatePanel.isVisible,
                       self.dictionaryRegistrationSession == nil,
                       !self.emojiWindow.isVisible,
-                      !self.bookmarkSearchSession.isActive,
                       !self.mapSearchSession.isActive,
                       let client = self.activeInputClient as? IMKTextInput,
                       self.inputSession.accepts(
@@ -8764,6 +9197,13 @@ final class InputController: IMKInputController {
                       self.currentCandidateModels.indices.contains(pageStart + row),
                       self.currentCandidateModels[pageStart + row] == pageCandidates[row]
                 else { return false }
+                // The search text is not committed by going to a candidate
+                if self.bookmarkSearchSession.isActive {
+                    self.operateByClick { client in
+                        self.operateStandardCandidate(at: pageStart + row, client: client)
+                    }
+                    return true
+                }
                 self.selectedFuzzyCandidateIndex = nil
                 self.selectedCandidateIndex = pageStart + row
                 return self.handleReturnKey(client: client)
@@ -8791,6 +9231,7 @@ final class InputController: IMKInputController {
                 .compactMap { $0 }
             emojiWindow.avoid(frames: frames)
         }
+        realignBookmarkPanel()
     }
 
     private func inputLocation(for sender: Any) -> NSRect {
@@ -10310,6 +10751,8 @@ final class InputController: IMKInputController {
             previewWindow.hide()
             return
         }
+        // The one preview is of the page selected in a list then
+        guard !bookmarkSearchSession.operatesListsWhileComposing else { return }
         let selectedCandidate = selectedCandidateIndex.flatMap { index in
             currentCandidates.indices.contains(index)
                 ? candidateDisplayValue(currentCandidates[index])
@@ -10369,6 +10812,7 @@ final class InputController: IMKInputController {
             symbolTipsWindow.hide()
             return
         }
+        guard !bookmarkSearchSession.operatesListsWhileComposing else { return }
         var anchorFrame = primaryCandidatePanel.visibleFrame
             ?? primaryCandidatePanel.frame
         if let inputClient = client() {
@@ -10393,7 +10837,19 @@ final class InputController: IMKInputController {
         )
     }
 
+    /// The panel a preview of a conversion candidate goes beside during the
+    /// ⌥B search
+    private var conversionPreviewFrame: NSRect? {
+        selectedFuzzyCandidateIndex == nil
+            ? primaryCandidatePanel.visibleFrame ?? secondaryCandidatePanel.visibleFrame
+            : secondaryCandidatePanel.visibleFrame ?? primaryCandidatePanel.visibleFrame
+    }
+
     private func previewAnchorFrame(base anchorFrame: NSRect) -> NSRect {
+        // Every panel of the search is avoided on its own
+        if bookmarkSearchSession.isActive {
+            return conversionPreviewFrame ?? anchorFrame
+        }
         var result = anchorFrame
         if let fuzzyFrame = secondaryCandidatePanel.visibleFrame {
             result = result.union(fuzzyFrame)
@@ -10410,10 +10866,6 @@ final class InputController: IMKInputController {
         }
         if let symbolTipsFrame = symbolTipsWindow.visibleFrame {
             result = result.union(symbolTipsFrame)
-        }
-        // The bookmark panel beside the candidates during a bookmark search
-        if let bookmarkFrame = bookmarkPanel.visibleFrame {
-            result = result.union(bookmarkFrame)
         }
         return result
     }
@@ -10463,6 +10915,9 @@ final class InputController: IMKInputController {
         let presentsExternal = Self.diagnosticConfiguration
             .presentsPanel(.externalInformationPanel)
         trace("externalLookup.start", sender: client(), detail: "candidate=\(candidate)")
+        // The preview is of the conversion from here on, not of a page of
+        // the ⌥B lists
+        bookmarkPreviewURL = nil
         let previewRequestID = previewWindow.show(
             url: url,
             panelTitle: url?.host ?? "外部情報",
@@ -10472,7 +10927,8 @@ final class InputController: IMKInputController {
             showExternalInformation: externalLookupEnabled,
             presentsDefinitionPanel: presentsDictionary,
             presentsExternalInformationPanel: presentsExternal,
-            beside: anchorFrame
+            beside: anchorFrame,
+            avoiding: previewAvoidedFrames
         )
         if presentsExternal {
             trace("externalPanel.show", sender: client())

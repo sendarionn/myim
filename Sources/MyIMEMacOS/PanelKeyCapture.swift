@@ -6,6 +6,10 @@ import os
 enum PanelKeyCommand: Equatable {
     case previous
     case next
+    /// The left and right arrows of panels that tell them from up and down;
+    /// the others take them as `previous` and `next`
+    case left
+    case right
     /// Tab and Shift+Tab, told apart from the arrows for panels where Tab
     /// also starts a conversion
     case tab
@@ -34,6 +38,17 @@ final class PanelKeyCapture {
         (kVK_ANSI_KeypadEnter, 0, .apply),
         (kVK_Escape, 0, .cancel)
     ]
+
+    /// The same keys with left and right told apart from up and down
+    private static func directional(_ keys: [Key]) -> [Key] {
+        keys.map { key in
+            switch key.keyCode {
+            case kVK_LeftArrow: (key.keyCode, key.modifiers, .left)
+            case kVK_RightArrow: (key.keyCode, key.modifiers, .right)
+            default: key
+            }
+        }
+    }
 
     /// Key codes of every captured key, for events that still arrive
     static let capturedKeyCodes: Set<UInt16> = Set(
@@ -68,11 +83,11 @@ final class PanelKeyCapture {
     )
 
     /// Backspace edits the search text, and must not delete the document's
-    /// text while formats are listed either
+    /// text; left and right go across the two lists
     static let bookmark = PanelKeyCapture(
         category: "bookmark",
         signature: 0x4D_59_42_4D,
-        keys: navigationKeys + [(kVK_Delete, 0, .deleteBackward)],
+        keys: directional(navigationKeys + [(kVK_Delete, 0, .deleteBackward)]),
         handler: { InputController.handleBookmarkPanelCommand($0) }
     )
 

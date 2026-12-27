@@ -17,6 +17,12 @@ final class SecondaryCandidatePanelController {
             : panel.frame
     }
 
+    /// The rows alone, without the guide
+    var rowsFrame: NSRect? { panel.isVisible ? panel.frame : nil }
+
+    /// Given the row clicked; without it a click does nothing
+    var onRowClick: ((Int) -> Void)?
+
     var isVisible: Bool { panel.isVisible }
     var panelWidth: CGFloat { panel.frame.width }
     var spacingFromCandidatePanel: CGFloat { Self.spacing }
@@ -192,11 +198,19 @@ final class SecondaryCandidatePanelController {
         for (index, fuzzyCandidate) in candidates.enumerated() {
             guard let row = stackView.arrangedSubviews[index]
                 as? CandidatePanelRowView else { continue }
+            row.onClick = onRowClick.map { handler in { handler(index) } }
             row.setFixedSize(width: width, height: Self.itemHeight)
             row.configure(
                 text: fuzzyCandidate.storageText,
                 isSelected: index == selectedIndex
             )
+        }
+    }
+
+    /// Highlights a row of the page shown without moving the panel
+    func select(index: Int) {
+        for (row, view) in stackView.arrangedSubviews.enumerated() {
+            (view as? CandidatePanelRowView)?.updateSelection(row == index)
         }
     }
 

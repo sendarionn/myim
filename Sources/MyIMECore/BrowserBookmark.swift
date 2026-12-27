@@ -5,7 +5,7 @@ public struct BrowserBookmark: Equatable, Hashable, Sendable {
     public let url: String
     public let folderPath: String
     public let profile: String
-    /// False for a page found only in the browsing history
+    /// False for a page of the browsing history, bookmarked or not
     public let isBookmarked: Bool
     /// When the page was last visited, from the browsing history
     public let lastVisitDate: Date?

@@ -1,49 +1,95 @@
 import AppKit
 import MyIMECore
 
-/// The ⌥B search's own panel: the bookmarks and history pages found, each
-/// with the icon of its kind left of its title. It stays shown while the
-/// search text is typed and converted
+/// The two lists of the ⌥B search: the bookmarks found and the history
+/// pages found, each in a panel of its own with the icon of its kind left
+/// of the titles. Both stay shown while the search text is typed and
+/// converted, and open and close together
 final class BookmarkPanelController {
-    private let listPanel = CandidatePanelController()
-    private static let spacing: CGFloat = 8
-
-    var onListSelectionChanged: ((Int?) -> Void)? {
-        get { listPanel.onSelectionChanged }
-        set { listPanel.onSelectionChanged = newValue }
+    struct Content {
+        var rows: [String]
+        var icons: [CandidateRowIcon?]
+        var caption: String?
+        var selectedIndex: Int?
+        var reservesEmptyRow: Bool
+        var onRowClick: (Int) -> Void
     }
 
-    var isVisible: Bool { listPanel.isVisible }
+    /// What the lists need, known before they are shown
+    struct Size: Equatable {
+        var widths: BrowserSearchLists<CGFloat>
+        var captionHeight: CGFloat
+    }
 
-    /// The panel, which the preview and other panels avoid
-    var visibleFrame: NSRect? { listPanel.visibleFrame }
+    private let panels = BrowserSearchLists(
+        bookmarks: CandidatePanelController(),
+        history: CandidatePanelController()
+    )
+    /// What the lists on screen need, kept for the conversion panels that
+    /// leave room for them
+    private(set) var size: Size?
 
-    /// `occupiedFrame` is what the conversion panels cover now; without it
-    /// the list opens below the input position as the candidates do
-    func showList(
-        candidates: [String],
-        icons: [CandidateRowIcon?] = [],
-        caption: String? = nil,
-        selectedIndex: Int?,
-        reservesEmptyRow: Bool = false,
-        near anchorFrame: NSRect,
-        beside occupiedFrame: NSRect?
-    ) {
-        listPanel.show(
-            candidates: candidates,
-            rowIcons: icons,
-            selectedIndex: selectedIndex,
-            near: anchorFrame,
-            caption: caption,
-            reservesEmptyRow: reservesEmptyRow
+    /// The list with its caption, which other panels avoid
+    func visibleFrame(of list: BrowserSearchList) -> NSRect? {
+        panels[list].visibleFrame
+    }
+
+    /// The rows of the list alone
+    func rowsFrame(of list: BrowserSearchList) -> NSRect? {
+        panels[list].isVisible ? panels[list].frame : nil
+    }
+
+    var visibleFrames: [NSRect] {
+        BrowserSearchList.allCases.compactMap(visibleFrame(of:))
+    }
+
+    func measure(_ contents: BrowserSearchLists<Content>) -> Size {
+        let sizes = BrowserSearchList.allCases.map {
+            panels[$0].measure(
+                candidates: contents[$0].rows,
+                rowIcons: contents[$0].icons,
+                caption: contents[$0].caption
+            )
+        }
+        return Size(
+            widths: BrowserSearchLists(bookmarks: sizes[0].width, history: sizes[1].width),
+            captionHeight: sizes.map(\.captionHeight).max() ?? 0
         )
-        if let occupiedFrame {
-            listPanel.placeBeside(occupiedFrame, spacing: Self.spacing)
+    }
+
+    func show(
+        _ contents: BrowserSearchLists<Content>,
+        size: Size,
+        at placements: BrowserSearchLists<CandidatePanelPlacement>,
+        near inputFrame: NSRect
+    ) {
+        self.size = size
+        // The list moving out of the other's way goes first
+        let bookmarksEnd = placements.bookmarks.topLeft.x + placements.bookmarks.maximumWidth
+        let historyGoesFirst = rowsFrame(of: .history).map { bookmarksEnd > $0.minX } ?? false
+        for list in historyGoesFirst
+            ? [BrowserSearchList.history, .bookmarks]
+            : [.bookmarks, .history] {
+            let content = contents[list]
+            panels[list].show(
+                candidates: content.rows,
+                rowIcons: content.icons,
+                selectedIndex: content.selectedIndex,
+                near: inputFrame,
+                caption: content.caption,
+                reservesEmptyRow: content.reservesEmptyRow,
+                placement: placements[list],
+                // A message is a row too, but nothing to select
+                onRowClick: { row in
+                    content.onRowClick(row)
+                    return true
+                }
+            )
         }
     }
 
     func hide() {
-        listPanel.onSelectionChanged = nil
-        listPanel.hide()
+        size = nil
+        BrowserSearchList.allCases.forEach { panels[$0].hide() }
     }
 }
