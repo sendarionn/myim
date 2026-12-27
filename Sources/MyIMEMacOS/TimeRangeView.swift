@@ -343,6 +343,12 @@ final class TimeRangeView: NSView {
 
     private func drawRail() {
         let rail = railRect
+        let ticks = tickMarks()
+        // Below the rail, so that only the part outside it shows
+        for tick in ticks where tick.isEndpoint {
+            guard let label = tick.label else { continue }
+            drawTickLabelBacking(label, atX: x(forMinutes: tick.minutes))
+        }
         panelBackgroundColor.setFill()
         NSBezierPath(rect: rail).fill()
         if state.mode == .range, state.end > state.start {
@@ -366,7 +372,6 @@ final class TimeRangeView: NSView {
             border.stroke()
         }
 
-        let ticks = tickMarks()
         for tick in ticks where !tick.isEndpoint {
             let tickX = x(forMinutes: tick.minutes)
             drawTickLine(atX: tickX, label: tick.label)
@@ -377,7 +382,7 @@ final class TimeRangeView: NSView {
         }
         for tick in ticks {
             guard let label = tick.label else { continue }
-            drawTickLabel(label, atX: x(forMinutes: tick.minutes), isEndpoint: tick.isEndpoint)
+            drawTickLabel(label, atX: x(forMinutes: tick.minutes))
         }
         for handle in Handle.allCases where showsKnob(handle) {
             drawKnobHitArea(handle)
@@ -526,15 +531,26 @@ final class TimeRangeView: NSView {
         )
     }
 
-    private func drawTickLabel(_ label: String, atX x: CGFloat, isEndpoint: Bool) {
-        var attributes: [NSAttributedString.Key: Any] = [
+    private func drawTickLabel(_ label: String, atX x: CGFloat) {
+        let attributes: [NSAttributedString.Key: Any] = [
             .font: tickFont,
             .foregroundColor: NSColor.white.withAlphaComponent(0.82)
         ]
-        if isEndpoint {
-            attributes[.strokeColor] = panelBackgroundColor
-            attributes[.strokeWidth] = -3
-        }
+        let rect = labelRect(label, atX: x)
+        (label as NSString).draw(at: rect.origin, withAttributes: attributes)
+    }
+
+    /// The endpoint labels extend past the rail onto the transparent panel.
+    /// The rail's color behind and around their glyphs keeps them readable on
+    /// any background without thinning the label drawn on top
+    private func drawTickLabelBacking(_ label: String, atX x: CGFloat) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: tickFont,
+            .foregroundColor: panelBackgroundColor,
+            .strokeColor: panelBackgroundColor,
+            // Percent of the font size; a negative width also fills the glyphs
+            .strokeWidth: -20
+        ]
         let rect = labelRect(label, atX: x)
         (label as NSString).draw(at: rect.origin, withAttributes: attributes)
     }
