@@ -34,15 +34,15 @@ struct BracketPairRankingTests {
         var history = CandidateSelectionHistory()
         #expect(brackets("]", history) == ["」", "］", "』", "】"])
         history.record("【", reading: "[")
-        // The defined first stays first, as it does for any symbol key
-        #expect(brackets("]", history) == ["」", "】", "］", "』"])
+        // Even the defined first gives way to the pair chosen
+        #expect(brackets("]", history) == ["】", "」", "］", "』"])
     }
 
     @Test
     func aClosingBracketChosenRanksItsOpeningBracket() {
         var history = CandidateSelectionHistory()
         history.record("』", reading: "]")
-        #expect(brackets("[", history) == ["「", "『", "［", "【"])
+        #expect(brackets("[", history) == ["『", "「", "［", "【"])
     }
 
     /// The pair chosen last comes first, whichever side it was chosen on
@@ -51,11 +51,11 @@ struct BracketPairRankingTests {
         var history = CandidateSelectionHistory()
         history.record("【", reading: "[")
         history.record("』", reading: "]")
-        #expect(brackets("[", history) == ["「", "『", "【", "［"])
+        #expect(brackets("[", history) == ["『", "【", "「", "［"])
         history.record("】", reading: "]")
-        #expect(brackets("[", history) == ["「", "【", "『", "［"])
+        #expect(brackets("[", history) == ["【", "『", "「", "［"])
         history.record("［", reading: "[")
-        #expect(brackets("]", history) == ["」", "］", "】", "』"])
+        #expect(brackets("]", history) == ["］", "】", "』", "」"])
     }
 
     @Test
@@ -76,7 +76,7 @@ struct BracketPairRankingTests {
             CandidateSelectionHistory.self,
             from: JSONEncoder().encode(history)
         )
-        #expect(brackets("]", restored) == ["」", "』", "］", "】"])
+        #expect(brackets("]", restored) == ["』", "」", "］", "】"])
     }
 
     // MARK: Ordinary conversion

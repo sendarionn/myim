@@ -55,10 +55,7 @@ public struct SpecialConversionCandidateResult: Equatable, Sendable {
             ).map { candidates[$0] }
         case .selectionHistoryAfterFirst:
             guard let first = candidates.first else { return [] }
-            var seen = Set([first.storageText])
-            let rest = candidates.dropFirst().filter {
-                seen.insert($0.storageText).inserted
-            }
+            let rest = Array(candidates.dropFirst())
             return [first] + CandidateRecencyOrderer.orderedIndices(
                 rest.map(\.storageText),
                 ranks: recencyRanks
@@ -68,6 +65,10 @@ public struct SpecialConversionCandidateResult: Equatable, Sendable {
 }
 
 public struct SpecialConversionCandidateSource: Sendable {
+    /// Keys typed as `、`, `。` and `ー` in running Japanese, whose first
+    /// candidate must not move; every other symbol follows the history
+    private static let inputsKeepingFirstSymbol: Set<String> = [",", ".", "-"]
+
     public init() {}
 
     public func result(
@@ -166,13 +167,20 @@ public struct SpecialConversionCandidateSource: Sendable {
 
         let symbols = JapaneseSymbolConverter.candidates(for: input)
         if !symbols.isEmpty {
+            // An extension may offer a symbol already defined
+            var seen = Set<String>()
+            let candidates = (makeCandidates(
+                symbols,
+                source: { _ in .specialConversion },
+                reading: input
+            ) + javaScript).filter {
+                seen.insert($0.storageText).inserted
+            }
             return SpecialConversionCandidateResult(
-                candidates: makeCandidates(
-                    symbols,
-                    source: { _ in .specialConversion },
-                    reading: input
-                ) + javaScript,
-                ordering: .selectionHistoryAfterFirst,
+                candidates: candidates,
+                ordering: Self.inputsKeepingFirstSymbol.contains(input)
+                    ? .selectionHistoryAfterFirst
+                    : .selectionHistory,
                 showsSymbolTips: true
             )
         }
