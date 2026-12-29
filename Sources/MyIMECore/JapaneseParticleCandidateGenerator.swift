@@ -17,7 +17,7 @@ public enum JapaneseParticleCandidateGenerator {
     // 選定根拠はdocs/JAPANESE_PARTICLE_SOURCES.mdを参照
     /// Runtime dictionaries do not retain POS data, so connections are
     /// judged from how the candidate is written
-    private enum ConnectionRule: Equatable, Sendable {
+    private enum WordCondition: Equatable, Sendable {
         /// Kanji and katakana only, as nouns are written
         case nounLikeByScript
         /// Nouns and na-adjective stems such as 学生 and 便利, and
@@ -33,23 +33,27 @@ public enum JapaneseParticleCandidateGenerator {
     private struct Particle: Sendable {
         let reading: String
         let text: String
-        let leadingConnection: ConnectionRule?
+        let leadingConnection: WordCondition?
         /// The words this ending may follow; nil joins any word
-        let trailingConnection: ConnectionRule?
+        let trailingConnection: WordCondition?
         let minimumStemLength: Int
+        /// Whether は and も may follow, as in については
+        let takesTopicParticle: Bool
 
         init(
             reading: String,
             text: String,
-            leadingConnection: ConnectionRule? = nil,
-            trailingConnection: ConnectionRule? = nil,
-            minimumStemLength: Int = 2
+            leadingConnection: WordCondition? = nil,
+            trailingConnection: WordCondition? = nil,
+            minimumStemLength: Int = 2,
+            takesTopicParticle: Bool = false
         ) {
             self.reading = reading
             self.text = text
             self.leadingConnection = leadingConnection
             self.trailingConnection = trailingConnection
             self.minimumStemLength = minimumStemLength
+            self.takesTopicParticle = takesTopicParticle
         }
     }
 
@@ -97,8 +101,8 @@ public enum JapaneseParticleCandidateGenerator {
         Particle(reading: "wotsuujite", text: "を通じて"),
         Particle(reading: "wotooshite", text: "を通して"),
         Particle(reading: "nikurabete", text: "に比べて"),
-        Particle(reading: "nikanshite", text: "に関して"),
-        Particle(reading: "nitaisite", text: "に対して"),
+        Particle(reading: "nikanshite", text: "に関して", takesTopicParticle: true),
+        Particle(reading: "nitaishite", text: "に対して", takesTopicParticle: true),
         Particle(reading: "nitsurete", text: "につれて"),
         Particle(reading: "womegutte", text: "をめぐって"),
         Particle(
@@ -109,20 +113,23 @@ public enum JapaneseParticleCandidateGenerator {
         Particle(
             reading: "nitsuite",
             text: "について",
-            trailingConnection: .nounPhraseByScript
+            trailingConnection: .nounPhraseByScript,
+            takesTopicParticle: true
         ),
         Particle(reading: "notameni", text: "のために"),
-        Particle(reading: "niyotte", text: "によって"),
-        Particle(reading: "nioite", text: "において"),
+        Particle(reading: "niyotte", text: "によって", takesTopicParticle: true),
+        Particle(reading: "nioite", text: "において", takesTopicParticle: true),
         Particle(
             reading: "nitotte",
             text: "にとって",
-            trailingConnection: .nounPhraseByScript
+            trailingConnection: .nounPhraseByScript,
+            takesTopicParticle: true
         ),
         Particle(
             reading: "toshite",
             text: "として",
-            trailingConnection: .nounPhraseByScript
+            trailingConnection: .nounPhraseByScript,
+            takesTopicParticle: true
         ),
         Particle(reading: "woukete", text: "を受けて"),
         Particle(reading: "nitsuki", text: "につき"),
@@ -170,6 +177,27 @@ public enum JapaneseParticleCandidateGenerator {
             trailingConnection: .iAdjective
         )
     ]
+
+    /// は and も joined once to the expressions that take them; the word
+    /// before must be a noun phrase whichever the expression is
+    private static let topicExpressions: [Particle] = particles
+        .filter(\.takesTopicParticle)
+        .flatMap { expression in
+            [("ha", "は"), ("mo", "も")].map { reading, text in
+                Particle(
+                    reading: expression.reading + reading,
+                    text: expression.text + text,
+                    trailingConnection: .nounPhraseByScript,
+                    minimumStemLength: expression.minimumStemLength
+                )
+            }
+        }
+
+    /// Longer readings first, with the combined expressions after the
+    /// single ones
+    private static let orderedParticles =
+        particles.sorted { $0.reading.count > $1.reading.count }
+        + topicExpressions.sorted { $0.reading.count > $1.reading.count }
 
     public static func candidates(
         for input: String,
@@ -263,9 +291,6 @@ public enum JapaneseParticleCandidateGenerator {
             }
         }
 
-        let orderedParticles = particles.sorted {
-            $0.reading.count > $1.reading.count
-        }
         for particle in orderedParticles {
             guard results.count < limit else { break }
             if input.hasSuffix(particle.reading) {
@@ -290,7 +315,7 @@ public enum JapaneseParticleCandidateGenerator {
     private static func allowsConnection(
         _ candidate: String,
         reading: String,
-        rule: ConnectionRule,
+        rule: WordCondition,
         adjectiveDictionary: JapaneseAdjectiveDictionary
     ) -> Bool {
         guard !candidate.isEmpty else { return false }

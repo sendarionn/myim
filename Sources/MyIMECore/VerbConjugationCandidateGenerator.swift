@@ -114,210 +114,24 @@ public struct VerbConjugationDictionary: Sendable {
 ///
 /// Verbs written in plain kana are left to the automatic kana candidates
 public struct VerbConjugationCandidateGenerator: Sendable {
-    private struct FollowingExpression: Sendable {
-        let requiredVerbForm: VerbConjugationForm
-        let readingSuffix: String
-        let surfaceSuffix: String
-        /// Bare 連用形 and 終止形 of a dictionary verb are dictionary words
-        /// themselves, so only verbs derived here are generated bare
-        let derivedOnly: Bool
-        /// Readings such as `-sou` and `-you` are also common nouns, so
-        /// these forms are offered for common verbs only
-        let maximumCost: Int?
-        /// The verb classes the expression joins; nil joins every class
-        let classes: Set<VerbConjugationClass>?
-
-        init(
-            _ readingSuffix: String,
-            _ surfaceSuffix: String,
-            requiring requiredVerbForm: VerbConjugationForm,
-            derivedOnly: Bool = false,
-            maximumCost: Int? = nil,
-            classes: Set<VerbConjugationClass>? = nil
-        ) {
-            self.requiredVerbForm = requiredVerbForm
-            self.readingSuffix = readingSuffix
-            self.surfaceSuffix = surfaceSuffix
-            self.derivedOnly = derivedOnly
-            self.maximumCost = maximumCost
-            self.classes = classes
-        }
-
-        func allows(_ entry: VerbConjugationDictionary.Entry) -> Bool {
-            (maximumCost.map { entry.cost < $0 } ?? true)
-                && (classes?.contains(entry.conjugationClass) ?? true)
-        }
-
-        var isBareContinuative: Bool {
-            readingSuffix.isEmpty && requiredVerbForm == .continuative
-        }
-    }
-
-    private enum AuxiliaryVerbID: Sendable {
-        case iru
-        case shimau
-        case oku
-        case miru
-    }
-
-    /// A hiragana auxiliary joined after the テ形 of the preceding verb
-    private struct AuxiliaryVerbRule: Sendable {
-        let id: AuxiliaryVerbID
-        let reading: String
-        let surface: String
-        let conjugationClass: VerbConjugationClass
-        let requiredPrecedingForm: VerbConjugationForm
-    }
-
-    private struct AuxiliaryCompound: Sendable {
-        let entry: VerbConjugationDictionary.Entry
-        let finalAuxiliary: AuxiliaryVerbID
-        let base: InflectionBaseIdentity
-    }
-
-    private struct ResolvedVerbForm: Sendable {
-        let reading: String
-        let surface: String
-        let cost: Int
-        let base: InflectionBaseIdentity
-    }
-
     private struct CompoundVerb: Sendable {
         let entry: VerbConjugationDictionary.Entry
         let base: InflectionBaseIdentity
     }
 
-    private struct VerbFormCacheKey: Hashable, Sendable {
-        let reading: String
-        let form: VerbConjugationForm
-    }
-
-    private static let auxiliaryVerbRules: [AuxiliaryVerbRule] = [
-        AuxiliaryVerbRule(
-            id: .iru, reading: "iru", surface: "いる",
-            conjugationClass: .ichidan, requiredPrecedingForm: .te
-        ),
-        AuxiliaryVerbRule(
-            id: .shimau, reading: "shimau", surface: "しまう",
-            conjugationClass: .godan, requiredPrecedingForm: .te
-        ),
-        AuxiliaryVerbRule(
-            id: .oku, reading: "oku", surface: "おく",
-            conjugationClass: .godan, requiredPrecedingForm: .te
-        ),
-        AuxiliaryVerbRule(
-            id: .miru, reading: "miru", surface: "みる",
-            conjugationClass: .ichidan, requiredPrecedingForm: .te
-        )
-    ]
-
-    /// 希望を表す「たい」と、その形容詞型の活用
-    private static let desireInflections: [FollowingExpression] = [
-        FollowingExpression("takunakatta", "たくなかった", requiring: .continuative),
-        FollowingExpression("takereba", "たければ", requiring: .continuative),
-        FollowingExpression("takunai", "たくない", requiring: .continuative),
-        FollowingExpression("takatta", "たかった", requiring: .continuative),
-        FollowingExpression("takute", "たくて", requiring: .continuative),
-        FollowingExpression("tai", "たい", requiring: .continuative)
-    ]
-
-    /// 「たい」の活用ではなく「たく + なる」で構成される表現
-    private static let desireChanges: [FollowingExpression] = [
-        FollowingExpression("takunaranai", "たくならない", requiring: .continuative),
-        FollowingExpression("takunatta", "たくなった", requiring: .continuative),
-        FollowingExpression("takunaru", "たくなる", requiring: .continuative)
-    ]
-
-    private static let otherFollowings: [FollowingExpression] = [
-        FollowingExpression("", "", requiring: .continuative, derivedOnly: true),
-        // 記録し and 記録する of a noun taking する are no dictionary words
-        // of their own
-        FollowingExpression("", "", requiring: .continuative, classes: [.suru]),
-        FollowingExpression("", "", requiring: .terminal, classes: [.suru]),
-        // 命令形 of する: しろ after the 未然形 し and せよ after せ; other
-        // classes form their imperative differently
-        FollowingExpression("ro", "ろ", requiring: .negative, classes: [.suru]),
-        FollowingExpression("yo", "よ", requiring: .beforeZu, classes: [.suru]),
-        FollowingExpression("", "", requiring: .terminal, derivedOnly: true),
-        FollowingExpression("", "", requiring: .te),
-        FollowingExpression("", "", requiring: .past),
-        FollowingExpression("masendeshita", "ませんでした", requiring: .continuative),
-        FollowingExpression("masu", "ます", requiring: .continuative),
-        FollowingExpression("mashita", "ました", requiring: .continuative),
-        FollowingExpression("masen", "ません", requiring: .continuative),
-        FollowingExpression("nagara", "ながら", requiring: .continuative),
-        FollowingExpression("mashou", "ましょう", requiring: .continuative),
-        FollowingExpression("masuka", "ますか", requiring: .continuative),
-        FollowingExpression(
-            "",
-            "",
-            requiring: .volitional,
-            maximumCost: commonVerbCost
-        ),
-        FollowingExpression(
-            "ka",
-            "か",
-            requiring: .volitional,
-            maximumCost: commonVerbCost
-        ),
-        FollowingExpression(
-            "nakerebanaranai",
-            "なければならない",
-            requiring: .negative
-        ),
-        FollowingExpression("nakutemoii", "なくてもいい", requiring: .negative),
-        FollowingExpression(
-            "nakunarimashita",
-            "なくなりました",
-            requiring: .negative
-        ),
-        FollowingExpression(
-            "nakunarimasu",
-            "なくなります",
-            requiring: .negative
-        ),
-        FollowingExpression("nakunatta", "なくなった", requiring: .negative),
-        FollowingExpression("nakunatte", "なくなって", requiring: .negative),
-        FollowingExpression("nakunaru", "なくなる", requiring: .negative),
-        FollowingExpression("beki", "べき", requiring: .beforeBeki),
-        FollowingExpression("kamoshirenai", "かもしれない", requiring: .terminal),
-        FollowingExpression("kotogaaru", "ことがある", requiring: .past),
-        FollowingExpression("nai", "ない", requiring: .negative),
-        FollowingExpression("nakatta", "なかった", requiring: .negative),
-        FollowingExpression("nakereba", "なければ", requiring: .negative),
-        FollowingExpression("nakute", "なくて", requiring: .negative),
-        FollowingExpression("naide", "ないで", requiring: .negative),
-        FollowingExpression("zu", "ず", requiring: .beforeZu),
-        FollowingExpression("zuni", "ずに", requiring: .beforeZu),
-        FollowingExpression("ba", "ば", requiring: .conditional),
-        FollowingExpression("ra", "ら", requiring: .past),
-        FollowingExpression("ri", "り", requiring: .past),
-        FollowingExpression("na", "な", requiring: .terminal),
-        FollowingExpression("node", "ので", requiring: .terminal),
-        FollowingExpression("kara", "から", requiring: .terminal),
-        FollowingExpression("kedo", "けど", requiring: .terminal),
-        FollowingExpression("keredo", "けれど", requiring: .terminal)
-    ]
-
-    /// Expressions joined directly to the テ形 rather than conjugated
-    /// auxiliary verbs
-    private static let teFollowings: [FollowingExpression] = [
-        ("mo", "も"), ("kara", "から"),
-        ("moii", "もいい"), ("hanaranai", "はならない"), ("aru", "ある")
-    ].map { FollowingExpression($0.0, $0.1, requiring: .te) }
-
     private static let maximumBareContinuativeCandidates = 1
 
     /// Mozc costs of everyday verbs such as 行く and 書く stay below this,
     /// while 脱す and 議す, whose 意向形 read like 脱走 and 偽装, do not
-    private static let commonVerbCost = 4500
+    static let commonVerbCost = 4500
+
+    /// The place of words joined after a テ形 among candidates of the same
+    /// cost, between derived verbs and compounds
+    static let auxiliaryStage = 2
 
     /// Verbs of one reading within this cost of the most common one join
     /// compounds such as 書き込む and 描き込む
     private static let compoundHeadCostRange = 1000
-
-    private static let followingExpressions =
-        desireChanges + desireInflections + otherFollowings + teFollowings
 
     private static let voiceReverseRules: [VoiceReverseRule] = {
         var rules: [VoiceReverseRule] = []
@@ -411,189 +225,105 @@ public struct VerbConjugationCandidateGenerator: Sendable {
     public func generatedCandidates(
         for input: String
     ) -> [GeneratedInflectionCandidate] {
+        let groups = candidateGroups(for: input)
+        return groups.verbs + groups.adjectives
+    }
+
+    /// The candidates as `verbs`, and those that conjugate as an i-adjective
+    /// after the verb, such as 読みやすい and 読んでほしい, as `adjectives`,
+    /// which follow the dictionary adjectives of the same reading
+    func candidateGroups(
+        for input: String
+    ) -> (
+        verbs: [GeneratedInflectionCandidate],
+        adjectives: [GeneratedInflectionCandidate]
+    ) {
+        struct Record {
+            var cost: Int
+            var stage: Int
+            let order: Int
+            var bases: Set<InflectionBaseIdentity>
+            var isAdjectival: Bool
+        }
         let reading = RomajiCanonicalizer.canonicalInput(from: input)
-        var costs: [
-            String: (cost: Int, order: Int, bases: Set<InflectionBaseIdentity>)
-        ] = [:]
-        var bareContinuatives: [
-            (surface: String, cost: Int, base: InflectionBaseIdentity)
-        ] = []
-        var primaryVerbFormCache: [VerbFormCacheKey: [ResolvedVerbForm]] = [:]
-        func record(
-            _ candidate: String,
-            cost: Int,
-            base: InflectionBaseIdentity
-        ) {
-            let order = costs[candidate]?.order ?? costs.count
-            var bases = costs[candidate]?.bases ?? []
-            bases.insert(base)
-            costs[candidate] = (
-                min(cost, costs[candidate]?.cost ?? .max),
-                order,
-                bases
-            )
-        }
-        for following in Self.followingExpressions
-        where !following.derivedOnly
-            && reading.hasSuffix(following.readingSuffix) {
-            let formReading = String(
-                reading.dropLast(following.readingSuffix.count)
-            )
-            guard !formReading.isEmpty else { continue }
-            for baseReading in Self.baseReadings(
-                forming: formReading,
-                as: following.requiredVerbForm
-            ) {
-                let kanaReading = RomajiConverter().hiragana(from: baseReading)
-                for entry in dictionary.entries(for: baseReading)
-                where entry.surface != kanaReading && following.allows(entry) {
-                    guard let conjugated = Self.conjugate(
-                        entry,
-                        to: following.requiredVerbForm
-                    ), conjugated.reading == formReading else { continue }
-                    record(
-                        conjugated.surface + following.surfaceSuffix,
-                        cost: entry.cost,
-                        base: Self.baseIdentity(for: entry)
-                    )
-                }
+        var records: [String: Record] = [:]
+        func record(_ text: String, _ word: ConnectedForm, isAdjectival: Bool) {
+            guard var existing = records[text] else {
+                records[text] = Record(
+                    cost: word.cost,
+                    stage: word.stage,
+                    order: records.count,
+                    bases: [word.base],
+                    isAdjectival: isAdjectival
+                )
+                return
             }
+            existing.cost = min(existing.cost, word.cost)
+            existing.stage = min(existing.stage, word.stage)
+            existing.bases.insert(word.base)
+            existing.isAdjectival = existing.isAdjectival && isAdjectival
+            records[text] = existing
         }
-        // A passive or causative verb is an ichidan verb, so it takes the
-        // same expressions after the same ichidan forms
-        for following in Self.followingExpressions
-        where reading.hasSuffix(following.readingSuffix) {
-            let formReading = String(
-                reading.dropLast(following.readingSuffix.count)
-            )
-            let formEnding = Self.nonGodanEnding(
-                .ichidan,
-                following.requiredVerbForm
-            ).reading
-            guard formReading.hasSuffix(formEnding) else { continue }
-            let derivedReading = String(
-                formReading.dropLast(formEnding.count)
-            ) + "ru"
-            for rule in Self.voiceReverseRules
-            where derivedReading.hasSuffix(rule.derivedEnding) {
-                let baseReading = String(
-                    derivedReading.dropLast(rule.derivedEnding.count)
-                ) + rule.baseEnding
-                for entry in dictionary.entries(for: baseReading)
-                where entry.conjugationClass == rule.conjugationClass
-                    && following.allows(entry)
-                    && Self.allowsDerivation(entry, rule: rule) {
-                    guard let derived = Self.derive(entry, as: rule.voice),
-                          let conjugated = Self.conjugate(
-                            derived,
-                            to: following.requiredVerbForm
-                          ),
-                          conjugated.reading == formReading else { continue }
-                    // A potential form such as 買える reads like the ichidan
-                    // verb 変える, whose own forms stay ahead of it
-                    let cost = rule.voice == .potential
-                        ? entry.cost + Self.commonVerbCost
-                        : entry.cost
-                    if following.isBareContinuative {
-                        bareContinuatives.append((
-                            conjugated.surface,
-                            cost,
-                            Self.baseIdentity(for: entry)
-                        ))
-                    } else {
-                        record(
-                            conjugated.surface + following.surfaceSuffix,
-                            cost: cost,
-                            base: Self.baseIdentity(for: entry)
-                        )
-                    }
-                }
-            }
-        }
-        // Auxiliary verbs joined after a テ形 conjugate as ordinary
-        // verbs. Only しまう -> いる may form a second auxiliary level
-        for following in Self.followingExpressions
-        where reading.hasSuffix(following.readingSuffix) {
-            let formReading = String(
-                reading.dropLast(following.readingSuffix.count)
-            )
-            guard !formReading.isEmpty else { continue }
-            for auxiliary in auxiliaryVerbs(
-                forming: formReading,
-                as: following.requiredVerbForm,
-                maximumDepth: 2,
-                primaryFormCache: &primaryVerbFormCache
-            ) where following.allows(auxiliary.entry) {
-                guard let conjugated = Self.conjugate(
-                    auxiliary.entry,
-                    to: following.requiredVerbForm
-                ), conjugated.reading == formReading else { continue }
-                if following.isBareContinuative {
-                    bareContinuatives.append(
-                        (
-                            conjugated.surface,
-                            auxiliary.entry.cost,
-                            auxiliary.base
-                        )
-                    )
-                } else {
-                    record(
-                        conjugated.surface + following.surfaceSuffix,
-                        cost: auxiliary.entry.cost,
-                        base: auxiliary.base
-                    )
-                }
-            }
-        }
-        // Compounds such as し終わる conjugate as the verb joined last
-        for following in Self.followingExpressions
-        where reading.hasSuffix(following.readingSuffix) {
-            let formReading = String(
-                reading.dropLast(following.readingSuffix.count)
-            )
-            guard !formReading.isEmpty else { continue }
-            for compound in compoundVerbs(
-                forming: formReading,
-                as: following.requiredVerbForm
-            ) where following.allows(compound.entry) {
-                guard let conjugated = Self.conjugate(
-                    compound.entry,
-                    to: following.requiredVerbForm
-                ), conjugated.reading == formReading else { continue }
-                if following.isBareContinuative {
-                    bareContinuatives.append(
-                        (
-                            conjugated.surface,
-                            compound.entry.cost,
-                            compound.base
-                        )
-                    )
-                } else {
-                    record(
-                        conjugated.surface + following.surfaceSuffix,
-                        cost: compound.entry.cost,
-                        base: compound.base
-                    )
-                }
+        var bareContinuatives: [ConnectedForm] = []
+        var search = ConnectionSearch(roots: verbForms)
+        for (expression, word) in search.matches(for: reading) {
+            if expression.isBareContinuative && !word.isDictionaryVerb {
+                bareContinuatives.append(word)
+            } else {
+                record(
+                    word.surface + expression.surfaceSuffix,
+                    word,
+                    isAdjectival: Self.isAdjectival(word, before: expression)
+                )
             }
         }
         // A bare stem such as つかれ fits many verbs, so only the most
         // common ones are offered
-        for (surface, cost, base) in bareContinuatives
-            .sorted(by: { $0.cost < $1.cost })
+        for word in bareContinuatives
+            .sorted(by: { ($0.cost, $0.stage) < ($1.cost, $1.stage) })
             .prefix(Self.maximumBareContinuativeCandidates) {
-            record(surface, cost: cost, base: base)
-        }
-        return costs.sorted {
-            ($0.value.cost, $0.value.order) < ($1.value.cost, $1.value.order)
-        }.map { item in
-            GeneratedInflectionCandidate(
-                text: item.key,
-                bases: item.value.bases.sorted {
-                    $0.historyKey < $1.historyKey
-                }
+            record(
+                word.surface,
+                word,
+                isAdjectival: !Self.adjectivalSteps.isDisjoint(with: word.steps)
             )
         }
+        let ordered = records.sorted {
+            ($0.value.cost, $0.value.stage, $0.value.order)
+                < ($1.value.cost, $1.value.stage, $1.value.order)
+        }
+        func candidates(adjectival: Bool) -> [GeneratedInflectionCandidate] {
+            ordered.filter { $0.value.isAdjectival == adjectival }.map { item in
+                GeneratedInflectionCandidate(
+                    text: item.key,
+                    bases: item.value.bases.sorted {
+                        $0.historyKey < $1.historyKey
+                    }
+                )
+            }
+        }
+        return (candidates(adjectival: false), candidates(adjectival: true))
+    }
+
+    private static let adjectivalSteps: Set<ConnectionStep> = [.ease, .request]
+
+    /// Whether the candidate gives way to the dictionary adjectives of the
+    /// same reading, as 居たくても does to 痛くても; the plain forms of たい
+    /// and ない stay with the verbs
+    private static func isAdjectival(
+        _ word: ConnectedForm,
+        before expression: FollowingExpression
+    ) -> Bool {
+        if !adjectivalSteps.isDisjoint(with: word.steps) { return true }
+        let negatesDesire = zip(word.steps, word.steps.dropFirst()).contains {
+            $0 == .desire && $1 == .negation
+        }
+        guard case let .adjective(form) = expression.requiredForm else {
+            // 居たくなくなった beside 痛くなくなった
+            return negatesDesire
+        }
+        if ["mo", "ra"].contains(expression.readingSuffix) { return true }
+        return negatesDesire && form != .terminal && form != .past
     }
 
     private static func baseIdentity(
@@ -655,13 +385,13 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 )] = []
                 for headReading in Self.baseReadings(
                     forming: headContinuative,
-                    as: .continuative
+                    as: CompoundVerbRule.requiredForm
                 ) {
                     for head in dictionary.entries(for: headReading)
                     where Self.allowsCompound(head, rule: rule) {
                         guard let continuative = Self.conjugate(
                             head,
-                            to: .continuative
+                            to: CompoundVerbRule.requiredForm
                         ), continuative.reading == headContinuative else {
                             continue
                         }
@@ -689,101 +419,36 @@ public struct VerbConjugationCandidateGenerator: Sendable {
         return compounds
     }
 
-    /// Auxiliary compounds whose last verb produces `formReading`
-    ///
-    /// Each recursive level removes one auxiliary reading before resolving
-    /// the preceding テ形, so the search always becomes shorter
-    private func auxiliaryVerbs(
-        forming formReading: String,
-        as form: VerbConjugationForm,
-        maximumDepth: Int,
-        primaryFormCache: inout [VerbFormCacheKey: [ResolvedVerbForm]]
-    ) -> [AuxiliaryCompound] {
-        guard maximumDepth > 0 else { return [] }
-        var compounds: [AuxiliaryCompound] = []
-        for compoundReading in Self.baseReadings(
-            forming: formReading,
-            as: form
-        ) {
-            for rule in Self.auxiliaryVerbRules
-            where compoundReading.hasSuffix(rule.reading) {
-                let precedingTeReading = String(
-                    compoundReading.dropLast(rule.reading.count)
-                )
-                guard !precedingTeReading.isEmpty else { continue }
-
-                var precedingForms = primaryVerbForms(
-                    forming: precedingTeReading,
-                    as: rule.requiredPrecedingForm,
-                    cache: &primaryFormCache
-                )
-                if maximumDepth > 1 {
-                    for preceding in auxiliaryVerbs(
-                        forming: precedingTeReading,
-                        as: rule.requiredPrecedingForm,
-                        maximumDepth: maximumDepth - 1,
-                        primaryFormCache: &primaryFormCache
-                    ) where Self.allowsAuxiliaryPair(
-                        preceding.finalAuxiliary,
-                        followedBy: rule.id
-                    ) {
-                        guard let conjugated = Self.conjugate(
-                            preceding.entry,
-                            to: rule.requiredPrecedingForm
-                        ), conjugated.reading == precedingTeReading else {
-                            continue
-                        }
-                        precedingForms.append(ResolvedVerbForm(
-                            reading: conjugated.reading,
-                            surface: conjugated.surface,
-                            cost: preceding.entry.cost,
-                            base: preceding.base
-                        ))
-                    }
-                }
-
-                for preceding in precedingForms {
-                    compounds.append(AuxiliaryCompound(
-                        entry: VerbConjugationDictionary.Entry(
-                            reading: preceding.reading + rule.reading,
-                            surface: preceding.surface + rule.surface,
-                            conjugationClass: rule.conjugationClass,
-                            cost: preceding.cost
-                        ),
-                        finalAuxiliary: rule.id,
-                        base: preceding.base
-                    ))
-                }
-            }
-        }
-        return compounds
-    }
-
     /// Direct, derived, and continuative-compound verbs that produce one
-    /// requested form, excluding auxiliary compounds
-    private func primaryVerbForms(
+    /// requested form; the rules joined after them are read off by
+    /// `ConnectionSearch`
+    private func verbForms(
         forming formReading: String,
-        as form: VerbConjugationForm,
-        cache: inout [VerbFormCacheKey: [ResolvedVerbForm]]
-    ) -> [ResolvedVerbForm] {
-        let cacheKey = VerbFormCacheKey(reading: formReading, form: form)
-        if let cached = cache[cacheKey] { return cached }
-        var forms: [ResolvedVerbForm] = []
+        as connectableForm: ConnectableForm
+    ) -> [ConnectedForm] {
+        guard case let .verb(form) = connectableForm else { return [] }
+        var forms: [ConnectedForm] = []
         for baseReading in Self.baseReadings(forming: formReading, as: form) {
             let kanaReading = RomajiConverter().hiragana(from: baseReading)
             for entry in dictionary.entries(for: baseReading)
             where entry.surface != kanaReading {
                 guard let conjugated = Self.conjugate(entry, to: form),
                       conjugated.reading == formReading else { continue }
-                forms.append(ResolvedVerbForm(
-                    reading: conjugated.reading,
+                forms.append(ConnectedForm(
                     surface: conjugated.surface,
+                    wordClass: .verb(entry.conjugationClass),
                     cost: entry.cost,
-                    base: Self.baseIdentity(for: entry)
+                    classCost: entry.cost,
+                    base: Self.baseIdentity(for: entry),
+                    steps: [.verb],
+                    isDictionaryVerb: true,
+                    stage: 0
                 ))
             }
         }
 
+        // A passive or causative verb is an ichidan verb, so it takes the
+        // same expressions after the same ichidan forms
         let formEnding = Self.nonGodanEnding(.ichidan, form).reading
         if formReading.hasSuffix(formEnding) {
             let derivedReading = String(
@@ -800,37 +465,42 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                     guard let derived = Self.derive(entry, as: rule.voice),
                           let conjugated = Self.conjugate(derived, to: form),
                           conjugated.reading == formReading else { continue }
-                    forms.append(ResolvedVerbForm(
-                        reading: conjugated.reading,
+                    // A potential form such as 買える reads like the ichidan
+                    // verb 変える, whose own forms stay ahead of it; the
+                    // conditions of an expression look at the base verb
+                    let isPotential = rule.voice == .potential
+                    forms.append(ConnectedForm(
                         surface: conjugated.surface,
-                        cost: rule.voice == .potential
+                        wordClass: .verb(entry.conjugationClass),
+                        cost: isPotential
                             ? entry.cost + Self.commonVerbCost
                             : entry.cost,
-                        base: Self.baseIdentity(for: entry)
+                        classCost: entry.cost,
+                        base: Self.baseIdentity(for: entry),
+                        steps: [isPotential ? .potentialVerb : .verb],
+                        isDictionaryVerb: false,
+                        stage: 1
                     ))
                 }
             }
         }
 
+        // Compounds such as し終わる conjugate as the verb joined last
         for compound in compoundVerbs(forming: formReading, as: form) {
             guard let conjugated = Self.conjugate(compound.entry, to: form),
                   conjugated.reading == formReading else { continue }
-            forms.append(ResolvedVerbForm(
-                reading: conjugated.reading,
+            forms.append(ConnectedForm(
                 surface: conjugated.surface,
+                wordClass: .verb(compound.entry.conjugationClass),
                 cost: compound.entry.cost,
-                base: compound.base
+                classCost: compound.entry.cost,
+                base: compound.base,
+                steps: [.verb],
+                isDictionaryVerb: false,
+                stage: 3
             ))
         }
-        cache[cacheKey] = forms
         return forms
-    }
-
-    private static func allowsAuxiliaryPair(
-        _ first: AuxiliaryVerbID,
-        followedBy second: AuxiliaryVerbID
-    ) -> Bool {
-        first == .shimau && second == .iru
     }
 
     /// Kana verbs are left to the automatic kana, except する, which gives

@@ -408,7 +408,7 @@ public struct StandardConversionCandidateSource: Sendable {
         verbs: [GeneratedInflectionCandidate],
         adjectives: [GeneratedInflectionCandidate]
     ) {
-        let conjugations = verbConjugationGenerator.generatedCandidates(
+        let conjugations = verbConjugationGenerator.candidateGroups(
             for: reading
         )
         let adjectiveInflections = adjectiveInflectionGenerator
@@ -428,8 +428,10 @@ public struct StandardConversionCandidateSource: Sendable {
             }
         )
         return (
-            Self.mergingGeneratedInflections(conjugations + inflections),
-            adjectiveInflections
+            Self.mergingGeneratedInflections(conjugations.verbs + inflections),
+            Self.mergingGeneratedInflections(
+                adjectiveInflections + conjugations.adjectives
+            )
         )
     }
 

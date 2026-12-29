@@ -2,6 +2,9 @@
 /// compound conjugates as the joined verb does, so し終わった follows the
 /// godan 終わる and し始めた the ichidan 始める
 struct CompoundVerbRule: Sendable {
+    /// The form of the verb before it
+    static let requiredForm = VerbConjugationForm.continuative
+
     let reading: String
     let surface: String
     let conjugationClass: VerbConjugationClass
