@@ -4362,6 +4362,23 @@
 - `てある`は動詞と`おく`の後だけに限定し、可能形、`いる`、`しまう`、`みる`、`なる`に続く不自然な候補を生成しないようにした
 - `swift build --product myim-macos`のデバッグビルドで成功を確認した。テストは依頼の対象外のため作成・実行していない。候補の内容と順序、再変換、応答性は実機で未検証
 
+### ライブ変換の廃止
+
+- 長い読みを入力して辞書登録しようとすると意図せずライブ変換へ移っていたため、ライブ変換を完全に廃止した（Issue #81）
+- 入力の長さや標準候補の有無によらず、通常変換とSKKを従来のライブ変換無効時の動作に統一した
+- `InputController`から変換キュー、自動プレビュー、部分再変換、確定時の変換待ち、SKKからの移行、専用のキー処理と学習除外を除いた。記号による逐次変換は字数による例外がなくなった
+- 設定の「ライブ変換」を除いた。保存済みの`LiveConversionEnabled`と作業用ファイルは読まず、削除もしない
+- 候補元の`liveConversion`を除いた。候補元は保存データに含まれないため、既存データの読み込みには影響しない
+- `MyIMELiveConversion`ターゲット、`LiveConversion*`の実装、AzooKeyKanaKanjiConverterへの依存、未使用だった`Patches/azookey-macos-app-resources.patch`を除いた。外部パッケージがなくなったため`Package.resolved`はSwiftPMが削除した
+- azooKey辞書とライセンスの同梱をやめ、`THIRD_PARTY_NOTICES.md`から該当の項目を除いた。アプリバンドルはビルドごとに作り直すため、以前の辞書は残らない
+- `MISCELLANEOUS.md`のライブ変換の節にあったパネルと取消の共通仕様は、「入力中のパネルと取消」として残した
+- テストは、設定の初期値を調べる2件からライブ変換の期待値だけを除いた
+- `swift build`のデバッグビルドで成功を確認した。テストは実行していない。入力、辞書登録、SKK、設定画面の動作は実機で未検証
+- 廃止した実装だけを対象とするテストを、承認を得て削除した（Issue #83）
+  - 対象は`LiveConversionInputTests`、`LiveConversionLetterSplitterTests`、`LiveConversionPhrasesTests`、`LiveConversionStateTests`、`LiveConversionEngineTests`の5ファイルと、`InputFeatureSettingsTests`の`keepsLiveConversionTurnedOff`
+  - `Package.swift`から`MyIMELiveConversionTests`ターゲットを除いた。通常変換やSKKなど残る機能のテストは維持した
+- `swift build --build-tests`でテストを含むデバッグビルドの成功を確認した。テストは実行していない
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する

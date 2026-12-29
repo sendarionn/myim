@@ -23,8 +23,6 @@ public enum CandidateSourceKind: String, CaseIterable, Sendable {
     case specialConversion
     /// An emoji found by the emoji search for the typed input
     case emoji
-    /// The whole composition converted by the experimental live conversion
-    case liveConversion
 }
 
 public struct CandidateOrigin: Equatable, Sendable {
@@ -117,7 +115,7 @@ public struct Candidate: Equatable, Sendable {
     }
 
     public func commitText(appendingConversionSuffix suffix: String) -> String {
-        if hasSource(.liveConversion) || hasAttribute(.replacesWholeConversionUnit) {
+        if hasAttribute(.replacesWholeConversionUnit) {
             return commitText
         }
         return commitText + suffix

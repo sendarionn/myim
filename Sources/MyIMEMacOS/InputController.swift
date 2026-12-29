@@ -1,7 +1,6 @@
 @preconcurrency import AppKit
 @preconcurrency import InputMethodKit
 import MyIMECore
-import MyIMELiveConversion
 import CoreServices
 import NaturalLanguage
 import OSLog
@@ -127,8 +126,6 @@ final class InputController: IMKInputController {
     private var inputBuffer: String { inputSession.input }
     private var inputCursor: Int { inputSession.cursorPosition }
     private var reconversionOriginal: String?
-    /// The live conversion of the composition, when it is on
-    private var liveConversion = LiveConversionState()
     /// The SKK conversion being typed, begun with a capital typed with Shift
     private var skkComposition: SKKComposition?
     private var translationCandidateSession = TranslationCandidateSession()
@@ -852,12 +849,6 @@ final class InputController: IMKInputController {
             return true
         }
 
-        // A live conversion being corrected takes the arrows and Tab before
-        // the panels beside the candidates
-        if let handled = handleLivePreviewKey(event, client: sender) {
-            return handled
-        }
-
         if let handled = handleTranslationCandidateSelection(
             event,
             client: sender
@@ -900,13 +891,6 @@ final class InputController: IMKInputController {
             return false
         }
 
-        // A conversion shown by itself and worked on is committed before
-        // typing on, so the corrections are kept
-        if isLiveAutoPreviewWorkedOn, let shown = livePreview?.text {
-            closeLivePartCandidates(restoring: false)
-            replaceSelectedCandidate(with: shown, at: 0, selects: true)
-        }
-
         if let selectedValue = selectedCandidateValue {
             let remainder = compositionSuffix
             recordSelectedCandidate()
@@ -928,13 +912,9 @@ final class InputController: IMKInputController {
             return false
         }
 
-        // A new composition is no longer one an SKK conversion went on as
-        if inputBuffer.isEmpty { continuesSKKAsLiveConversion = false }
-        let typed = skkTypedCharacters(event, characters: characters, starts: startsSKK)
-        // Capitals after an SKK conversion went on as live conversion are
-        // the habit of marking okurigana, read in lower case as it was
-        insertIntoInputBuffer(continuesSKKAsLiveConversion ? typed.lowercased() : typed)
-        leaveSKKForLiveConversionIfNeeded()
+        insertIntoInputBuffer(
+            skkTypedCharacters(event, characters: characters, starts: startsSKK)
+        )
         selectedCandidateIndex = nil
         previewWindow.hide()
         updateMarkedText(in: sender)
@@ -1116,17 +1096,6 @@ final class InputController: IMKInputController {
         if candidateSession.unfilteredCandidates != nil,
            currentCandidates.isEmpty {
             return true
-        }
-        // A live conversion shown in place of the letters is committed, not
-        // the letters, waited for if the last letters are not converted yet
-        finishPendingLiveConversion(client: sender)
-        // An SKK conversion with no candidate chosen commits its keys as
-        // typed; a live conversion commits the one shown
-        if skkComposition == nil,
-           !liveConversion.candidates(for: inputBuffer).isEmpty,
-           selectedCandidateIndex == nil,
-           !currentCandidates.isEmpty {
-            selectedCandidateIndex = 0
         }
         return commitFirstCandidateOrInput(to: sender)
     }
@@ -1535,7 +1504,6 @@ final class InputController: IMKInputController {
             nextInputPrediction: Self.featureSettings.isNextInputPredictionEnabled,
             fuzzyCandidates: Self.featureSettings.isFuzzyCandidatesEnabled,
             dateTimeCandidates: Self.featureSettings.isDateTimeCandidatesEnabled,
-            liveConversion: Self.featureSettings.isLiveConversionEnabled,
             skkMode: Self.featureSettings.isSKKModeEnabled,
             passwordInputSourceRecovery:
                 Self.featureSettings.isPasswordInputSourceRecoveryEnabled,
@@ -1576,7 +1544,6 @@ final class InputController: IMKInputController {
             toggleNextInputPrediction: #selector(toggleNextInputPrediction(_:)),
             toggleFuzzyCandidates: #selector(toggleFuzzyCandidates(_:)),
             toggleDateTimeCandidates: #selector(toggleDateTimeCandidates(_:)),
-            toggleLiveConversion: #selector(toggleLiveConversion(_:)),
             toggleSKKMode: #selector(toggleSKKMode(_:)),
             togglePasswordInputSourceRecovery: #selector(
                 togglePasswordInputSourceRecovery(_:)
@@ -1962,11 +1929,6 @@ final class InputController: IMKInputController {
             commit(typed, to: sender)
             return
         }
-        // The conversion shown by itself is what the composition looks like
-        if isAutoPreviewingLiveConversion, let shown = livePreview?.text {
-            closeLivePartCandidates(restoring: false)
-            replaceSelectedCandidate(with: shown, at: 0, selects: true)
-        }
         let plan = SystemCompositionCommitPlan.resolve(
             originalInput: inputBuffer,
             selectedCandidate: candidateSession.selectedCandidate,
@@ -2259,13 +2221,6 @@ final class InputController: IMKInputController {
 
     /// A changed input method applies from the next composition; what is
     /// being typed is committed as it stands rather than lost
-    @objc
-    private func toggleLiveConversion(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isLiveConversionEnabled)
-        commitCompositionBeforeInputMethodChange()
-        Self.featureSettings.isLiveConversionEnabled = enabled
-    }
-
     @objc
     private func toggleSKKMode(_ sender: Any?) {
         let enabled = checkboxValue(sender, current: Self.featureSettings.isSKKModeEnabled)
@@ -2777,9 +2732,6 @@ final class InputController: IMKInputController {
             candidateSession.insert(model, at: 0)
             index = 0
         }
-        isLiveAutoPreviewDeclined = true
-        endLiveConversion()
-        isLiveAutoPreviewActive = false
         selectedFuzzyCandidateIndex = nil
         selectedCandidateIndex = index
         cancelAuxiliaryCandidateSearches()
@@ -6086,7 +6038,7 @@ final class InputController: IMKInputController {
     // MARK: Map
 
     /// Search text typed for the bookmark or the map panel, which is not
-    /// learned, predicted or converted live
+    /// learned or predicted
     private var isTypingPanelSearch: Bool {
         bookmarkSearchSession.isSearching || mapSearchSession.isActive
     }
@@ -7022,9 +6974,6 @@ final class InputController: IMKInputController {
             showInputPreview(client: sender)
             realignBookmarkPanel()
             presentationDuration = performanceClock.now - presentationStart
-            // Letters ordinary conversion finds nothing for, as a sentence
-            // with a number in it, are still converted live
-            requestLiveConversion(client: sender)
             return
         }
 
@@ -7033,339 +6982,9 @@ final class InputController: IMKInputController {
         showInputPreview(client: sender)
         realignBookmarkPanel()
         presentationDuration = performanceClock.now - presentationStart
-        requestLiveConversion(client: sender)
     }
 
-    /// The engine and the queue it runs on, made when live conversion is
-    /// first used; nil when its dictionary is missing
-    private static let liveConversionQueue = DispatchQueue(
-        label: "myim.live-conversion",
-        qos: .userInitiated
-    )
-    private static let liveConversionEngine: LiveConversionEngine? = {
-        guard let dictionaryURL = Bundle.main.resourceURL?
-            .appendingPathComponent("azooKey-dictionary", isDirectory: true),
-              FileManager.default.fileExists(atPath: dictionaryURL.path)
-        else {
-            NSLog("ライブ変換の辞書が見つかりません")
-            return nil
-        }
-        return LiveConversionEngine(
-            dictionaryURL: dictionaryURL,
-            workingDirectoryURL: FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(
-                    "Library/Application Support/myim/live-conversion",
-                    isDirectory: true
-                )
-        )
-    }()
-
-    /// Live conversion is used for an ordinary composition being typed,
-    /// not a reconversion or one of the panels'. An SKK conversion long
-    /// enough has already gone on as one (`leaveSKKForLiveConversionIfNeeded`)
-    private var usesLiveConversion: Bool {
-        Self.featureSettings.isLiveConversionEnabled
-            && skkComposition == nil
-            && reconversionOriginal == nil
-            && !isTypingPanelSearch
-            && !emojiWindow.isVisible
-            && dictionaryRegistrationSession == nil
-            && !inputBuffer.isEmpty
-            // Long enough, the whole is converted live, symbols and all;
-            // shorter, input split at a symbol or carried on from one is
-            // converted a unit at a time
-            && (isLongEnoughForLiveConversion
-                || (!inputSession.carriesRemainder && sequentialConversionSplit == nil))
-    }
-
-    /// The whole composition reads as enough kana to be converted live,
-    /// decided from the letters alone, before and apart from any split;
-    /// in SKK mode too, where it is what ends an SKK conversion
-    private var isLongEnoughForLiveConversion: Bool {
-        Self.featureSettings.isLiveConversionEnabled
-            && !isLiveAutoPreviewDeclined
-            && reconversionOriginal == nil
-            && !isTypingPanelSearch
-            && !emojiWindow.isVisible
-            && dictionaryRegistrationSession == nil
-            && LiveConversionInput.reachesAutoStart(inputBuffer)
-    }
-
-    /// An SKK conversion typed long enough goes on as live conversion
-    /// without committing: the letters stay as the conversion reads them,
-    /// in lower case, and the okurigana mark, the SKK candidates and the
-    /// candidate chosen end. Shorter ones stay SKK conversions
-    private func leaveSKKForLiveConversionIfNeeded() {
-        guard let composition = skkComposition,
-              composition.romaji == inputBuffer,
-              isLongEnoughForLiveConversion else { return }
-        skkComposition = nil
-        continuesSKKAsLiveConversion = true
-        selectedCandidateIndex = nil
-    }
-
-    /// An SKK conversion went on as live conversion in this composition
-    private var continuesSKKAsLiveConversion = false
-
-    /// The letters the last live conversion was asked for; conversions of
-    /// letters since changed are skipped on the queue
-    private static let latestLiveConversionInput = LatestLiveConversionInput()
-
-    /// Live conversion runs once the letters read as enough kana, counted
-    /// without the converter, and not after Esc gave it up; until then only
-    /// ordinary conversion is used
-    private var runsLiveConversion: Bool {
-        usesLiveConversion && isLongEnoughForLiveConversion
-    }
-
-    /// Back to ordinary conversion, as for letters too few to convert live:
-    /// nothing of the live conversion is left shown or offered
-    private func leaveLiveConversion(client sender: Any) {
-        let wasShown = isLiveAutoPreviewActive || livePreview != nil
-            || currentCandidateModels.contains { $0.hasSource(.liveConversion) }
-        guard wasShown || liveConversion != LiveConversionState() else { return }
-        closeLivePartCandidates(restoring: false)
-        if let index = selectedCandidateIndex,
-           currentCandidateModels.indices.contains(index),
-           currentCandidateModels[index].hasSource(.liveConversion) {
-            selectedCandidateIndex = nil
-        }
-        livePreview = nil
-        isLiveAutoPreviewActive = false
-        liveConversion.reset()
-        if let engine = Self.liveConversionEngine {
-            Self.liveConversionQueue.async { engine.reset() }
-        }
-        guard wasShown else { return }
-        replaceCurrentCandidates(with: allCandidateModels.filter {
-            !$0.hasSource(.liveConversion)
-        })
-        updateMarkedText(in: sender)
-        showPrimaryCandidatePanel(client: sender)
-    }
-
-    /// Converts the whole composition off the main thread; a result for
-    /// letters since changed is dropped
-    private func requestLiveConversion(client sender: Any) {
-        guard runsLiveConversion, let engine = Self.liveConversionEngine else {
-            leaveLiveConversion(client: sender)
-            return
-        }
-        let input = inputBuffer
-        // Letters already converted keep their conversions
-        if !liveConversion.candidates(for: input).isEmpty {
-            presentLiveConversion(client: sender)
-            return
-        }
-        Self.latestLiveConversionInput.set(input)
-        Self.liveConversionQueue.async { [weak self] in
-            // Letters typed on since make this conversion useless; it is
-            // not run, so neither the next one nor Return waits for it
-            guard Self.latestLiveConversionInput.get() == input else { return }
-            let result = engine.convert(romaji: input)
-            DispatchQueue.main.async {
-                guard let self, self.runsLiveConversion,
-                      self.inputBuffer == input, let result else { return }
-                self.applyLiveConversion(result, for: input, client: sender)
-            }
-        }
-    }
-
-    /// The conversions go first among the candidates; the letters stay as
-    /// typed until one is chosen
-    private func presentLiveConversion(client sender: Any) {
-        guard runsLiveConversion else { return }
-        let converted = liveConversion.candidates(for: inputBuffer)
-        // A conversion being corrected keeps its place
-        guard !converted.isEmpty, !isPreviewingLiveConversion,
-              !isLiveAutoPreviewWorkedOn else { return }
-        let others = allCandidateModels.filter {
-            !$0.hasSource(.liveConversion) && !converted.contains($0.storageText)
-        }
-        replaceCurrentCandidates(with: converted.map {
-            Candidate(storageText: $0, source: .liveConversion, reading: inputBuffer)
-        } + others)
-        showPrimaryCandidatePanel(client: sender)
-    }
-
-    private func finishPendingLiveConversion(client sender: Any) {
-        guard runsLiveConversion,
-              liveConversion.candidates(for: inputBuffer).isEmpty,
-              let engine = Self.liveConversionEngine else { return }
-        let input = inputBuffer
-        Self.latestLiveConversionInput.set(input)
-        let result = Self.liveConversionQueue.sync {
-            engine.convert(romaji: input)
-        }
-        guard let result else { return }
-        applyLiveConversion(result, for: input, client: sender)
-    }
-
-    /// A conversion of letters read as kana, around words kept as typed, is
-    /// offered; with romaji still being typed at the end the last one
-    /// stays, and with romaji the converter did not read none is offered
-    private func applyLiveConversion(
-        _ result: LiveConversionResult,
-        for input: String,
-        client sender: Any
-    ) {
-        guard runsLiveConversion else { return }
-        switch result.status {
-        case .converted:
-            guard !result.candidates.isEmpty else { return }
-            // A conversion being worked on stays as it is
-            guard !isLiveAutoPreviewWorkedOn else { return }
-            liveConversion.update(
-                input: input,
-                reading: result.reading,
-                candidates: result.candidates,
-                phrases: result.phrases
-            )
-            let wasActive = isLiveAutoPreviewActive
-            updateLiveAutoPreview(for: result.reading)
-            presentLiveConversion(client: sender)
-            if selectedCandidateIndex == nil, isLiveAutoPreviewActive || wasActive {
-                livePreview = nil
-                updateMarkedText(in: sender)
-            }
-        case .typingRomaji:
-            break
-        case .notRomaji:
-            guard liveConversion.displayText(for: input) != nil else { return }
-            liveConversion.update(input: "", candidates: [])
-            if isLiveAutoPreviewActive, selectedCandidateIndex == nil {
-                isLiveAutoPreviewActive = false
-                livePreview = nil
-                updateMarkedText(in: sender)
-            }
-            replaceCurrentCandidates(with: allCandidateModels.filter {
-                !$0.hasSource(.liveConversion)
-            })
-            showPrimaryCandidatePanel(client: sender)
-        }
-    }
-
-    // MARK: Correcting a chosen live conversion
-
-    /// The live conversion chosen among the candidates, shown in place of
-    /// the letters with a cursor and a selection
-    private var livePreview: LiveConversionPreview?
-    /// The first live conversion is shown in place of the letters without
-    /// being chosen, once they read as enough kana
-    private var isLiveAutoPreviewActive = false
-    /// Esc put the letters back; the composition is not shown converted
-    /// again until it ends
-    private var isLiveAutoPreviewDeclined = false
-    /// Conversions of the selection, listed with Space
-    private var livePartCandidates: [String]?
-    private var livePartCandidateIndex = 0
-    /// The conversion as it was before the list, for Esc
-    private var livePreviewBeforeList: LiveConversionPreview?
-    /// The part the listed conversions replace, the same for each
-    private var livePartTarget: LiveConversionPreview.Target?
-
-    /// The first live conversion shown by itself, with no candidate chosen
-    /// and nothing in the fuzzy or translation panels
-    private var isAutoPreviewingLiveConversion: Bool {
-        guard usesLiveConversion, isLiveAutoPreviewActive, selectedCandidateIndex == nil,
-              !isFilteringCandidates,
-              selectedFuzzyCandidateIndex == nil,
-              translationCandidateSession.selectedCandidate == nil,
-              let livePreview,
-              let first = currentCandidateModels.first,
-              first.hasSource(.liveConversion) else { return false }
-        return livePreview.text == first.storageText || livePartCandidates != nil
-    }
-
-    /// The conversion shown by itself has been worked on: a cursor moved, a
-    /// selection or a part converted again; typing on then commits it
-    /// rather than converting the letters again
-    private var isLiveAutoPreviewWorkedOn: Bool {
-        guard isAutoPreviewingLiveConversion, let livePreview else { return false }
-        return livePartCandidates != nil || livePreview.selection != nil
-            || livePreview.cursor != livePreview.text.count
-            || livePreview.text != liveConversion.candidates(for: inputBuffer).first
-    }
-
-    /// Shows the first live conversion in place of the letters while the
-    /// automatic preview is on; until the letters typed since are converted,
-    /// the last conversion with them after it. Returns whether it showed one
-    private func showLiveAutoPreview(in sender: Any) -> Bool {
-        // With the filter open the candidates are listed instead, and the
-        // conversion shown may be one the conditions leave out
-        guard usesLiveConversion, isLiveAutoPreviewActive, !isFilteringCandidates,
-              selectedCandidateIndex == nil else { return false }
-        if let first = liveConversion.candidates(for: inputBuffer).first,
-           currentCandidateModels.first?.hasSource(.liveConversion) == true {
-            if livePreview == nil || (livePartCandidates == nil
-                && livePreview?.text != currentCandidateModels.first?.storageText) {
-                livePreview = liveConversion.preview(
-                    of: currentCandidateModels.first?.storageText ?? first,
-                    for: inputBuffer
-                )
-            }
-            if let livePreview {
-                setLivePreviewMarkedText(livePreview, in: sender)
-                return true
-            }
-        }
-        if let shown = liveConversion.displayText(for: inputBuffer) {
-            setMarkedText(shown, in: sender)
-            return true
-        }
-        return false
-    }
-
-    /// The automatic preview follows how many kana the letters read as;
-    /// one with no Japanese never starts it
-    private func updateLiveAutoPreview(for reading: String) {
-        let kana = reading.unicodeScalars.filter {
-            (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value)
-                || $0.value == 0x30FC
-        }.count
-        let isActive = !isLiveAutoPreviewDeclined && kana >= LiveConversionInput.autoStartKanaCount
-        if !isActive, isLiveAutoPreviewActive, selectedCandidateIndex == nil {
-            closeLivePartCandidates(restoring: false)
-            livePreview = nil
-        }
-        isLiveAutoPreviewActive = isActive
-    }
-
-    private func endLiveAutoPreview() {
-        isLiveAutoPreviewActive = false
-        isLiveAutoPreviewDeclined = false
-    }
-
-    /// A live conversion selected in the primary panel, and nothing in the
-    /// fuzzy or translation panels, is shown to be corrected
-    private var isPreviewingLiveConversion: Bool {
-        guard usesLiveConversion, interactionState == .selectingCandidate,
-              translationCandidateSession.selectedCandidate == nil,
-              let index = selectedCandidateIndex,
-              currentCandidateModels.indices.contains(index),
-              currentCandidateModels[index].hasSource(.liveConversion),
-              let livePreview else { return false }
-        return livePreview.text == currentCandidateModels[index].storageText
-            || livePartCandidates != nil
-    }
-
-    /// A live conversion chosen is shown in place of the letters to be
-    /// corrected; any other candidate as ordinary conversion shows it
     private func showSelectedCandidateInComposition(_ candidate: Candidate, in sender: Any) {
-        if usesLiveConversion, candidate.hasSource(.liveConversion) {
-            if livePreview?.text != candidate.storageText {
-                closeLivePartCandidates(restoring: false)
-                livePreview = liveConversion.preview(of: candidate.storageText, for: inputBuffer)
-            }
-            if let livePreview {
-                setLivePreviewMarkedText(livePreview, in: sender)
-                hideCandidatePanelsForLivePreview()
-                return
-            }
-        } else {
-            closeLivePartCandidates(restoring: false)
-            livePreview = nil
-        }
         setMarkedText(
             CandidateSelectionProjection.markedText(
                 for: candidate,
@@ -7375,222 +6994,6 @@ final class InputController: IMKInputController {
             ),
             in: sender
         )
-    }
-
-    /// While a live conversion chosen is shown: ← and → move the cursor,
-    /// Shift with them selects; Tab lists the conversions of the selection
-    /// and goes through them, ↑↓ too; Return takes the one chosen; Esc
-    /// closes the list, then the selection. With no list or selection the
-    /// keys work on the candidates as usual
-    private func handleLivePreviewKey(_ event: NSEvent, client sender: Any) -> Bool? {
-        let isAuto = !isPreviewingLiveConversion && isAutoPreviewingLiveConversion
-        guard isPreviewingLiveConversion || isAuto,
-              var preview = livePreview else { return nil }
-        // The conversion shown by itself is the first candidate
-        let index = selectedCandidateIndex ?? 0
-        let modifiers = event.shortcutModifiers.intersection([.shift, .command, .option, .control])
-        switch (event.keyCode, modifiers) {
-        case (123, []), (124, []):
-            closeLivePartCandidates(restoring: true)
-            preview = livePreview ?? preview
-            preview.moveCursor(by: event.keyCode == 123 ? -1 : 1)
-            livePreview = preview
-        case (123, [.shift]), (124, [.shift]):
-            closeLivePartCandidates(restoring: true)
-            preview = livePreview ?? preview
-            preview.extendSelection(by: event.keyCode == 123 ? -1 : 1)
-            livePreview = preview
-        case (48, []):
-            if livePartCandidates != nil {
-                moveLivePartCandidate(by: 1)
-            } else {
-                guard preview.selection != nil else {
-                    // The conversion shown by itself goes on to the next
-                    // whole conversion, as chosen with Tab
-                    guard isAuto else { return nil }
-                    let next = currentCandidates.count > 1 ? 1 : 0
-                    return selectCandidate(index: next, client: sender)
-                }
-                // A selection whose reading is not known stays selected,
-                // and Tab does not go on to the whole conversions
-                guard let engine = Self.liveConversionEngine,
-                      let (target, found) = Self.liveConversionQueue.sync(execute: {
-                          () -> (LiveConversionPreview.Target, [String])? in
-                          guard let target = preview.conversionTarget(converts: { reading, surface in
-                              engine.candidates(forReading: reading).contains(surface)
-                          }) else { return nil }
-                          return (target, engine.candidates(forReading: target.reading))
-                      }) else { return true }
-                // What is shown can be gone back to; emoji are left to the
-                // emoji panel
-                let conversions = EmojiSearchCandidateFilter.withoutEmoji(found)
-                let candidates = conversions.contains(target.original)
-                    ? conversions
-                    : [target.original] + conversions
-                livePartTarget = target
-                livePreviewBeforeList = preview
-                livePartCandidates = candidates
-                // The first conversion other than the one shown
-                livePartCandidateIndex = candidates.firstIndex { $0 != target.original } ?? 0
-            }
-            previewLivePartCandidate()
-        case (125, []), (126, []):
-            guard livePartCandidates != nil else { return nil }
-            moveLivePartCandidate(by: event.keyCode == 125 ? 1 : -1)
-            previewLivePartCandidate()
-        case (36, []), (76, []):
-            guard let candidates = livePartCandidates, let target = livePartTarget,
-                  let before = livePreviewBeforeList else { return nil }
-            let applied = before.replacing(target, with: candidates[livePartCandidateIndex])
-            closeLivePartCandidates(restoring: false)
-            livePreview = applied
-            replaceSelectedCandidate(with: applied.text, at: index, selects: !isAuto)
-        case (53, []):
-            if livePartCandidates != nil {
-                closeLivePartCandidates(restoring: true)
-            } else if preview.selection != nil {
-                preview.clearSelection()
-                livePreview = preview
-            } else if isAuto {
-                // The letters come back with ordinary conversion, which
-                // stays until the composition ends
-                isLiveAutoPreviewDeclined = true
-                leaveLiveConversion(client: sender)
-                updateMarkedText(in: sender)
-                showPrimaryCandidatePanel(client: sender)
-                return true
-            } else {
-                return nil
-            }
-        case (49, []) where isAuto:
-            // Space commits the conversion shown, as one chosen
-            closeLivePartCandidates(restoring: true)
-            if let shown = livePreview?.text {
-                replaceSelectedCandidate(with: shown, at: 0, selects: true)
-            }
-            return nil
-        default:
-            closeLivePartCandidates(restoring: true)
-            return nil
-        }
-        if let livePreview {
-            setLivePreviewMarkedText(livePreview, in: sender)
-        }
-        if let candidates = livePartCandidates {
-            showLivePartCandidates(candidates, client: sender)
-        } else {
-            // Back to the conversion shown in place, with no panel
-            showPrimaryCandidatePanel(client: sender)
-        }
-        return true
-    }
-
-    /// The selected candidate becomes the corrected conversion, so it is
-    /// what is committed; it stays a live conversion and is not learned
-    private func replaceSelectedCandidate(with text: String, at index: Int, selects: Bool = true) {
-        var models = currentCandidateModels
-        var selected = index
-        models[selected] = Candidate(storageText: text, source: .liveConversion, reading: inputBuffer)
-        if let duplicate = models.indices.first(where: {
-            $0 != selected && models[$0].storageText == text
-        }) {
-            models.remove(at: duplicate)
-            if duplicate < selected { selected -= 1 }
-        }
-        currentCandidateModels = models
-        if selects {
-            selectedCandidateIndex = selected
-        }
-    }
-
-    private func moveLivePartCandidate(by offset: Int) {
-        guard let candidates = livePartCandidates, !candidates.isEmpty else { return }
-        livePartCandidateIndex = (livePartCandidateIndex + offset + candidates.count)
-            % candidates.count
-    }
-
-    private func previewLivePartCandidate() {
-        guard let candidates = livePartCandidates,
-              candidates.indices.contains(livePartCandidateIndex),
-              let target = livePartTarget,
-              let before = livePreviewBeforeList else { return }
-        livePreview = before.replacing(
-            target,
-            with: candidates[livePartCandidateIndex],
-            keepsSelected: true
-        )
-    }
-
-    private func closeLivePartCandidates(restoring: Bool) {
-        if restoring, livePartCandidates != nil, let before = livePreviewBeforeList {
-            livePreview = before
-        }
-        livePartCandidates = nil
-        livePartCandidateIndex = 0
-        livePreviewBeforeList = nil
-        livePartTarget = nil
-    }
-
-    private func showLivePartCandidates(_ candidates: [String], client sender: Any) {
-        let pageRange = LinearCandidateNavigator.pageRange(
-            containing: livePartCandidateIndex,
-            pageSize: Self.maximumCandidateCount,
-            candidateCount: candidates.count
-        )
-        guard !pageRange.isEmpty else { return }
-        secondaryCandidatePanel.hide()
-        primaryCandidatePanel.show(
-            candidates: Array(candidates[pageRange]),
-            selectedIndex: livePartCandidateIndex - pageRange.lowerBound,
-            near: inputLocation(for: sender)
-        )
-    }
-
-    /// The conversion as converted clauses, the selection as the selected
-    /// one, with the cursor where it is
-    private func setLivePreviewMarkedText(_ preview: LiveConversionPreview, in sender: Any) {
-        guard let textClient = sender as? IMKTextInput else { return }
-        let value = preview.text
-        let text = NSMutableAttributedString(string: value)
-        let whole = NSRange(location: 0, length: value.utf16.count)
-        var clauses = [(Int(kTSMHiliteConvertedText), whole)]
-        if let selected = preview.selectedTextRange {
-            clauses = [
-                (Int(kTSMHiliteConvertedText), NSRange(location: 0, length: selected.location)),
-                (Int(kTSMHiliteSelectedConvertedText), selected),
-                (Int(kTSMHiliteConvertedText), NSRange(
-                    location: NSMaxRange(selected),
-                    length: whole.length - NSMaxRange(selected)
-                ))
-            ].filter { $0.1.length > 0 }
-        }
-        for (style, range) in clauses {
-            let attributes = mark(forStyle: style, at: range) ?? [:]
-            text.setAttributes(
-                Dictionary(uniqueKeysWithValues: attributes.compactMap { key, value in
-                    (key as? String).map { (NSAttributedString.Key($0), value) }
-                }),
-                range: range
-            )
-        }
-        let markedRange = textClient.markedRange()
-        textClient.setMarkedText(
-            text,
-            selectionRange: NSRange(location: preview.cursorOffset, length: 0),
-            replacementRange: markedRange.location != NSNotFound && markedRange.length > 0
-                ? markedRange
-                : NSRange(location: NSNotFound, length: NSNotFound)
-        )
-    }
-
-    private func endLiveConversion() {
-        closeLivePartCandidates(restoring: false)
-        livePreview = nil
-        guard liveConversion != LiveConversionState() else { return }
-        liveConversion.reset()
-        if let engine = Self.liveConversionEngine {
-            Self.liveConversionQueue.async { engine.reset() }
-        }
     }
 
     /// The candidates of an SKK conversion: with okurigana, those that
@@ -7831,7 +7234,7 @@ final class InputController: IMKInputController {
 
     private func showInitialFuzzyCandidates() {
         // The filter panel takes their place until the filter ends
-        guard !hidesCandidatesForLivePreview, !isFilteringCandidates else { return }
+        guard !isFilteringCandidates else { return }
         guard let page = fuzzyCandidateSession.initialPage(
                   maximumCount: Self.initialFuzzyCandidateCount
               ) else {
@@ -8161,10 +7564,6 @@ final class InputController: IMKInputController {
             detail: "fuzzy=\(resolvedIndex)"
         )
         updateCandidateDeletionShortcutCapture()
-        // The live conversion being corrected is left; it is shown again on
-        // the way back to the primary panel
-        closeLivePartCandidates(restoring: false)
-        livePreview = nil
         primaryCandidatePanel.clearSelection()
         let displayValue = fuzzyCandidate.storageText + fuzzySuffix
             + compositionSuffix
@@ -8186,7 +7585,6 @@ final class InputController: IMKInputController {
         selectedIndex: Int,
         client sender: Any
     ) {
-        guard !hidesCandidatesForLivePreview else { return }
         guard fuzzyCandidateSession.selectedIndex == selectedIndex,
               let page = fuzzyCandidateSession.selectedPage(
                   maximumCount: Self.maximumCandidateCount
@@ -8458,10 +7856,6 @@ final class InputController: IMKInputController {
     ) {
         cancelCandidateTranslation()
         candidateSearchCoordinator.cancel(.javaScriptExtensions)
-        if case .standard = destination, hidesCandidatesForLivePreview {
-            hideTranslationCandidatePanels()
-            return
-        }
         if case .fuzzy = destination {
             candidateSearchCoordinator.cancel(.fuzzy)
         }
@@ -9082,31 +8476,6 @@ final class InputController: IMKInputController {
             || event.charactersIgnoringModifiers?.lowercased() == "x"
     }
 
-    /// While a live conversion is shown in place of the letters, by itself
-    /// or chosen with Tab, the candidates and the panels beside them stay
-    /// hidden; they are kept, and only the conversions of a selected part,
-    /// asked for with Tab, are shown
-    private var hidesCandidatesForLivePreview: Bool {
-        guard usesLiveConversion, livePartCandidates == nil,
-              // What the filter leaves is looked through in the panel
-              !isFilteringCandidates,
-              selectedFuzzyCandidateIndex == nil else { return false }
-        if let index = selectedCandidateIndex {
-            return currentCandidateModels.indices.contains(index)
-                && currentCandidateModels[index].hasSource(.liveConversion)
-        }
-        return isLiveAutoPreviewActive
-    }
-
-    private func hideCandidatePanelsForLivePreview() {
-        cancelCandidateLocationRetry()
-        primaryCandidatePanel.hide()
-        secondaryCandidatePanel.hide()
-        hideTranslationCandidatePanels()
-        previewWindow.hide()
-        symbolTipsWindow.hide()
-    }
-
     /// The candidates of the page shown in the primary panel
     private var displayedCandidatePageRange: Range<Int> {
         LinearCandidateNavigator.pageRange(
@@ -9117,10 +8486,6 @@ final class InputController: IMKInputController {
     }
 
     private func showPrimaryCandidatePanel(client sender: Any) {
-        if hidesCandidatesForLivePreview {
-            hideCandidatePanelsForLivePreview()
-            return
-        }
         guard !currentCandidates.isEmpty else {
             primaryCandidatePanel.hide()
             return
@@ -9412,12 +8777,7 @@ final class InputController: IMKInputController {
         _ candidate: Candidate,
         reading: String? = nil
     ) {
-        // A whole sentence from live conversion is not learned as a word
-        guard !candidate.hasSource(.liveConversion),
-              !candidate.hasSource(.translation)
-        else {
-            return
-        }
+        guard !candidate.hasSource(.translation) else { return }
         guard let selectionHistoryValue = candidate.selectionHistoryValue else {
             return
         }
@@ -9570,16 +8930,6 @@ final class InputController: IMKInputController {
             return true
         }
 
-        // The conversion shown by itself gives way to the letters first,
-        // and is not shown again for this composition
-        if selectedCandidateIndex == nil, usesLiveConversion, isLiveAutoPreviewActive {
-            isLiveAutoPreviewDeclined = true
-            leaveLiveConversion(client: sender)
-            updateMarkedText(in: sender)
-            showPrimaryCandidatePanel(client: sender)
-            return true
-        }
-
         guard selectedCandidateIndex != nil else {
             if mapSearchSession.isActive {
                 // Only what is being typed goes; the search stays
@@ -9593,8 +8943,6 @@ final class InputController: IMKInputController {
             return true
         }
         selectedCandidateIndex = nil
-        closeLivePartCandidates(restoring: false)
-        livePreview = nil
         primaryCandidatePanel.clearSelection()
         updateMarkedText(in: sender)
         showPrimaryCandidatePanel(client: sender)
@@ -9803,12 +9151,10 @@ final class InputController: IMKInputController {
         cancelCandidateTranslation()
         clearInputBuffer()
         // Text reconverted, or put back on cancel, replaces text already in
-        // the document rather than continuing what was typed, and a whole
-        // sentence from live conversion is not one word; neither offers or
-        // learns a next input. A reconverted word is still learned on
-        // selection
+        // the document rather than continuing what was typed, so it neither
+        // offers nor learns a next input. A reconverted word is still
+        // learned on selection
         let isReconversion = reconversionOriginal != nil
-            || candidateSession.selectedCandidate?.hasSource(.liveConversion) == true
         reconversionOriginal = nil
         finishReconversionReadingChoice()
         dictionaryRegistrationSession = nil
@@ -10374,7 +9720,6 @@ final class InputController: IMKInputController {
     }
 
     private func updateMarkedText(in sender: Any) {
-        if showLiveAutoPreview(in: sender) { return }
         // An SKK conversion shows its keys as typed, so the capitals that
         // start it and its okurigana are seen
         let shown = compositionAsTyped
@@ -10430,7 +9775,7 @@ final class InputController: IMKInputController {
     }
 
     private var sequentialSplitCache: (
-        revision: UInt, carried: Bool, live: Bool, split: SequentialConversionSplit?
+        revision: UInt, carried: Bool, split: SequentialConversionSplit?
     )?
 
     private var sequentialConversionSplit: SequentialConversionSplit? {
@@ -10439,12 +9784,9 @@ final class InputController: IMKInputController {
               !isTypingPanelSearch else {
             return nil
         }
-        // Converted live as a whole, the composition is not split
-        let live = isLongEnoughForLiveConversion
-        guard !live else { return nil }
         let carried = inputSession.carriesRemainder
         if let cached = sequentialSplitCache,
-           cached.revision == inputRevision, cached.carried == carried, cached.live == live {
+           cached.revision == inputRevision, cached.carried == carried {
             return cached.split
         }
         let split = SequentialConversionSplit.split(
@@ -10453,7 +9795,7 @@ final class InputController: IMKInputController {
             convertsAsWhole: { [unowned self] in convertsAsWhole($0) },
             convertsAsGroup: { [unowned self] in hasSymbolCandidates($0) }
         )
-        sequentialSplitCache = (inputRevision, carried, live, split)
+        sequentialSplitCache = (inputRevision, carried, split)
         return split
     }
 
@@ -10667,9 +10009,6 @@ final class InputController: IMKInputController {
     private func clearInputBuffer() {
         cancelCandidateLocationRetry()
         skkComposition = nil
-        continuesSKKAsLiveConversion = false
-        endLiveAutoPreview()
-        endLiveConversion()
         // The conditions belong to the candidates of this composition
         resetCandidateFilters()
         inputSession.clear()
@@ -10760,10 +10099,6 @@ final class InputController: IMKInputController {
         file: StaticString = #fileID,
         line: UInt = #line
     ) {
-        guard !hidesCandidatesForLivePreview else {
-            previewWindow.hide()
-            return
-        }
         // The one preview is of the page selected in a list then
         guard !bookmarkSearchSession.operatesListsWhileComposing else { return }
         let selectedCandidate = selectedCandidateIndex.flatMap { index in
@@ -10820,11 +10155,6 @@ final class InputController: IMKInputController {
         file: StaticString = #fileID,
         line: UInt = #line
     ) {
-        guard !hidesCandidatesForLivePreview else {
-            previewWindow.hide()
-            symbolTipsWindow.hide()
-            return
-        }
         guard !bookmarkSearchSession.operatesListsWhileComposing else { return }
         var anchorFrame = primaryCandidatePanel.visibleFrame
             ?? primaryCandidatePanel.frame
@@ -11151,11 +10481,6 @@ final class InputController: IMKInputController {
         set { candidateSession.candidates = newValue }
     }
 
-    /// The candidates before an open filter leaves some out
-    private var allCandidateModels: [Candidate] {
-        candidateSession.unfilteredCandidates ?? currentCandidateModels
-    }
-
     private func isGeneratedParticleCandidate(_ value: String) -> Bool {
         currentCandidateModels.contains {
             ($0.storageText == value || $0.commitText == value)
@@ -11168,11 +10493,6 @@ final class InputController: IMKInputController {
         get { candidateSession.selectedIndex }
         set {
             candidateSession.selectedIndex = newValue
-            // A conversion is corrected only while it is selected
-            if newValue == nil {
-                closeLivePartCandidates(restoring: false)
-                livePreview = nil
-            }
             trace(
                 "candidateSelection.changed",
                 sender: client(),
@@ -11242,24 +10562,5 @@ private extension String {
                 false
             }
         }
-    }
-}
-
-/// The letters the last live conversion was asked for, shared with the
-/// conversion queue
-private final class LatestLiveConversionInput: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = ""
-
-    func set(_ input: String) {
-        lock.lock()
-        value = input
-        lock.unlock()
-    }
-
-    func get() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
     }
 }

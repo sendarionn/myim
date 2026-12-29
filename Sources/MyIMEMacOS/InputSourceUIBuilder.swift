@@ -81,7 +81,6 @@ enum SettingsWindowBuilder {
         let nextInputPrediction: Bool
         let fuzzyCandidates: Bool
         let dateTimeCandidates: Bool
-        let liveConversion: Bool
         let skkMode: Bool
         let passwordInputSourceRecovery: Bool
         let passwordInputSourceRecoveryStatus: String
@@ -103,7 +102,6 @@ enum SettingsWindowBuilder {
         let toggleNextInputPrediction: Selector
         let toggleFuzzyCandidates: Selector
         let toggleDateTimeCandidates: Selector
-        let toggleLiveConversion: Selector
         let toggleSKKMode: Selector
         let togglePasswordInputSourceRecovery: Selector
         let requestAccessibilityPermission: Selector
@@ -163,7 +161,6 @@ enum SettingsWindowBuilder {
         ], target: target, to: stack)
         addSection("入力方式", to: stack)
         addCheckboxes([
-            ("ライブ変換", actions.toggleLiveConversion, states.liveConversion),
             ("SKKモード", actions.toggleSKKMode, states.skkMode)
         ], target: target, to: stack)
         addSection("翻訳", to: stack)

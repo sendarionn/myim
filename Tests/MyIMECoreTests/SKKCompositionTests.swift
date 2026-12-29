@@ -179,7 +179,6 @@ struct SKKCompositionTests {
         defer { defaults.removePersistentDomain(forName: "SKKCompositionTests") }
         let settings = InputFeatureSettings(defaults: defaults)
         #expect(!settings.isSKKModeEnabled)
-        #expect(settings.isLiveConversionEnabled)
     }
 }
 

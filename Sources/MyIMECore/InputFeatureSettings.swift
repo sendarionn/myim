@@ -17,7 +17,6 @@ public struct InputFeatureSettings {
         /// Emoji among the conversion candidates, which the emoji panel
         /// took over
         static let retiredEmojiCandidates = "EmojiCandidatesEnabled"
-        static let liveConversion = "LiveConversionEnabled"
         static let skkMode = "SKKModeEnabled"
         static let passwordInputSourceRecovery =
             "PasswordInputSourceRecoveryEnabled"
@@ -75,13 +74,6 @@ public struct InputFeatureSettings {
     public var isFuzzyCandidatesEnabled: Bool {
         get { flag(Key.fuzzyCandidates, default: false) }
         nonmutating set { setFlag(Key.fuzzyCandidates, newValue) }
-    }
-
-    /// The composition converted as it is typed, offered as a candidate;
-    /// on unless turned off
-    public var isLiveConversionEnabled: Bool {
-        get { flag(Key.liveConversion, default: true) }
-        nonmutating set { setFlag(Key.liveConversion, newValue) }
     }
 
     /// A capital typed with Shift starts an SKK conversion and the next
