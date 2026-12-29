@@ -22,10 +22,10 @@ public enum CandidateFilterItem: Int, CaseIterable, Sendable {
     public var characterTypeCondition: CandidateFilterCondition? {
         switch self {
         case .characterCount, .contains: nil
-        case .kanji: .kanjiOnly
-        case .hiragana: .hiraganaOnly
-        case .katakana: .katakanaOnly
-        case .alphanumeric: .containsAlphanumeric
+        case .kanji: .characterType(.kanji)
+        case .hiragana: .characterType(.hiragana)
+        case .katakana: .characterType(.katakana)
+        case .alphanumeric: .characterType(.alphanumeric)
         }
     }
 
@@ -86,7 +86,6 @@ public struct CandidateFilterConfirmation: Equatable, Sendable {
 }
 
 public enum CandidateFilterEscapeAction: Equatable, Sendable {
-    case inactive
     case refreshDraftChoices
     case showFilteredCandidates
     case restoreUnfilteredCandidates
@@ -94,11 +93,11 @@ public enum CandidateFilterEscapeAction: Equatable, Sendable {
 }
 
 public struct CandidateFilterDraftPage: Equatable, Sendable {
-    public let choices: [CandidateFilterDraftChoice]
+    public let choices: [String]
     public let selectedIndex: Int?
 
     public init(
-        choices: [CandidateFilterDraftChoice],
+        choices: [String],
         selectedIndex: Int?
     ) {
         self.choices = choices
@@ -149,14 +148,14 @@ public struct CandidateFilterCoordinator: Sendable {
         guard let draft = session.draft, !draft.input.isEmpty else {
             return false
         }
-        return !draft.choices.isEmpty && draft.choices != [.input(draft.input)]
+        return !draft.choices.isEmpty && draft.choices != [draft.input]
     }
 
     private var selectedConversion: String? {
         guard let draft = session.draft,
               let index = draft.selectedIndex,
               draft.choices.indices.contains(index) else { return nil }
-        return draft.choices[index].label
+        return draft.choices[index]
     }
 
     private var confirmedCharacterCountText: String {
@@ -338,21 +337,8 @@ public struct CandidateFilterCoordinator: Sendable {
         return edited.conditions
     }
 
-    public var conditionLabels: [String] {
-        session.conditions.map(\.label)
-    }
-
-    public mutating func beginDraft() {
-        session.beginDraft()
-    }
-
     public mutating func appendToDraft(_ value: String) {
         session.appendToDraft(value)
-    }
-
-    @discardableResult
-    public mutating func deleteBackwardFromDraft() -> Bool {
-        session.deleteBackwardFromDraft()
     }
 
     @discardableResult
@@ -360,67 +346,25 @@ public struct CandidateFilterCoordinator: Sendable {
         session.moveDraftSelection(by: offset)
     }
 
-    @discardableResult
-    public mutating func enterFilterStageForDirectInput(
-        queryVariants: [String]
-    ) -> Bool {
-        guard let draft = session.draft,
-              draft.stage == .conversion,
-              draft.selectedIndex == nil,
-              CandidateFilterInputConfirmationPolicy.canConfirmDirectly(
-                  input: draft.input,
-                  queryVariants: queryVariants
-              ) else {
-            return false
-        }
-        session.enterFilterStage()
-        return true
-    }
-
+    /// The first of the variants is the input itself, a choice only when
+    /// there is no other
     public mutating func refreshChoices(
-        queryVariants: (String) -> [String],
-        choiceGenerator: CandidateFilterChoiceGenerator
+        queryVariants: (String) -> [String]
     ) {
         guard let draft = session.draft else { return }
-        var choices: [CandidateFilterDraftChoice] = []
-        var seen = Set<String>()
-        if draft.input.isEmpty {
-            choices = []
-        } else if draft.stage == .filter {
-            for choice in choiceGenerator.choices(
-                for: draft.input,
-                activeConditions: session.conditions
-            ) where seen.insert(choice.label).inserted {
-                choices.append(.filter(choice))
-            }
-        } else {
+        var choices: [String] = []
+        if !draft.input.isEmpty {
             let variants = queryVariants(draft.input)
             let conversionCandidates = variants.count > 1
                 ? variants.dropFirst()
                 : variants[...]
+            var seen = Set<String>()
             for convertedInput in conversionCandidates
             where seen.insert(convertedInput).inserted {
-                choices.append(.input(convertedInput))
+                choices.append(convertedInput)
             }
         }
         session.updateDraftChoices(choices)
-    }
-
-    public mutating func applySelectedChoice()
-        -> CandidateFilterSelectionResult? {
-        session.applySelectedChoice()
-    }
-
-    public mutating func escape(
-        hasUnfilteredCandidates: Bool
-    ) -> CandidateFilterEscapeAction {
-        guard session.draft != nil else { return .inactive }
-        if session.returnToConversionStage() {
-            return .refreshDraftChoices
-        }
-        return removeLastCondition(
-            hasUnfilteredCandidates: hasUnfilteredCandidates
-        )
     }
 
     public mutating func removeLastCondition(
@@ -454,14 +398,9 @@ public struct CandidateFilterCoordinator: Sendable {
 
     public func filteredCandidates(
         _ candidates: [String],
-        using filter: CandidateFilter,
-        semanticScorer: CandidateFilter.SemanticScorer? = nil
+        using filter: CandidateFilter
     ) -> [String] {
-        filter.filtered(
-            candidates,
-            conditions: effectiveConditions,
-            semanticScorer: semanticScorer
-        )
+        filter.filtered(candidates, conditions: effectiveConditions)
     }
 
     public mutating func reset() {

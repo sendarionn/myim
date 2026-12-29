@@ -6660,7 +6660,7 @@ final class InputController: IMKInputController {
             showFilteredCandidates(client: sender)
         case .restoreUnfilteredCandidates:
             restoreUnfilteredCandidatesAfterRemovingFilters(client: sender)
-        case .inactive, .cancelDraft:
+        case .cancelDraft:
             break
         }
     }
@@ -6679,8 +6679,7 @@ final class InputController: IMKInputController {
         candidateFilterCoordinator.refreshChoices(
             queryVariants: { [self] input in
                 candidateFilterQueryVariants(for: input)
-            },
-            choiceGenerator: Self.candidateFilterChoiceGenerator
+            }
         )
         showCandidateFilterPanel(client: sender)
     }
@@ -6732,7 +6731,7 @@ final class InputController: IMKInputController {
         }
         let input = candidateFilterCoordinator.draft?.input
         candidateFilterDraftWindow.show(
-            candidates: page.choices.map(\.label),
+            candidates: page.choices,
             selectedIndex: page.selectedIndex,
             near: panel.frame,
             onRowClick: { [weak self] row in
@@ -6741,7 +6740,7 @@ final class InputController: IMKInputController {
                       let client = self.activeInputClient
                         ?? (self.client() as Any?) else { return true }
                 self.confirmCandidateFilterInput(
-                    choosing: page.choices[row].label,
+                    choosing: page.choices[row],
                     client: client
                 )
                 return true

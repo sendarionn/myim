@@ -4,21 +4,15 @@ import Testing
 @Suite
 struct CandidateFilterInputSessionTests {
     @Test
-    func ownsDraftEditingAndStageTransitions() {
+    func ownsDraftEditing() {
         var session = CandidateFilterInputSession()
 
         session.beginDraft()
         session.appendToDraft("ki")
-        session.enterFilterStage()
 
         #expect(session.draft?.input == "ki")
-        #expect(session.draft?.stage == .filter)
-        let deletedDuringFilter = session.deleteBackwardFromDraft()
-        let returnedToConversion = session.returnToConversionStage()
-        let deletedDuringConversion = session.deleteBackwardFromDraft()
-        #expect(!deletedDuringFilter)
-        #expect(returnedToConversion)
-        #expect(deletedDuringConversion)
+        let deleted = session.deleteBackwardFromDraft()
+        #expect(deleted)
         #expect(session.draft?.input == "k")
     }
 
@@ -26,10 +20,7 @@ struct CandidateFilterInputSessionTests {
     func wrapsDraftSelectionWithoutLeakingIndexManagement() {
         var session = CandidateFilterInputSession()
         session.beginDraft()
-        session.updateDraftChoices([
-            .input("木"),
-            .input("気")
-        ])
+        session.updateDraftChoices(["木", "気"])
 
         let movedBackward = session.moveDraftSelection(by: -1)
         #expect(movedBackward)
@@ -40,53 +31,28 @@ struct CandidateFilterInputSessionTests {
     }
 
     @Test
-    func selectingConvertedInputKeepsTheOriginalReading() {
+    func appliesAndRemovesConditions() {
         var session = CandidateFilterInputSession()
-        session.beginDraft()
-        session.appendToDraft("ki")
-        session.updateDraftChoices([.input("木")])
-        _ = session.moveDraftSelection(by: 1)
 
-        let result = session.applySelectedChoice()
-
-        #expect(result == .convertedInput(value: "木", reading: "ki"))
-        #expect(session.draft?.input == "木")
-        #expect(session.draft?.stage == .filter)
-        #expect(session.draft?.selectedIndex == nil)
-    }
-
-    @Test
-    func appliesAndRemovesConditionsAsOneStateTransition() {
-        var session = CandidateFilterInputSession()
-        session.beginDraft()
-        session.updateDraftChoices([
-            .filter(.apply(.contains("木")))
-        ])
-        _ = session.moveDraftSelection(by: 1)
-
-        #expect(session.applySelectedChoice() == .conditionsChanged)
+        let applied = session.setCondition(
+            .contains("木"),
+            replacing: { _ in false }
+        )
+        #expect(applied)
         #expect(session.conditions == [.contains("木")])
-        #expect(session.draft == nil)
 
-        session.beginDraft()
-        session.updateDraftChoices([
-            .filter(.remove(index: 0, label: "「木」を含む"))
-        ])
-        _ = session.moveDraftSelection(by: 1)
-
-        #expect(session.applySelectedChoice() == .conditionsChanged)
+        let removed = session.setCondition(
+            nil,
+            replacing: { $0 == .contains("木") }
+        )
+        #expect(removed)
         #expect(session.conditions.isEmpty)
     }
 
     @Test
     func resetClearsDraftAndConditionsTogether() {
         var session = CandidateFilterInputSession()
-        session.beginDraft()
-        session.updateDraftChoices([
-            .filter(.apply(.characterCount(2)))
-        ])
-        _ = session.moveDraftSelection(by: 1)
-        _ = session.applySelectedChoice()
+        _ = session.setCondition(.characterCount(2), replacing: { _ in false })
         session.beginDraft()
 
         session.reset()

@@ -4379,6 +4379,20 @@
   - `Package.swift`から`MyIMELiveConversionTests`ターゲットを除いた。通常変換やSKKなど残る機能のテストは維持した
 - `swift build --build-tests`でテストを含むデバッグビルドの成功を確認した。テストは実行していない
 
+## 2026-12-30
+
+### 候補フィルターの簡素化と文字種条件のOR化
+
+- 複数の文字種を選ぶと、候補全体が全ての文字種であることを要求して該当する候補が出なかったため、文字種の条件をORに変えた（Issue #82）
+- `漢字`、`ひらがな`、`カタカナ`は単独で選んだ場合も、`英数字`と同じく1文字以上含むかどうかで判定する。文字種の分類基準は変えていない
+- 判定は`CandidateFilter.filtered`にまとめ、文字種のグループと文字数、「を含む」とはANDのままにした。候補の並びは変えず、後から届く候補にも同じ条件を適用する
+- 利用者向けの機能から外したまま残っていた、意味・画数・漢字数の条件、表示ラベル、意味の採点処理と`CandidateSemanticScorer`を削除した
+- 値の入力後に条件の種類を選ぶ旧方式の処理も削除した（`CandidateFilterChoice`、`CandidateFilterDraftChoice`、`CandidateFilterDraftStage`、`CandidateFilterSelectionResult`、`CandidateFilterInputConfirmationPolicy`、`CandidateFilterChoiceGenerator.choices`など）
+- `KanjiFilterAttributes`から画数を除いた。漢字属性データの形式は変えず、画数の列は読み飛ばす
+- 「を含む」の変換候補、部首・構成要素・IDS・別名による検索は維持した
+- 旧仕様だけを対象とするテストを除き、残る機能のテストは現行の操作と型に合わせた
+- `swift build --build-tests`でテストを含むデバッグビルドの成功を確認した。テストは依頼の対象外のため実行していない。フィルターの操作と絞り込みの結果は実機で未検証
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する

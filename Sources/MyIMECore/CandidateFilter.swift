@@ -2,16 +2,13 @@ import Foundation
 
 public struct KanjiFilterAttributes: Equatable, Sendable {
     public let radical: Character?
-    public let strokeCount: Int?
     public let components: Set<Character>
 
     public init(
         radical: Character? = nil,
-        strokeCount: Int? = nil,
         components: Set<Character> = []
     ) {
         self.radical = radical
-        self.strokeCount = strokeCount
         self.components = components
     }
 }
@@ -23,6 +20,8 @@ public struct KanjiFilterDatabase: Sendable {
         self.values = values
     }
 
+    /// Each line has the kanji, its radical, its stroke count (not used) and
+    /// its components
     public init(text: String) {
         var values: [Character: KanjiFilterAttributes] = [:]
         for line in text.split(whereSeparator: \Character.isNewline) {
@@ -30,7 +29,6 @@ public struct KanjiFilterDatabase: Sendable {
             guard fields.count >= 4, let kanji = fields[0].first else { continue }
             values[kanji] = KanjiFilterAttributes(
                 radical: fields[1].first,
-                strokeCount: Int(fields[2]),
                 components: Set(fields[3])
             )
         }
@@ -46,7 +44,6 @@ public struct KanjiFilterDatabase: Sendable {
             let current = base[character] ?? KanjiFilterAttributes()
             base[character] = KanjiFilterAttributes(
                 radical: current.radical,
-                strokeCount: current.strokeCount,
                 components: current.components.union(components)
             )
         }
@@ -144,15 +141,6 @@ public enum KanjiRadicalNormalizer {
 
     public static func canonical(_ radical: Character) -> Character {
         canonicalByVariant[radical] ?? radical
-    }
-}
-
-public enum CandidateFilterInputConfirmationPolicy {
-    public static func canConfirmDirectly(
-        input: String,
-        queryVariants: [String]
-    ) -> Bool {
-        !input.isEmpty && queryVariants == [input]
     }
 }
 
@@ -303,94 +291,39 @@ public enum HorizontalPanelGroupPlacement {
 public enum CandidateFilterCondition: Equatable, Sendable {
     case characterCount(Int)
     case contains(String)
-    case kanjiOnly
-    case hiraganaOnly
-    case katakanaOnly
-    case containsAlphanumeric
-    case kanjiCount(Int)
-    case strokeCount(Int)
-    case semantic(String)
-
-    public var label: String {
-        switch self {
-        case let .characterCount(count): "\(count)文字"
-        case let .contains(value): "「\(value)」を含む"
-        case .kanjiOnly: "漢字のみ"
-        case .hiraganaOnly: "ひらがなのみ"
-        case .katakanaOnly: "カタカナのみ"
-        case .containsAlphanumeric: "英数字を含む"
-        case let .kanjiCount(count): "漢字\(count)字"
-        case let .strokeCount(count): "\(count)画"
-        case let .semantic(query): "意味: \(query)"
-        }
-    }
+    /// At least one character of the type
+    case characterType(CandidateFilterCharacterType)
 }
 
-public enum CandidateFilterChoice: Equatable, Sendable {
-    case apply(CandidateFilterCondition)
-    case remove(index: Int, label: String)
-
-    public var label: String {
-        switch self {
-        case let .apply(condition): condition.label
-        case let .remove(_, label): "解除: \(label)"
-        }
-    }
-}
-
-public enum CandidateFilterDraftStage: Equatable, Sendable {
-    case conversion
-    case filter
-}
-
-public enum CandidateFilterDraftChoice: Equatable, Sendable {
-    case input(String)
-    case filter(CandidateFilterChoice)
-
-    public var label: String {
-        switch self {
-        case let .input(value): value
-        case let .filter(choice): choice.label
-        }
-    }
+public enum CandidateFilterCharacterType: Equatable, Sendable {
+    case hiragana
+    case katakana
+    case kanji
+    case alphanumeric
 }
 
 public struct CandidateFilterDraft: Equatable, Sendable {
     public private(set) var input = ""
-    public private(set) var stage = CandidateFilterDraftStage.conversion
-    public private(set) var choices: [CandidateFilterDraftChoice] = []
+    /// The conversions of the input
+    public private(set) var choices: [String] = []
     public private(set) var selectedIndex: Int?
 
     public init() {}
 
     mutating func append(_ value: String) {
-        stage = .conversion
         input.append(contentsOf: value)
         selectedIndex = nil
     }
 
     @discardableResult
     mutating func deleteBackward() -> Bool {
-        guard stage == .conversion, !input.isEmpty else { return false }
+        guard !input.isEmpty else { return false }
         input.removeLast()
         selectedIndex = nil
         return true
     }
 
-    mutating func enterFilterStage(input: String? = nil) {
-        if let input {
-            self.input = input
-        }
-        stage = .filter
-        selectedIndex = nil
-    }
-
-    mutating func returnToConversionStage() {
-        stage = .conversion
-        selectedIndex = nil
-    }
-
-    mutating func replaceChoices(_ choices: [CandidateFilterDraftChoice]) {
+    mutating func replaceChoices(_ choices: [String]) {
         self.choices = choices
         if let selectedIndex, !choices.indices.contains(selectedIndex) {
             self.selectedIndex = nil
@@ -406,11 +339,6 @@ public struct CandidateFilterDraft: Equatable, Sendable {
         ) % choices.count
         return true
     }
-}
-
-public enum CandidateFilterSelectionResult: Equatable, Sendable {
-    case convertedInput(value: String, reading: String)
-    case conditionsChanged
 }
 
 public struct CandidateFilterInputSession: Equatable, Sendable {
@@ -432,51 +360,13 @@ public struct CandidateFilterInputSession: Equatable, Sendable {
         draft?.deleteBackward() ?? false
     }
 
-    public mutating func enterFilterStage() {
-        draft?.enterFilterStage()
-    }
-
-    @discardableResult
-    public mutating func returnToConversionStage() -> Bool {
-        guard draft?.stage == .filter else { return false }
-        draft?.returnToConversionStage()
-        return true
-    }
-
-    public mutating func updateDraftChoices(
-        _ choices: [CandidateFilterDraftChoice]
-    ) {
+    public mutating func updateDraftChoices(_ choices: [String]) {
         draft?.replaceChoices(choices)
     }
 
     @discardableResult
     public mutating func moveDraftSelection(by offset: Int) -> Bool {
         draft?.moveSelection(by: offset) ?? false
-    }
-
-    public mutating func applySelectedChoice()
-        -> CandidateFilterSelectionResult? {
-        guard let draft,
-              let selectedIndex = draft.selectedIndex,
-              draft.choices.indices.contains(selectedIndex) else {
-            return nil
-        }
-        switch draft.choices[selectedIndex] {
-        case let .input(value):
-            let reading = draft.input
-            self.draft?.enterFilterStage(input: value)
-            return .convertedInput(value: value, reading: reading)
-        case let .filter(.apply(condition)):
-            if !conditions.contains(condition) {
-                conditions.append(condition)
-            }
-        case let .filter(.remove(index, _)):
-            if conditions.indices.contains(index) {
-                conditions.remove(at: index)
-            }
-        }
-        self.draft = nil
-        return .conditionsChanged
     }
 
     public mutating func cancelDraft() {
@@ -534,100 +424,51 @@ public struct CandidateFilterChoiceGenerator: Sendable {
         let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
         return (aliases[query.lowercased()] ?? []).map { String($0) }
     }
-
-    public func choices(
-        for input: String,
-        activeConditions: [CandidateFilterCondition]
-    ) -> [CandidateFilterChoice] {
-        let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if query.isEmpty {
-            return activeConditions.enumerated().map {
-                .remove(index: $0.offset, label: $0.element.label)
-            }
-        }
-
-        var conditions: [CandidateFilterCondition] = []
-        if let count = Int(query), count >= 0 {
-            conditions += [.characterCount(count), .strokeCount(count)]
-        }
-        switch query.lowercased() {
-        case "漢字", "kanji": conditions.append(.kanjiOnly)
-        case "ひらがな", "hiragana": conditions.append(.hiraganaOnly)
-        case "カタカナ", "katakana": conditions.append(.katakanaOnly)
-        case "英数字", "alphanumeric": conditions.append(.containsAlphanumeric)
-        default: break
-        }
-        if query.hasPrefix("漢字"), query.hasSuffix("字"),
-           let count = Int(query.dropFirst(2).dropLast()) {
-            conditions.append(.kanjiCount(count))
-        }
-        for component in aliases[query.lowercased()] ?? [] {
-            conditions.append(.contains(String(component)))
-        }
-        conditions += [.contains(query), .semantic(query)]
-
-        var seen = Set<String>()
-        return conditions.compactMap {
-            seen.insert($0.label).inserted ? .apply($0) : nil
-        }
-    }
 }
 
 public struct CandidateFilter: Sendable {
-    public typealias SemanticScorer = (String, String) -> Double?
-
     private let kanjiDatabase: KanjiFilterDatabase
 
     public init(kanjiDatabase: KanjiFilterDatabase = KanjiFilterDatabase()) {
         self.kanjiDatabase = kanjiDatabase
     }
 
+    /// The candidates that meet all the conditions, in their order; of the
+    /// character types any one is enough
     public func filtered(
         _ candidates: [String],
-        conditions: [CandidateFilterCondition],
-        semanticScorer: SemanticScorer? = nil
+        conditions: [CandidateFilterCondition]
     ) -> [String] {
-        let predicates = conditions.filter {
-            if case .semantic = $0 { return false }
-            return true
-        }
-        var result = candidates.filter { candidate in
-            predicates.allSatisfy { matches(candidate, condition: $0) }
-        }
+        var characterCounts: [Int] = []
+        var containedValues: [String] = []
+        var characterTypes: [CandidateFilterCharacterType] = []
         for condition in conditions {
-            guard case let .semantic(query) = condition else { continue }
-            let scores = result.map { candidate in
-                (candidate, semanticScorer?(query, candidate) ?? fallbackSemanticScore(
-                    query: query,
-                    candidate: candidate
-                ))
+            switch condition {
+            case let .characterCount(count): characterCounts.append(count)
+            case let .contains(value): containedValues.append(value)
+            case let .characterType(type): characterTypes.append(type)
             }
-            let ranked = scores.filter { $0.1 > 0.05 }.sorted { lhs, rhs in
-                lhs.1 == rhs.1
-                    ? result.firstIndex(of: lhs.0)! < result.firstIndex(of: rhs.0)!
-                    : lhs.1 > rhs.1
-            }
-            result = ranked.map(\.0)
         }
-        return result
+        return candidates.filter { candidate in
+            characterCounts.allSatisfy { candidate.count == $0 }
+                && containedValues.allSatisfy {
+                    matchesContains($0, candidate: candidate)
+                }
+                && (characterTypes.isEmpty || characterTypes.contains {
+                    hasCharacter(of: $0, in: candidate)
+                })
+        }
     }
 
-    private func matches(
-        _ candidate: String,
-        condition: CandidateFilterCondition
+    private func hasCharacter(
+        of type: CandidateFilterCharacterType,
+        in candidate: String
     ) -> Bool {
-        switch condition {
-        case let .characterCount(count): candidate.count == count
-        case let .contains(value): matchesContains(value, candidate: candidate)
-        case .kanjiOnly: !candidate.isEmpty && candidate.allSatisfy(isKanji)
-        case .hiraganaOnly: !candidate.isEmpty && candidate.allSatisfy(isHiragana)
-        case .katakanaOnly: !candidate.isEmpty && candidate.allSatisfy(isKatakana)
-        case .containsAlphanumeric: candidate.contains { $0.isASCII && $0.isLetter || $0.isNumber }
-        case let .kanjiCount(count): candidate.filter(isKanji).count == count
-        case let .strokeCount(count): candidate.contains {
-            kanjiDatabase.attributes(for: $0)?.strokeCount == count
-        }
-        case .semantic: true
+        switch type {
+        case .hiragana: candidate.contains(where: isHiragana)
+        case .katakana: candidate.contains(where: isKatakana)
+        case .kanji: candidate.contains(where: isKanji)
+        case .alphanumeric: candidate.contains { $0.isASCII && $0.isLetter || $0.isNumber }
         }
     }
 
@@ -661,11 +502,6 @@ public struct CandidateFilter: Sendable {
         return attributes.components.contains {
             KanjiRadicalNormalizer.canonical($0) == canonicalElement
         }
-    }
-
-    private func fallbackSemanticScore(query: String, candidate: String) -> Double {
-        if candidate.contains(query) || query.contains(candidate) { return 1 }
-        return Set(query).intersection(Set(candidate)).isEmpty ? 0 : 0.2
     }
 
     private func isKanji(_ character: Character) -> Bool {

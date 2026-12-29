@@ -20,34 +20,10 @@ struct CandidateFilterTests {
     }
 
     private let database = KanjiFilterDatabase(values: [
-        "校": KanjiFilterAttributes(radical: "木", strokeCount: 10, components: ["木", "交"]),
-        "構": KanjiFilterAttributes(radical: "木", strokeCount: 14, components: ["木"]),
-        "星": KanjiFilterAttributes(radical: "日", strokeCount: 9, components: ["日", "生"])
+        "校": KanjiFilterAttributes(radical: "木", components: ["木", "交"]),
+        "構": KanjiFilterAttributes(radical: "木", components: ["木"]),
+        "星": KanjiFilterAttributes(radical: "日", components: ["日", "生"])
     ])
-
-    @Test
-    func confirmsUnconvertedFilterInputDirectly() {
-        #expect(CandidateFilterInputConfirmationPolicy.canConfirmDirectly(
-            input: "2",
-            queryVariants: ["2"]
-        ))
-        #expect(CandidateFilterInputConfirmationPolicy.canConfirmDirectly(
-            input: "木",
-            queryVariants: ["木"]
-        ))
-    }
-
-    @Test
-    func requiresSelectionWhenFilterInputHasConversionCandidates() {
-        #expect(!CandidateFilterInputConfirmationPolicy.canConfirmDirectly(
-            input: "ki",
-            queryVariants: ["ki", "き", "キ", "木"]
-        ))
-        #expect(!CandidateFilterInputConfirmationPolicy.canConfirmDirectly(
-            input: "",
-            queryVariants: [""]
-        ))
-    }
 
     @Test
     func mapsArrowEventsFromKeyAndCommandPaths() {
@@ -87,25 +63,23 @@ struct CandidateFilterTests {
     func filtersDirectStringAttributesWithAndConditions() {
         let result = CandidateFilter().filtered(
             ["構成", "こうせい", "コウセイ", "A構成"],
-            conditions: [.characterCount(2), .kanjiOnly]
+            conditions: [.characterCount(2), .characterType(.kanji)]
         )
         #expect(result == ["構成"])
     }
 
     @Test
-    func filtersKanjiCountsAndAlphanumericCandidates() {
+    func filtersAlphanumericCandidates() {
         let filter = CandidateFilter()
-        #expect(filter.filtered(["構成", "A構成", "abc"], conditions: [.kanjiCount(2)]) == ["構成", "A構成"])
-        #expect(filter.filtered(["構成", "A構成", "abc"], conditions: [.containsAlphanumeric]) == ["A構成", "abc"])
+        #expect(filter.filtered(["構成", "A構成", "abc"], conditions: [.characterType(.alphanumeric)]) == ["A構成", "abc"])
     }
 
     @Test
-    func filtersRadicalsComponentsAndStrokeCounts() {
+    func filtersRadicalsAndComponents() {
         let filter = CandidateFilter(kanjiDatabase: database)
         let candidates = ["校正", "構成", "恒星"]
         #expect(filter.filtered(candidates, conditions: [.contains("木")]) == ["校正", "構成"])
         #expect(filter.filtered(candidates, conditions: [.contains("交")]) == ["校正"])
-        #expect(filter.filtered(candidates, conditions: [.strokeCount(9)]) == ["恒星"])
     }
 
     @Test
@@ -178,15 +152,14 @@ struct CandidateFilterTests {
                 .appendingPathComponent("candidate-filter-aliases.tsv"),
             encoding: .utf8
         )
-        let labels = CandidateFilterChoiceGenerator(
+        let components = CandidateFilterChoiceGenerator(
             aliasDictionaryText: aliases
-        ).choices(for: "さんずい", activeConditions: []).map(\.label)
-        #expect(labels.contains("「氵」を含む"))
-        #expect(!labels.contains { $0.hasPrefix("部首:") })
+        ).components(for: "さんずい")
+        #expect(components.contains("氵"))
     }
 
     @Test
-    func generatesAmbiguousChoicesBeforeApplyingAFilter() {
+    func namesEveryComponentOfAnAmbiguousAlias() {
         let generator = CandidateFilterChoiceGenerator(aliasDictionaryText: """
         、
          灬
@@ -194,11 +167,7 @@ struct CandidateFilterTests {
         れっか
          灬
         """)
-        let labels = generator.choices(for: "、", activeConditions: []).map(\.label)
-        #expect(labels.contains("「灬」を含む"))
-        #expect(labels.contains("「丶」を含む"))
-        #expect(labels.filter { $0 == "「灬」を含む" }.count == 1)
-        #expect(labels.contains("「、」を含む"))
+        #expect(generator.components(for: "、") == ["灬", "丶"])
     }
 
     @Test
@@ -226,19 +195,6 @@ struct CandidateFilterTests {
         ])
 
         #expect(components["語"] == Set(["言", "吾"]))
-    }
-
-    @Test
-    func ranksSemanticResultsUsingOnlyCurrentCandidates() {
-        let candidates = ["構成", "公正", "校正"]
-        let result = CandidateFilter().filtered(
-            candidates,
-            conditions: [.semantic("文章")],
-            semanticScorer: { _, candidate in
-                ["校正": 0.91, "構成": 0.42, "公正": 0.12][candidate]
-            }
-        )
-        #expect(result == ["校正", "構成", "公正"])
     }
 }
 

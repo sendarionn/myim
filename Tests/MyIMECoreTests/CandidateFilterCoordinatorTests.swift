@@ -4,77 +4,50 @@ import Testing
 @Suite
 struct CandidateFilterCoordinatorTests {
     @Test
-    func buildsConversionChoicesAndEntersFilterStageAfterSelection() {
+    func buildsConversionChoicesAndConfirmsTheSelection() {
         var coordinator = CandidateFilterCoordinator()
-        coordinator.beginDraft()
+        coordinator.focus(.contains)
         coordinator.appendToDraft("ki")
         coordinator.refreshChoices(
-            queryVariants: { _ in ["ki", "木", "気", "木"] },
-            choiceGenerator: CandidateFilterChoiceGenerator()
+            queryVariants: { _ in ["ki", "木", "気", "木"] }
         )
 
-        #expect(coordinator.draft?.choices == [.input("木"), .input("気")])
+        #expect(coordinator.draft?.choices == ["木", "気"])
         _ = coordinator.moveDraftSelection(by: 1)
-        let result = coordinator.applySelectedChoice()
+        let confirmation = coordinator.confirmInput()
 
-        #expect(result == .convertedInput(value: "木", reading: "ki"))
-        #expect(coordinator.draft?.stage == .filter)
+        #expect(confirmation.conversion?.value == "木")
+        #expect(confirmation.conversion?.reading == "ki")
+        #expect(coordinator.conditions == [.contains("木")])
     }
 
     @Test
-    func confirmsUnconvertedInputOnlyWhenItHasNoAlternatives() {
+    func escapeDropsTheInputBeforeRemovingACondition() {
         var coordinator = CandidateFilterCoordinator()
-        coordinator.beginDraft()
-        coordinator.appendToDraft("2")
-
-        let entered = coordinator.enterFilterStageForDirectInput(
-            queryVariants: ["2"]
-        )
-
-        #expect(entered)
-        #expect(coordinator.draft?.stage == .filter)
-    }
-
-    @Test
-    func escapeReturnsToConversionBeforeRemovingACondition() {
-        var coordinator = CandidateFilterCoordinator()
-        coordinator.beginDraft()
+        coordinator.focus(.contains)
         coordinator.appendToDraft("木")
-        _ = coordinator.enterFilterStageForDirectInput(queryVariants: ["木"])
+        _ = coordinator.confirmInput()
+        coordinator.appendToDraft("ki")
 
-        #expect(coordinator.escape(hasUnfilteredCandidates: true)
-            == .refreshDraftChoices)
-        #expect(coordinator.draft?.stage == .conversion)
-        #expect(coordinator.escape(hasUnfilteredCandidates: true)
-            == .restoreUnfilteredCandidates)
-    }
-
-    @Test
-    func removesConditionsInReverseOrder() {
-        var coordinator = CandidateFilterCoordinator()
-        coordinator.beginDraft()
-        coordinator.appendToDraft("木")
-        _ = coordinator.enterFilterStageForDirectInput(queryVariants: ["木"])
-        coordinator.refreshChoices(
-            queryVariants: { _ in [] },
-            choiceGenerator: CandidateFilterChoiceGenerator()
+        let first = coordinator.cancelInputOrRemoveLastCondition(
+            hasUnfilteredCandidates: true
         )
-        _ = coordinator.moveDraftSelection(by: 1)
-        #expect(coordinator.applySelectedChoice() == .conditionsChanged)
-
-        #expect(coordinator.removeLastCondition(hasUnfilteredCandidates: true)
-            == .restoreUnfilteredCandidates)
+        #expect(first == .refreshDraftChoices)
+        #expect(coordinator.conditions == [.contains("木")])
+        let second = coordinator.cancelInputOrRemoveLastCondition(
+            hasUnfilteredCandidates: true
+        )
+        #expect(second == .restoreUnfilteredCandidates)
         #expect(coordinator.conditions.isEmpty)
     }
 
     @Test
     func calculatesTheVisiblePageWithoutExposingPageOffsets() {
         var coordinator = CandidateFilterCoordinator()
-        coordinator.beginDraft()
+        coordinator.focus(.contains)
         coordinator.appendToDraft("x")
         coordinator.refreshChoices(
-            queryVariants: { _ in ["x", "1", "2", "3", "4", "5"] },
-            choiceGenerator: CandidateFilterChoiceGenerator()
+            queryVariants: { _ in ["x", "1", "2", "3", "4", "5"] }
         )
         for _ in 0..<5 {
             _ = coordinator.moveDraftSelection(by: 1)
@@ -82,22 +55,16 @@ struct CandidateFilterCoordinatorTests {
 
         let page = coordinator.visibleDraftPage(maximumCount: 4)
 
-        #expect(page?.choices == [.input("5")])
+        #expect(page?.choices == ["5"])
         #expect(page?.selectedIndex == 0)
     }
 
     @Test
     func filtersUsingTheCurrentlyAppliedConditions() {
         var coordinator = CandidateFilterCoordinator()
-        coordinator.beginDraft()
-        coordinator.appendToDraft("2")
-        _ = coordinator.enterFilterStageForDirectInput(queryVariants: ["2"])
-        coordinator.refreshChoices(
-            queryVariants: { _ in [] },
-            choiceGenerator: CandidateFilterChoiceGenerator()
-        )
-        _ = coordinator.moveDraftSelection(by: 1)
-        _ = coordinator.applySelectedChoice()
+        coordinator.focus(.characterCount)
+        _ = coordinator.typeCharacterCount("2")
+        _ = coordinator.confirmInput()
 
         let filtered = coordinator.filteredCandidates(
             ["木", "森林", "abc"],
