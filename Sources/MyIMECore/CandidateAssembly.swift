@@ -22,6 +22,8 @@ public struct CandidateAssembly: Sendable {
         public let generatedParticles: Set<String>
         /// The words each composition is made from
         public let particleBases: [String: [CandidateBaseWord]]
+        /// Inflections that follow every other generated candidate
+        public let supplementaryInflections: [GeneratedInflectionCandidate]
         public let userPrefix: [String]
         public let learnedCompletion: [String]
         public let symbolPrefix: [String]
@@ -64,6 +66,7 @@ public struct CandidateAssembly: Sendable {
             particle: [String],
             generatedParticles: Set<String>,
             particleBases: [String: [CandidateBaseWord]] = [:],
+            supplementaryInflections: [GeneratedInflectionCandidate] = [],
             userPrefix: [String],
             learnedCompletion: [String],
             symbolPrefix: [String],
@@ -102,6 +105,7 @@ public struct CandidateAssembly: Sendable {
             self.particle = particle
             self.generatedParticles = generatedParticles
             self.particleBases = particleBases
+            self.supplementaryInflections = supplementaryInflections
             self.userPrefix = userPrefix
             self.learnedCompletion = learnedCompletion
             self.symbolPrefix = symbolPrefix
@@ -253,6 +257,14 @@ public struct CandidateAssembly: Sendable {
                             ? [.generated]
                             : [],
                         baseWords: input.particleBases[$0] ?? []
+                    )
+                } + input.supplementaryInflections.flatMap {
+                    makeInflectionCandidates(
+                        [$0],
+                        source: $0.bases.first?.kind == .adjective
+                            ? .adjectiveInflection
+                            : .verbInflection,
+                        reading: input.reading
                     )
                 },
                 other: other,

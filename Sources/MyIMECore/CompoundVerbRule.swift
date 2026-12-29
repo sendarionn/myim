@@ -17,6 +17,12 @@ struct CompoundVerbRule: Sendable {
     /// Follows the bare する, as in し過ぎる; し上げる and し込む read like
     /// 仕上げる and 仕込む and are not offered
     let followsSuru: Bool
+    /// The base forms of the verbs joined, for a verb that follows few of
+    /// them; nil joins every verb the other conditions allow
+    let heads: Set<String>?
+    /// Placed after the other candidates of the reading, and left out for
+    /// a compound the verb table has itself, as 繰り返す
+    let isSupplementary: Bool
 
     init(
         _ reading: String,
@@ -24,7 +30,9 @@ struct CompoundVerbRule: Sendable {
         _ conjugationClass: VerbConjugationClass,
         commonHeadsOnly: Bool = false,
         costPenalty: Int = 0,
-        followsSuru: Bool = true
+        followsSuru: Bool = true,
+        heads: Set<String>? = nil,
+        isSupplementary: Bool = false
     ) {
         self.reading = reading
         self.surface = surface
@@ -32,6 +40,8 @@ struct CompoundVerbRule: Sendable {
         self.commonHeadsOnly = commonHeadsOnly
         self.costPenalty = costPenalty
         self.followsSuru = followsSuru
+        self.heads = heads
+        self.isSupplementary = isSupplementary
     }
 
     /// Cost added to the combinations that follow fewer verbs naturally
@@ -78,6 +88,43 @@ struct CompoundVerbRule: Sendable {
             "ageru", "上げる", .ichidan,
             commonHeadsOnly: true, costPenalty: narrowPenalty,
             followsSuru: false
+        ),
+        CompoundVerbRule(
+            "kaesu", "返す", .godan,
+            commonHeadsOnly: true, costPenalty: narrowPenalty,
+            followsSuru: false,
+            heads: [
+                "読む", "書く", "見る", "聞く", "聴く", "言う", "問う", "思う",
+                "笑う", "打つ", "撃つ", "突く", "押す", "引く", "殴る", "蹴る",
+                "投げる", "送る", "取る", "折る", "塗る", "掘る"
+            ],
+            isSupplementary: true
+        ),
+        CompoundVerbRule(
+            "tariru", "足りる", .ichidan,
+            commonHeadsOnly: true, costPenalty: narrowPenalty,
+            followsSuru: false,
+            heads: [
+                "食べる", "飲む", "寝る", "眠る", "遊ぶ", "言う", "話す", "語る",
+                "読む", "書く", "見る", "聞く", "学ぶ"
+            ],
+            isSupplementary: true
+        ),
+        CompoundVerbRule(
+            "togeru", "遂げる", .ichidan,
+            commonHeadsOnly: true, costPenalty: narrowPenalty,
+            followsSuru: false, heads: ["成す", "為す", "添う"],
+            isSupplementary: true
+        ),
+        CompoundVerbRule(
+            "sokonau", "損なう", .godan,
+            commonHeadsOnly: true, costPenalty: narrowPenalty,
+            isSupplementary: true
+        ),
+        CompoundVerbRule(
+            "sobireru", "そびれる", .ichidan,
+            commonHeadsOnly: true, costPenalty: narrowPenalty,
+            isSupplementary: true
         )
     ]
 }

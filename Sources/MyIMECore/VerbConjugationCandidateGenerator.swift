@@ -117,7 +117,10 @@ public struct VerbConjugationCandidateGenerator: Sendable {
     private struct CompoundVerb: Sendable {
         let entry: VerbConjugationDictionary.Entry
         let base: InflectionBaseIdentity
+        let isSupplementary: Bool
     }
+
+    private typealias Form = ConnectedForm<InflectionBaseIdentity>
 
     private static let maximumBareContinuativeCandidates = 1
 
@@ -226,17 +229,21 @@ public struct VerbConjugationCandidateGenerator: Sendable {
         for input: String
     ) -> [GeneratedInflectionCandidate] {
         let groups = candidateGroups(for: input)
-        return groups.verbs + groups.adjectives
+        return groups.verbs + groups.adjectives + groups.supplementary
     }
 
     /// The candidates as `verbs`, and those that conjugate as an i-adjective
     /// after the verb, such as 読みやすい and 読んでほしい, as `adjectives`,
-    /// which follow the dictionary adjectives of the same reading
+    /// which follow the dictionary adjectives of the same reading; those of
+    /// supplementary rules and expressions are `supplementary`, which follow
+    /// every other candidate. A text already among the others is not
+    /// repeated there, so its base verb stays the only one
     func candidateGroups(
         for input: String
     ) -> (
         verbs: [GeneratedInflectionCandidate],
-        adjectives: [GeneratedInflectionCandidate]
+        adjectives: [GeneratedInflectionCandidate],
+        supplementary: [GeneratedInflectionCandidate]
     ) {
         struct Record {
             var cost: Int
@@ -246,8 +253,12 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             var isAdjectival: Bool
         }
         let reading = RomajiCanonicalizer.canonicalInput(from: input)
-        var records: [String: Record] = [:]
-        func record(_ text: String, _ word: ConnectedForm, isAdjectival: Bool) {
+        func record(
+            _ text: String,
+            _ word: Form,
+            isAdjectival: Bool,
+            in records: inout [String: Record]
+        ) {
             guard var existing = records[text] else {
                 records[text] = Record(
                     cost: word.cost,
@@ -264,36 +275,63 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             existing.isAdjectival = existing.isAdjectival && isAdjectival
             records[text] = existing
         }
-        var bareContinuatives: [ConnectedForm] = []
+        var records: [String: Record] = [:]
+        var supplementaryRecords: [String: Record] = [:]
+        var bareContinuatives: [Form] = []
+        var supplementaryBareContinuatives: [Form] = []
         var search = ConnectionSearch(roots: verbForms)
         for (expression, word) in search.matches(for: reading) {
+            let isSupplementary = expression.isSupplementary(after: word)
             if expression.isBareContinuative && !word.isDictionaryVerb {
-                bareContinuatives.append(word)
+                if isSupplementary {
+                    supplementaryBareContinuatives.append(word)
+                } else {
+                    bareContinuatives.append(word)
+                }
+                continue
+            }
+            let text = word.surface + expression.surfaceSuffix
+            if isSupplementary {
+                record(
+                    text, word, isAdjectival: false, in: &supplementaryRecords
+                )
             } else {
                 record(
-                    word.surface + expression.surfaceSuffix,
+                    text,
                     word,
-                    isAdjectival: Self.isAdjectival(word, before: expression)
+                    isAdjectival: Self.isAdjectival(word, before: expression),
+                    in: &records
                 )
             }
         }
         // A bare stem such as つかれ fits many verbs, so only the most
         // common ones are offered
-        for word in bareContinuatives
-            .sorted(by: { ($0.cost, $0.stage) < ($1.cost, $1.stage) })
-            .prefix(Self.maximumBareContinuativeCandidates) {
+        func mostCommon(_ words: [Form]) -> ArraySlice<Form> {
+            words
+                .sorted { ($0.cost, $0.stage) < ($1.cost, $1.stage) }
+                .prefix(Self.maximumBareContinuativeCandidates)
+        }
+        for word in mostCommon(bareContinuatives) {
             record(
                 word.surface,
                 word,
-                isAdjectival: !Self.adjectivalSteps.isDisjoint(with: word.steps)
+                isAdjectival: !Self.adjectivalSteps.isDisjoint(with: word.steps),
+                in: &records
             )
         }
-        let ordered = records.sorted {
-            ($0.value.cost, $0.value.stage, $0.value.order)
-                < ($1.value.cost, $1.value.stage, $1.value.order)
+        for word in mostCommon(supplementaryBareContinuatives) {
+            record(
+                word.surface, word, isAdjectival: false,
+                in: &supplementaryRecords
+            )
         }
-        func candidates(adjectival: Bool) -> [GeneratedInflectionCandidate] {
-            ordered.filter { $0.value.isAdjectival == adjectival }.map { item in
+        func candidates(
+            _ records: [String: Record]
+        ) -> [GeneratedInflectionCandidate] {
+            records.sorted {
+                ($0.value.cost, $0.value.stage, $0.value.order)
+                    < ($1.value.cost, $1.value.stage, $1.value.order)
+            }.map { item in
                 GeneratedInflectionCandidate(
                     text: item.key,
                     bases: item.value.bases.sorted {
@@ -302,7 +340,11 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 )
             }
         }
-        return (candidates(adjectival: false), candidates(adjectival: true))
+        return (
+            candidates(records.filter { !$0.value.isAdjectival }),
+            candidates(records.filter { $0.value.isAdjectival }),
+            candidates(supplementaryRecords.filter { records[$0.key] == nil })
+        )
     }
 
     private static let adjectivalSteps: Set<ConnectionStep> = [.ease, .request]
@@ -311,7 +353,7 @@ public struct VerbConjugationCandidateGenerator: Sendable {
     /// same reading, as 居たくても does to 痛くても; the plain forms of たい
     /// and ない stay with the verbs
     private static func isAdjectival(
-        _ word: ConnectedForm,
+        _ word: Form,
         before expression: FollowingExpression
     ) -> Bool {
         if !adjectivalSteps.isDisjoint(with: word.steps) { return true }
@@ -373,6 +415,12 @@ public struct VerbConjugationCandidateGenerator: Sendable {
         ) {
             for rule in CompoundVerbRule.all
             where compoundReading.hasSuffix(rule.reading) {
+                if rule.isSupplementary,
+                   dictionary.entries(for: compoundReading).contains(where: {
+                       $0.surface.hasSuffix(rule.surface)
+                   }) {
+                    continue
+                }
                 let headContinuative = String(
                     compoundReading.dropLast(rule.reading.count)
                 )
@@ -411,7 +459,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                             conjugationClass: rule.conjugationClass,
                             cost: head.entry.cost + rule.costPenalty
                         ),
-                        base: Self.baseIdentity(for: head.entry)
+                        base: Self.baseIdentity(for: head.entry),
+                        isSupplementary: rule.isSupplementary
                     ))
                 }
             }
@@ -425,9 +474,9 @@ public struct VerbConjugationCandidateGenerator: Sendable {
     private func verbForms(
         forming formReading: String,
         as connectableForm: ConnectableForm
-    ) -> [ConnectedForm] {
+    ) -> [Form] {
         guard case let .verb(form) = connectableForm else { return [] }
-        var forms: [ConnectedForm] = []
+        var forms: [Form] = []
         for baseReading in Self.baseReadings(forming: formReading, as: form) {
             let kanaReading = RomajiConverter().hiragana(from: baseReading)
             for entry in dictionary.entries(for: baseReading)
@@ -442,7 +491,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                     base: Self.baseIdentity(for: entry),
                     steps: [.verb],
                     isDictionaryVerb: true,
-                    stage: 0
+                    stage: 0,
+                    isSupplementary: false
                 ))
             }
         }
@@ -479,7 +529,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                         base: Self.baseIdentity(for: entry),
                         steps: [isPotential ? .potentialVerb : .verb],
                         isDictionaryVerb: false,
-                        stage: 1
+                        stage: 1,
+                        isSupplementary: false
                     ))
                 }
             }
@@ -497,7 +548,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 base: compound.base,
                 steps: [.verb],
                 isDictionaryVerb: false,
-                stage: 3
+                stage: 3,
+                isSupplementary: compound.isSupplementary
             ))
         }
         return forms
@@ -512,6 +564,7 @@ public struct VerbConjugationCandidateGenerator: Sendable {
         let allowsKana = head.conjugationClass == .suru && rule.followsSuru
         return (!isWrittenInKana(head) || allowsKana)
             && (!rule.commonHeadsOnly || head.cost < commonVerbCost)
+            && (rule.heads?.contains(head.surface) ?? true)
     }
 
     /// The ichidan verb such as 呼ばれる derived from `entry`

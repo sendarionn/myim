@@ -5,11 +5,26 @@ public struct ParticleComposition: Equatable, Sendable {
     public let base: String
     /// The romaji reading the base candidate was looked up with
     public let baseReading: String
+    /// Made by an expression or rule that follows the plain particles
+    let isSupplementary: Bool
 
     public init(text: String, base: String, baseReading: String) {
+        self.init(
+            text: text, base: base, baseReading: baseReading,
+            isSupplementary: false
+        )
+    }
+
+    init(
+        text: String,
+        base: String,
+        baseReading: String,
+        isSupplementary: Bool
+    ) {
         self.text = text
         self.base = base
         self.baseReading = baseReading
+        self.isSupplementary = isSupplementary
     }
 }
 
@@ -28,6 +43,8 @@ public enum JapaneseParticleCandidateGenerator {
         case nounPhraseByScript
         case naAdjectiveStem
         case iAdjective
+        /// Nouns that the verb table has followed by する, such as 確認
+        case suruNoun
     }
 
     private struct Particle: Sendable {
@@ -193,6 +210,86 @@ public enum JapaneseParticleCandidateGenerator {
             }
         }
 
+    /// Expressions placed after the ones above, so they neither move those
+    /// nor take their place under the limit. The short suffixes follow stems
+    /// of four letters or more, as other words end in the same letters
+    private static let supplementaryExpressions: [Particle] = (
+        nounExpressions + nounSuffixes + suruNounSuffixes
+            + naAdjectiveExpressions
+    ).sorted { $0.reading.count > $1.reading.count }
+
+    private static let nounExpressions: [Particle] = [
+        ("nomi", "のみ"), ("igai", "以外"), ("madeni", "までに"),
+        ("nimotozuite", "に基づいて"), ("nioujite", "に応じて"),
+        ("nitomonatte", "に伴って"), ("nisotte", "に沿って"),
+        ("tohakotonari", "とは異なり")
+    ].map { reading, text in
+        Particle(
+            reading: reading, text: text,
+            trailingConnection: .nounPhraseByScript
+        )
+    }
+
+    private static let nounSuffixes: [Particle] = [
+        ("mae", "前"), ("go", "後"), ("you", "用"), ("muke", "向け"),
+        ("betsu", "別"), ("goto", "ごと")
+    ].map { reading, text in
+        Particle(
+            reading: reading, text: text,
+            trailingConnection: .nounPhraseByScript, minimumStemLength: 4
+        )
+    }
+
+    /// Suffixes for something in progress or done
+    private static let suruNounSuffixes: [Particle] = [
+        ("chuu", "中"), ("zumi", "済み"), ("jiten", "時点"),
+        ("tochuu", "途中")
+    ].map { reading, text in
+        Particle(
+            reading: reading, text: text,
+            trailingConnection: .suruNoun, minimumStemLength: 4
+        )
+    }
+
+    private static let naAdjectiveExpressions: [Particle] = [
+        ("nanode", "なので"), ("nanoni", "なのに"), ("demo", "でも"),
+        ("sou", "そう"), ("souda", "そうだ"), ("sa", "さ")
+    ].map { reading, text in
+        Particle(
+            reading: reading, text: text,
+            trailingConnection: .naAdjectiveStem, minimumStemLength: 4
+        )
+    }
+
+    /// The shortest stem a conjugating rule such as になる joins; shorter
+    /// ones make words such as 田にし
+    private static let minimumNominalLength = 3
+
+    /// Every supplementary expression with its reading, for restoring the
+    /// reading of a selected text
+    static let supplementaryEndings: [(reading: String, text: String)] =
+        supplementaryExpressions.map { ($0.reading, $0.text) }
+
+    /// What every form of each rule that follows a noun begins with, such
+    /// as に of になる and にする
+    private static let nominalRulePrefixes: Set<String> = Set(
+        ConnectionRule.all.filter { $0.requiredForm == .nominal }.map { rule in
+            rule.forms.values.reduce(rule.surface) {
+                $0.commonPrefix(with: $1.surface)
+            }
+        }
+    )
+
+    /// The nouns a text may be made from by a supplementary expression or a
+    /// rule that follows a noun, the longest first
+    static func possibleNouns(of text: String) -> [String] {
+        (1..<max(1, text.count)).reversed().filter { length in
+            let rest = text.dropFirst(length)
+            return supplementaryEndings.contains { rest == $0.text }
+                || nominalRulePrefixes.contains { rest.hasPrefix($0) }
+        }.map { String(text.prefix($0)) }
+    }
+
     /// Longer readings first, with the combined expressions after the
     /// single ones
     private static let orderedParticles =
@@ -217,6 +314,7 @@ public enum JapaneseParticleCandidateGenerator {
         for input: String,
         limit: Int = 16,
         adjectiveDictionary: JapaneseAdjectiveDictionary = .init(),
+        verbConjugations: VerbConjugationDictionary = .init(),
         exactCandidates: (String) -> [String]
     ) -> [ParticleComposition] {
         guard limit > 0 else { return [] }
@@ -226,7 +324,11 @@ public enum JapaneseParticleCandidateGenerator {
         var results: [ParticleComposition] = []
         var seen = Set<String>()
 
-        func append(stem: String, particle: Particle) {
+        func append(
+            stem: String,
+            particle: Particle,
+            isSupplementary: Bool = false
+        ) {
             guard stem.count >= particle.minimumStemLength else { return }
             let candidates = exactCandidates(stem)
             let orderedCandidates: [String]
@@ -254,7 +356,8 @@ public enum JapaneseParticleCandidateGenerator {
                         candidate,
                         reading: stem,
                         rule: $0,
-                        adjectiveDictionary: adjectiveDictionary
+                        adjectiveDictionary: adjectiveDictionary,
+                        verbConjugations: verbConjugations
                     )
                 }) ?? true {
                 let combined = candidate + particle.text
@@ -262,7 +365,8 @@ public enum JapaneseParticleCandidateGenerator {
                     results.append(ParticleComposition(
                         text: combined,
                         base: candidate,
-                        baseReading: stem
+                        baseReading: stem,
+                        isSupplementary: isSupplementary
                     ))
                 }
                 if results.count >= limit { return }
@@ -277,7 +381,8 @@ public enum JapaneseParticleCandidateGenerator {
                 candidate,
                 reading: stem,
                 rule: rule,
-                adjectiveDictionary: adjectiveDictionary
+                adjectiveDictionary: adjectiveDictionary,
+                verbConjugations: verbConjugations
             ) {
                 let combined = particle.text + candidate
                 if seen.insert(combined).inserted {
@@ -309,14 +414,97 @@ public enum JapaneseParticleCandidateGenerator {
                 )
             }
         }
+        for particle in supplementaryExpressions {
+            guard results.count < limit else { return results }
+            guard input.hasSuffix(particle.reading) else { continue }
+            var stem = input.dropLast(particle.reading.count)
+            // The mark that keeps ん apart from 以外 and 用
+            if stem.last == "'" { stem = stem.dropLast() }
+            append(
+                stem: String(stem),
+                particle: particle,
+                isSupplementary: true
+            )
+        }
+        guard results.count < limit else { return results }
+        for (expression, word) in nominalMatches(
+            for: input,
+            adjectiveDictionary: adjectiveDictionary,
+            exactCandidates: exactCandidates
+        ) {
+            let text = word.surface + expression.surfaceSuffix
+            guard seen.insert(text).inserted else { continue }
+            results.append(ParticleComposition(
+                text: text,
+                base: word.base.surface,
+                baseReading: word.base.reading,
+                isSupplementary: true
+            ))
+            if results.count >= limit { break }
+        }
         return results
+    }
+
+    /// Nouns and na-adjective stems followed by the rules that conjugate,
+    /// such as 便利になった, found by the search verbs and adjectives use
+    private static func nominalMatches(
+        for input: String,
+        adjectiveDictionary: JapaneseAdjectiveDictionary,
+        exactCandidates: (String) -> [String]
+    ) -> [(
+        expression: FollowingExpression,
+        word: ConnectedForm<CandidateBaseWord>
+    )] {
+        withoutActuallyEscaping(exactCandidates) { lookup in
+            var search = ConnectionSearch<CandidateBaseWord> { reading, form in
+                guard form == .nominal,
+                      reading.count >= minimumNominalLength else { return [] }
+                var naAdjectives: [ConnectedForm<CandidateBaseWord>] = []
+                var nouns: [ConnectedForm<CandidateBaseWord>] = []
+                for surface in lookup(reading) {
+                    let isNaAdjective = adjectiveDictionary.contains(
+                        reading: reading,
+                        surface: surface,
+                        class: .naAdjectiveStem
+                    )
+                    guard isNaAdjective || allowsConnection(
+                        surface,
+                        reading: reading,
+                        rule: .nounPhraseByScript,
+                        adjectiveDictionary: adjectiveDictionary,
+                        verbConjugations: .init()
+                    ) else { continue }
+                    let word = ConnectedForm(
+                        surface: surface,
+                        wordClass: .nominal,
+                        cost: 0,
+                        classCost: 0,
+                        base: CandidateBaseWord(
+                            reading: reading, surface: surface
+                        ),
+                        steps: [isNaAdjective ? .naAdjective : .noun],
+                        isDictionaryVerb: false,
+                        stage: 0,
+                        isSupplementary: false
+                    )
+                    if isNaAdjective {
+                        naAdjectives.append(word)
+                    } else {
+                        nouns.append(word)
+                    }
+                }
+                return naAdjectives + nouns
+            }
+            return search.matches(for: input)
+        }
     }
 
     private static func allowsConnection(
         _ candidate: String,
         reading: String,
         rule: WordCondition,
-        adjectiveDictionary: JapaneseAdjectiveDictionary
+        adjectiveDictionary: JapaneseAdjectiveDictionary,
+        verbConjugations: VerbConjugationDictionary
     ) -> Bool {
         guard !candidate.isEmpty else { return false }
         let nounLike = candidate.allSatisfy {
@@ -347,6 +535,12 @@ public enum JapaneseParticleCandidateGenerator {
                 reading: reading,
                 surface: candidate,
                 class: .iAdjective
+            )
+        case .suruNoun:
+            return nounLike && verbConjugations.allows(
+                reading: reading + "suru",
+                surface: candidate + "する",
+                classes: [.suru]
             )
         }
     }

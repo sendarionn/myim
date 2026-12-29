@@ -2983,12 +2983,14 @@ final class InputController: IMKInputController {
     private func reconversionReadings(for candidate: String) -> [String] {
         // A kana-only text is its own reading, offered first; dictionary
         // readings follow, then those restored for an inflected verb or
-        // adjective, and duplicates are removed by the choice
+        // adjective or a noun joined to an ending, and duplicates are
+        // removed by the choice
         let direct = ReconversionReadingChoice.kanaReading(of: candidate)
             .map { [$0] } ?? []
         let source = makeStandardConversionCandidateSource()
         let inflected = Self.sharedInflectedFormReadingResolver.readings(
             for: candidate,
+            nounReadings: dictionaryRuntime.readings(for:),
             generatedTexts: source.generatedInflectionTexts(for:)
         )
         return direct + dictionaryRuntime.readings(for: candidate) + inflected
