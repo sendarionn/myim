@@ -791,7 +791,7 @@ final class SelectionBracketClipboardRoute {
 
                 クリップボードの同期や履歴を残すアプリには、コピーした内容が一時的に見えることがあります。
 
-                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「\(setting)」\(accessibilitySettingNote)と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。同意は設定画面の「権限・同意の管理」で撤回できます。
+                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「\(setting)」\(accessibilitySettingNote)と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。同意は設定画面の「権限・同意」で撤回できます。
                 """
             alert.addButton(withTitle: "使用する")
             alert.addButton(withTitle: "使用しない")

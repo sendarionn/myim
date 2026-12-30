@@ -1,0 +1,270 @@
+import Foundation
+import MyIMECore
+
+enum SettingsItem: Int, CaseIterable, Identifiable {
+    case translation
+    case shortcuts
+    case systemDictionaries
+    case skkDictionaries
+    case candidateFilter
+    case extensions
+    case chromeSync
+    case inputHistory
+    case nextInputHistory
+    case consents
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .translation: "翻訳先言語"
+        case .shortcuts: "ショートカットキー"
+        case .systemDictionaries: "macOS辞書"
+        case .skkDictionaries: "SKK辞書"
+        case .candidateFilter: "候補フィルター"
+        case .extensions: "JavaScript拡張"
+        case .chromeSync: "Chrome同期"
+        case .inputHistory: "入力履歴"
+        case .nextInputHistory: "次入力履歴"
+        case .consents: "権限・同意"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .translation: "globe"
+        case .shortcuts: "keyboard"
+        case .systemDictionaries: "character.book.closed"
+        case .skkDictionaries: "books.vertical"
+        case .candidateFilter: "line.3.horizontal.decrease.circle"
+        case .extensions: "curlybraces"
+        case .chromeSync: "arrow.triangle.2.circlepath"
+        case .inputHistory: "clock.arrow.circlepath"
+        case .nextInputHistory: "text.append"
+        case .consents: "hand.raised"
+        }
+    }
+}
+
+/// What the settings show. It lives as long as myim and is read again when
+/// an item is shown, so the views are updated and never rebuilt, and the
+/// item on display and the scroll positions stay
+final class SettingsModel: ObservableObject {
+    /// The settings kept, and the operations on them, by the input method
+    struct Actions {
+        let translationLanguageIdentifiers: () -> Set<String>
+        let useTranslationLanguage: (String, Bool) -> Void
+        /// Given the names macOS has
+        let systemDictionaryNames: ([String]) -> [String]
+        let setSystemDictionaryNames: ([String]) -> Void
+        let importedDictionaries: () -> [ImportedDictionaryChecklistItem]
+        let useImportedDictionary: (String, Bool) -> Void
+        let importSKKDictionaries: () -> Void
+        let idsDirectory: () -> URL?
+        let downloadIDS: () -> Void
+        let openIDSDirectory: () -> Void
+        let setUpChromeSync: () -> Void
+        let inputHistoryCount: () -> Int
+        let clearInputHistory: () -> Void
+        let clearNextInputHistory: () -> Void
+        let showStatus: () -> Void
+    }
+
+    struct UnpreparedLanguage: Identifiable, Equatable {
+        let id: String
+        /// Only the pair into the first language lacks its data
+        let startsReversed: Bool
+    }
+
+    /// The profiles Chrome has synced, told by myim's own synced files
+    struct SyncState: Equatable {
+        let profileCount: Int
+        let lastSync: Date
+    }
+
+    let actions: Actions
+    let extensions: JavaScriptExtensionSettingsController
+    let consents: ConsentManagementController
+
+    @Published var selection = SettingsItem.translation {
+        didSet {
+            guard selection != oldValue else { return }
+            if selection == .extensions {
+                showExtensions()
+            } else {
+                refresh(selection)
+            }
+        }
+    }
+    @Published private(set) var translationLanguages: Set<String> = []
+    @Published private(set) var unpreparedLanguages: [UnpreparedLanguage] = []
+    @Published private(set) var shortcutRevision = 0
+    @Published private(set) var availableSystemDictionaries: [String] = []
+    @Published private(set) var systemDictionaryDescriptions: [String: String] = [:]
+    /// As saved, also those macOS does not have now
+    @Published private var savedSystemDictionaries: [String] = []
+    @Published private(set) var importedDictionaries: [ImportedDictionaryChecklistItem] = []
+    @Published private(set) var idsDownloadDate: Date?
+    @Published var isDownloadingIDS = false
+    @Published private(set) var bookmarkSync: SyncState?
+    @Published private(set) var historySync: SyncState?
+    @Published private(set) var inputHistoryCount = 0
+
+    /// Shows the preparation of a language's translation data
+    var prepareLanguage: (UnpreparedLanguage) -> Void = { _ in }
+    /// Reads the extensions and asks about updates in conflict
+    var showExtensions: () -> Void = {}
+    var confirmExtensionUpdates: () -> Void = {}
+    /// Moves the focus to the list of items, off a button that goes away
+    /// with its row, so the next key press does not remove another
+    var releaseFocus: () -> Void = {}
+
+    private var languageCheck: Task<Void, Never>?
+
+    init(
+        actions: Actions,
+        extensions: JavaScriptExtensionSettingsController,
+        consents: ConsentManagementController
+    ) {
+        self.actions = actions
+        self.extensions = extensions
+        self.consents = consents
+    }
+
+    func refresh(_ item: SettingsItem) {
+        switch item {
+        case .translation:
+            translationLanguages = actions.translationLanguageIdentifiers()
+            checkLanguages()
+        case .shortcuts:
+            shortcutRevision += 1
+        case .systemDictionaries:
+            if availableSystemDictionaries.isEmpty {
+                let provider = SystemDictionaryDefinitionProvider()
+                availableSystemDictionaries = provider.availableDictionaryNames()
+                systemDictionaryDescriptions = provider.contentDescriptions()
+            }
+            savedSystemDictionaries = actions
+                .systemDictionaryNames(availableSystemDictionaries)
+        case .skkDictionaries:
+            importedDictionaries = actions.importedDictionaries()
+        case .candidateFilter:
+            idsDownloadDate = actions.idsDirectory().flatMap {
+                Self.modificationDate(
+                    of: $0.appendingPathComponent("cjkvi-ids.txt")
+                )
+            }
+        case .extensions:
+            extensions.refresh()
+        case .chromeSync:
+            bookmarkSync = Self.syncState(in: SyncedBookmarkStore.defaultDirectory)
+            historySync = Self.syncState(in: SyncedBrowserHistoryStore.defaultDirectory)
+        case .inputHistory:
+            inputHistoryCount = actions.inputHistoryCount()
+        case .nextInputHistory:
+            break
+        case .consents:
+            consents.refresh()
+        }
+    }
+
+    // MARK: Translation
+
+    func useTranslationLanguage(_ identifier: String, _ isUsed: Bool) {
+        actions.useTranslationLanguage(identifier, isUsed)
+        refresh(.translation)
+    }
+
+    /// The selected languages whose pair with the first language macOS can
+    /// translate but has no data for, in either direction
+    private func checkLanguages() {
+#if canImport(Translation)
+        guard #available(macOS 15.0, *) else { return }
+        languageCheck?.cancel()
+        let first = TranslationDirection.firstLanguageIdentifier()
+        let languages = TranslationTargetLanguage
+            .languages(forIdentifiers: translationLanguages)
+            .map(\.identifier)
+            .filter { $0 != first }
+        // One left out is no longer offered, without waiting for the check
+        unpreparedLanguages.removeAll { !languages.contains($0.id) }
+        languageCheck = Task { @MainActor [weak self] in
+            var unprepared: [UnpreparedLanguage] = []
+            for language in languages {
+                let isForwardUnprepared = await AppleTranslationCandidateProvider
+                    .availability(from: first, to: language) == .supported
+                let isBackwardUnprepared = await AppleTranslationCandidateProvider
+                    .availability(from: language, to: first) == .supported
+                if isForwardUnprepared || isBackwardUnprepared {
+                    unprepared.append(UnpreparedLanguage(
+                        id: language,
+                        startsReversed: !isForwardUnprepared
+                    ))
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self?.unpreparedLanguages = unprepared
+        }
+#endif
+    }
+
+    // MARK: macOS dictionaries
+
+    /// In the order they are shown
+    var usedSystemDictionaries: [String] {
+        savedSystemDictionaries.filter(availableSystemDictionaries.contains)
+    }
+
+    var unusedSystemDictionaries: [String] {
+        availableSystemDictionaries.filter { !savedSystemDictionaries.contains($0) }
+    }
+
+    func useSystemDictionary(_ name: String, _ isUsed: Bool) {
+        var names = usedSystemDictionaries.filter { $0 != name }
+        if isUsed { names.append(name) }
+        saveSystemDictionaries(names)
+    }
+
+    func moveSystemDictionary(_ name: String, by offset: Int) {
+        var names = usedSystemDictionaries
+        guard let index = names.firstIndex(of: name),
+              names.indices.contains(index + offset) else { return }
+        names.swapAt(index, index + offset)
+        saveSystemDictionaries(names)
+    }
+
+    private func saveSystemDictionaries(_ names: [String]) {
+        let missing = savedSystemDictionaries.filter {
+            !availableSystemDictionaries.contains($0)
+        }
+        actions.setSystemDictionaryNames(names + missing)
+        refresh(.systemDictionaries)
+    }
+
+    // MARK: Others
+
+    func useImportedDictionary(_ filename: String, _ isUsed: Bool) {
+        actions.useImportedDictionary(filename, isUsed)
+        refresh(.skkDictionaries)
+    }
+
+    func clearInputHistory() {
+        actions.clearInputHistory()
+        refresh(.inputHistory)
+    }
+
+    private static func syncState(in directory: URL?) -> SyncState? {
+        guard let directory else { return nil }
+        let dates = (SyncedBrowser.profileFiles(in: directory, of: .chrome) ?? [])
+            .compactMap(modificationDate(of:))
+        return dates.max().map {
+            SyncState(profileCount: dates.count, lastSync: $0)
+        }
+    }
+
+    private static func modificationDate(of file: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path))?[
+            .modificationDate
+        ] as? Date
+    }
+}

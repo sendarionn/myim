@@ -16,4 +16,14 @@ enum JavaScriptExtensionDirectoryPresenter {
             }
         }
     }
+
+    static func showError(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "閉じる")
+        alert.window.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        _ = alert.runModal()
+    }
 }

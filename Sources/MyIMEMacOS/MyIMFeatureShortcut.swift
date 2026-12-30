@@ -22,9 +22,9 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         switch self {
         case .candidateFilter: "候補フィルター"
         case .calendar: "カレンダー"
-        case .time: "時刻入力"
-        case .emoji: "絵文字パネル"
-        case .bookmarks: "ブックマーク検索"
+        case .time: "時刻"
+        case .emoji: "絵文字"
+        case .bookmarks: "ブラウザ履歴・ブックマーク"
         case .dictionaryRegistration: "辞書登録"
         case .webSearch: "Web検索"
         case .externalInformation: "外部ページ"

@@ -1,57 +1,34 @@
 @preconcurrency import AppKit
+import MyIMECore
 import SwiftUI
 
-final class SettingsWindowPresenter {
+/// The settings window, made once and kept, so that its place, its size, the
+/// item on display and how far each item is scrolled stay while myim runs
+final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
+    let model: SettingsModel
     private var window: NSWindow?
 
-#if canImport(Translation)
-    @available(macOS 15.0, *)
-    func prepareTranslationLanguages(firstLanguage: String, languages: [String]) {
-        guard let window, window.attachedSheet == nil, let language = languages.first else {
-            return
+    init(model: SettingsModel) {
+        self.model = model
+        super.init()
+        model.prepareLanguage = { [weak self] in self?.prepare($0) }
+        model.showExtensions = { [weak self] in self?.offerExtensionUpdates() }
+        model.confirmExtensionUpdates = { [weak self] in
+            guard let window = self?.window else { return }
+            self?.model.extensions.confirmUpdates(on: window)
         }
-        let sheet = NSWindow()
-        sheet.contentViewController = NSHostingController(rootView:
-            TranslationLanguagePreparationView(
-                firstLanguage: firstLanguage,
-                languages: languages,
-                close: { [weak window] in
-                    if let window, let sheet = window.attachedSheet {
-                        window.endSheet(sheet)
-                    }
-                },
-                language: language
-            )
-        )
-        window.beginSheet(sheet)
+        model.releaseFocus = { [weak self] in self?.focusItems() }
     }
-#endif
 
-    func show(
-        near inputFrame: NSRect,
-        makeWindow: () -> NSWindow
-    ) {
-        let window: NSWindow
-        if let existing = self.window {
-            replaceContent(of: existing) {
-                makeWindow()
-            }
-            window = existing
-        } else {
-            let created = makeWindow()
-            created.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-            self.window = created
-            placeOnActiveScreen(created, near: inputFrame)
-            window = created
-        }
+    func show(near inputFrame: NSRect) {
+        let isNewPresentation = window?.isVisible != true
+        let window = self.window ?? makeWindow(near: inputFrame)
+        self.window = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-    }
-
-    func refreshIfPresented(makeWindow: () -> NSWindow) {
-        guard let window else { return }
-        replaceContent(of: window) {
-            makeWindow()
+        if isNewPresentation {
+            focusItems()
+            refreshDisplayedItem(offersUpdates: true)
         }
     }
 
@@ -64,6 +41,60 @@ final class SettingsWindowPresenter {
         } else {
             completion(panel.runModal())
         }
+    }
+
+    /// Back from another application, such as System Settings, Finder or
+    /// Chrome, where what is shown may have changed. Only what differs is
+    /// drawn again, so the click that brought the window forward still
+    /// reaches its button
+    func windowDidBecomeKey(_ notification: Notification) {
+        refreshDisplayedItem(offersUpdates: false)
+    }
+
+    private func refreshDisplayedItem(offersUpdates: Bool) {
+        if offersUpdates, model.selection == .extensions {
+            offerExtensionUpdates()
+        } else {
+            model.refresh(model.selection)
+        }
+    }
+
+    /// The update dialog opens with the list of extensions, unless another
+    /// item is shown by the time they were read
+    private func offerExtensionUpdates() {
+        model.extensions.refresh { [weak self] in
+            guard let self, self.model.selection == .extensions,
+                  self.window?.isVisible == true else { return nil }
+            return self.window
+        }
+    }
+
+    private func focusItems() {
+        guard let window else { return }
+        let content = window.contentViewController as? SettingsSplitViewController
+        window.makeFirstResponder(content?.focusView)
+    }
+
+    private func makeWindow(near inputFrame: NSRect) -> NSWindow {
+        let window = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.animationBehavior = .none
+        window.title = "myim設定"
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.level = .normal
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.contentViewController = SettingsSplitViewController(model: model)
+        window.contentMinSize = SettingsSplitViewController.minimumSize
+        window.setContentSize(NSSize(width: 700, height: 500))
+        window.delegate = self
+        window.layoutIfNeeded()
+        placeOnActiveScreen(window, near: inputFrame)
+        return window
     }
 
     private func placeOnActiveScreen(_ window: NSWindow, near inputFrame: NSRect) {
@@ -81,27 +112,26 @@ final class SettingsWindowPresenter {
         window.setFrameOrigin(origin)
     }
 
-    /// Puts newly built settings in the window, which keeps its frame, the
-    /// category on display and how far each category is scrolled
-    private func replaceContent(
-        of window: NSWindow,
-        makeWindow: () -> NSWindow
-    ) {
-        let state = (window.contentView as? SettingsContentView)?.displayState
-        let frame = window.frame
-        let replacement = makeWindow()
-        guard let content = replacement.contentView as? SettingsContentView else {
-            return
+    private func prepare(_ language: SettingsModel.UnpreparedLanguage) {
+#if canImport(Translation)
+        guard #available(macOS 15.0, *),
+              let window, window.attachedSheet == nil else { return }
+        let sheet = NSWindow()
+        sheet.contentViewController = NSHostingController(rootView:
+            TranslationLanguagePreparationView(
+                firstLanguage: TranslationDirection.firstLanguageIdentifier(),
+                language: language.id,
+                close: { [weak window] in
+                    if let window, let sheet = window.attachedSheet {
+                        window.endSheet(sheet)
+                    }
+                },
+                reversed: language.startsReversed
+            )
+        )
+        window.beginSheet(sheet) { [weak self] _ in
+            self?.model.refresh(.translation)
         }
-        replacement.contentView = nil
-        window.contentView = content
-        window.minSize = replacement.minSize
-        window.layoutIfNeeded()
-        window.setFrame(frame, display: window.isVisible)
-        if let state {
-            content.restore(state)
-        }
-        window.initialFirstResponder = content.initialFocusView
-        window.makeFirstResponder(content.initialFocusView)
+#endif
     }
 }

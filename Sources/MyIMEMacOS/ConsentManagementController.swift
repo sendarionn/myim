@@ -1,15 +1,18 @@
 import AppKit
+import SwiftUI
 import MyIMECore
 
-/// Lists what the features that watch other applications or use the
-/// clipboard were agreed to, each apart, with the permissions of macOS they
-/// still lack. Consent is given and taken back here; the permissions, which
-/// the features share, are only ever asked for
-final class ConsentManagementController: NSObject, NSWindowDelegate {
-    private enum Feature: Int, CaseIterable {
+/// What the features that watch other applications or use the clipboard were
+/// agreed to, each apart, with the permissions of macOS they still lack.
+/// Consent is given and taken back here; the permissions, which the features
+/// share, are only ever asked for
+final class ConsentManagementController: ObservableObject {
+    enum Feature: Int, CaseIterable, Identifiable {
         case passwordRecovery
         case bracket
         case reconversion
+
+        var id: Self { self }
 
         var title: String {
             switch self {
@@ -40,10 +43,25 @@ final class ConsentManagementController: NSObject, NSWindowDelegate {
         }
     }
 
-    private static let textWidth: CGFloat = 440
+    struct State: Equatable {
+        let consent: Bool?
+        let missingPermissions: [String]
+
+        var description: String {
+            let state = switch consent {
+            case nil: "同意：未確認"
+            case true?: "同意：許可"
+            case false?: "同意：拒否"
+            }
+            return missingPermissions.isEmpty
+                ? state
+                : state + "、不足している権限：" + missingPermissions.joined(separator: "・")
+        }
+    }
+
+    @Published private(set) var states: [Feature: State] = [:]
 
     private let settings = InputFeatureSettings()
-    private var panel: NSPanel?
     /// Ends what is under way for a purpose whose consent was taken back
     private let onClipboardConsentRevoked:
         (SelectionBracketClipboardRoute.Purpose) -> Void
@@ -56,55 +74,59 @@ final class ConsentManagementController: NSObject, NSWindowDelegate {
         self.onClipboardConsentRevoked = onClipboardConsentRevoked
     }
 
-    func show() {
-        let isNew = panel == nil
-        let panel = panel ?? makePanel()
-        self.panel = panel
-        render()
-        if isNew { panel.center() }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-    }
-
-    /// Back from System Settings, where a permission may have changed
-    func windowDidBecomeKey(_ notification: Notification) {
+    /// Also back from System Settings, where a permission may have changed
+    func refresh() {
         PasswordInputSourceRecoveryController.shared.refreshConfiguration()
-        // Rows that say the same stay, so the click that brought the window
-        // forward still reaches its button
-        if renderedStates != states { render() }
+        update()
     }
 
-    private struct State: Equatable {
-        let consent: Bool?
-        let missingPermissions: [String]
-    }
-
-    private var renderedStates: [State] = []
-
-    private var states: [State] {
-        Feature.allCases.map {
-            State(
-                consent: consent(for: $0),
-                missingPermissions: missingPermissions(for: $0)
+    func allow(_ feature: Feature) {
+        if let purpose = feature.purpose {
+            SelectionBracketClipboardRoute.setConsent(
+                true,
+                for: purpose,
+                settings: settings
             )
+            SelectionBracketClipboardRoute.requestPermissions(for: purpose)
+        } else {
+            PasswordInputSourceRecoveryController.shared.setConsent(true)
         }
+        update()
     }
 
-    private func makePanel() -> NSPanel {
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        panel.animationBehavior = .none
-        panel.title = "権限・同意の管理"
-        panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
-        panel.level = .normal
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.delegate = self
-        return panel
+    func revoke(_ feature: Feature) {
+        if let purpose = feature.purpose {
+            SelectionBracketClipboardRoute.setConsent(
+                false,
+                for: purpose,
+                settings: settings
+            )
+            onClipboardConsentRevoked(purpose)
+        } else {
+            PasswordInputSourceRecoveryController.shared.setConsent(false)
+        }
+        update()
+    }
+
+    func requestPermissions(for feature: Feature) {
+        if let purpose = feature.purpose {
+            SelectionBracketClipboardRoute.requestPermissions(for: purpose)
+        } else {
+            PasswordInputSourceRecoveryController.shared
+                .requestAccessibilityAuthorization()
+        }
+        update()
+    }
+
+    private func update() {
+        let current = Dictionary(uniqueKeysWithValues: Feature.allCases.map {
+            ($0, State(
+                consent: consent(for: $0),
+                missingPermissions: SelectionBracketClipboardRoute
+                    .missingPermissions(forClipboard: $0.purpose != nil)
+            ))
+        })
+        if current != states { states = current }
     }
 
     private func consent(for feature: Feature) -> Bool? {
@@ -116,144 +138,67 @@ final class ConsentManagementController: NSObject, NSWindowDelegate {
             settings: settings
         )
     }
+}
 
-    private func missingPermissions(for feature: Feature) -> [String] {
-        SelectionBracketClipboardRoute.missingPermissions(
-            forClipboard: feature.purpose != nil
-        )
+struct ConsentSettingsView: View {
+    @ObservedObject var controller: ConsentManagementController
+    /// Takes the focus off a button that is replaced by another
+    let releaseFocus: () -> Void
+
+    var body: some View {
+        Form {
+            ForEach(ConsentManagementController.Feature.allCases) { feature in
+                if let state = controller.states[feature] {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(feature.title)
+                                .font(.headline)
+                            Text(feature.explanation)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(state.description)
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                buttons(for: feature, state: state)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 
-    private func render() {
-        guard let panel else { return }
-        renderedStates = states
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
-        for feature in Feature.allCases {
-            addRow(for: feature, to: stack)
-        }
-        let topLeft = NSPoint(x: panel.frame.minX, y: panel.frame.maxY)
-        panel.contentView = stack
-        panel.setContentSize(stack.fittingSize)
-        panel.setFrameTopLeftPoint(topLeft)
-    }
-
-    private func addRow(for feature: Feature, to stack: NSStackView) {
-        let consent = consent(for: feature)
-        let missing = missingPermissions(for: feature)
-
-        let title = NSTextField(labelWithString: feature.title)
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        stack.addArrangedSubview(title)
-
-        let explanation = NSTextField(
-            wrappingLabelWithString: feature.explanation
-        )
-        explanation.isSelectable = false
-        explanation.preferredMaxLayoutWidth = Self.textWidth
-        explanation.widthAnchor
-            .constraint(equalToConstant: Self.textWidth).isActive = true
-        stack.addArrangedSubview(explanation)
-
-        var state = switch consent {
-        case nil: "同意：未確認"
-        case true?: "同意：許可"
-        case false?: "同意：拒否"
-        }
-        if !missing.isEmpty {
-            state += "、不足している権限：" + missing.joined(separator: "・")
-        }
-        let status = NSTextField(wrappingLabelWithString: state)
-        status.isSelectable = false
-        status.textColor = .secondaryLabelColor
-        status.preferredMaxLayoutWidth = Self.textWidth
-        stack.addArrangedSubview(status)
-
-        let buttons = NSStackView()
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-        if consent == true {
-            buttons.addArrangedSubview(button(
-                "同意を撤回", #selector(revoke(_:)), for: feature
-            ))
-            if !missing.isEmpty {
-                buttons.addArrangedSubview(button(
-                    "権限を要求", #selector(requestPermissions(_:)), for: feature
-                ))
+    @ViewBuilder
+    private func buttons(
+        for feature: ConsentManagementController.Feature,
+        state: ConsentManagementController.State
+    ) -> some View {
+        if state.consent == true {
+            button("同意を撤回", for: feature) { controller.revoke(feature) }
+            if !state.missingPermissions.isEmpty {
+                button("権限を要求", for: feature) {
+                    controller.requestPermissions(for: feature)
+                }
             }
         } else {
-            buttons.addArrangedSubview(button(
-                "許可", #selector(allow(_:)), for: feature
-            ))
-            if consent == nil {
-                buttons.addArrangedSubview(button(
-                    "拒否", #selector(revoke(_:)), for: feature
-                ))
+            button("許可", for: feature) { controller.allow(feature) }
+            if state.consent == nil {
+                button("拒否", for: feature) { controller.revoke(feature) }
             }
         }
-        stack.addArrangedSubview(buttons)
-        stack.setCustomSpacing(20, after: buttons)
     }
 
     private func button(
         _ title: String,
-        _ action: Selector,
-        for feature: Feature
-    ) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.tag = feature.rawValue
-        button.setAccessibilityLabel("\(feature.title)：\(title)")
-        return button
-    }
-
-    @objc
-    private func allow(_ sender: NSButton) {
-        guard let feature = Feature(rawValue: sender.tag) else { return }
-        if let purpose = feature.purpose {
-            SelectionBracketClipboardRoute.setConsent(
-                true,
-                for: purpose,
-                settings: settings
-            )
-            SelectionBracketClipboardRoute.requestPermissions(for: purpose)
-        } else {
-            PasswordInputSourceRecoveryController.shared.setConsent(true)
+        for feature: ConsentManagementController.Feature,
+        perform: @escaping () -> Void
+    ) -> some View {
+        Button(title) {
+            releaseFocus()
+            perform()
         }
-        renderAfterAction()
-    }
-
-    @objc
-    private func revoke(_ sender: NSButton) {
-        guard let feature = Feature(rawValue: sender.tag) else { return }
-        if let purpose = feature.purpose {
-            SelectionBracketClipboardRoute.setConsent(
-                false,
-                for: purpose,
-                settings: settings
-            )
-            onClipboardConsentRevoked(purpose)
-        } else {
-            PasswordInputSourceRecoveryController.shared.setConsent(false)
-        }
-        renderAfterAction()
-    }
-
-    @objc
-    private func requestPermissions(_ sender: NSButton) {
-        guard let feature = Feature(rawValue: sender.tag) else { return }
-        if let purpose = feature.purpose {
-            SelectionBracketClipboardRoute.requestPermissions(for: purpose)
-        } else {
-            PasswordInputSourceRecoveryController.shared
-                .requestAccessibilityAuthorization()
-        }
-        renderAfterAction()
-    }
-
-    /// The button pressed is replaced only once its action has ended
-    private func renderAfterAction() {
-        DispatchQueue.main.async { [weak self] in self?.render() }
+        .accessibilityLabel("\(feature.title)：\(title)")
     }
 }

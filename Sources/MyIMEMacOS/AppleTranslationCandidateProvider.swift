@@ -148,10 +148,9 @@ private struct AppleTranslationRequestView: View {
 @available(macOS 15.0, *)
 struct TranslationLanguagePreparationView: View {
     let firstLanguage: String
-    let languages: [String]
+    let language: String
     let close: () -> Void
-    @State var language: String
-    @State private var reversed = false
+    @State var reversed: Bool
     @State private var status: LanguageAvailability.Status?
     @State private var configuration: TranslationSession.Configuration?
     @State private var message: String?
@@ -162,11 +161,6 @@ struct TranslationLanguagePreparationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker("言語", selection: $language) {
-                ForEach(languages, id: \.self) { identifier in
-                    Text(name(identifier)).tag(identifier)
-                }
-            }
             Picker("方向", selection: $reversed) {
                 Text("\(name(firstLanguage)) → \(name(language))").tag(false)
                 Text("\(name(language)) → \(name(firstLanguage))").tag(true)

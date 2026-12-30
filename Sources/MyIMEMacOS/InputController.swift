@@ -185,7 +185,6 @@ final class InputController: IMKInputController {
     /// The dictionary file as last read, so typing does not read it again
     private var userDictionaryStamp: DictionaryCache.FileStamp?
     private var dictionaryRuntime: ConversionDictionaryRuntime
-    private let shortcutSettingsController = ShortcutSettingsController()
     /// One list for every input session, so one update dialog at a time
     private static let javaScriptExtensionSettingsController =
         JavaScriptExtensionSettingsController(
@@ -224,7 +223,24 @@ final class InputController: IMKInputController {
     )
     private let definitionProvider = SystemDictionaryDefinitionProvider()
     private let romajiConverter = RomajiConverter()
-    private let settingsWindowPresenter = SettingsWindowPresenter()
+    /// One settings window for every input session
+    private static let settingsWindowPresenter = SettingsWindowPresenter(
+        model: SettingsModel(
+            actions: settingsActions,
+            extensions: javaScriptExtensionSettingsController,
+            consents: consentManagementController
+        )
+    )
+    /// The session the settings were last opened from, which follows what is
+    /// changed in them. Kept even once it has ended, so that the settings
+    /// left open still work
+    private static var settingsController: InputController?
+    /// What the input menu was opened on, and the count of input sessions
+    /// it is compared with
+    private var panelLaunchTarget: PanelLaunchTarget?
+    private var inputSessionCount: UInt = 0
+    /// When a key was last handled, by `systemUptime`
+    private var lastKeyDownTime: TimeInterval = 0
     private var activeInputClient: Any?
     private var activePageObserver: NSObjectProtocol?
     /// The page in front when the next input last looked; another page
@@ -290,6 +306,7 @@ final class InputController: IMKInputController {
         EmojiDiagnostics.logger.notice(
             "global hot key routed to active controller"
         )
+        controller.lastKeyDownTime = ProcessInfo.processInfo.systemUptime
         controller.toggleEmojiWindow(client: client)
     }
 
@@ -433,7 +450,7 @@ final class InputController: IMKInputController {
                 mozcReadingCount: indexedMozcEngine.readingCount
             )
         rebuildFuzzyConversionEngine()
-        updateBasicDictionaryIfNeeded(nil)
+        updateBasicDictionaryIfNeeded(force: false)
         activePageObserver = NotificationCenter.default.addObserver(
             forName: BrowserActivePageMonitor.didChange,
             object: nil,
@@ -569,6 +586,7 @@ final class InputController: IMKInputController {
         guard event.type == .keyDown else {
             return false
         }
+        lastKeyDownTime = ProcessInfo.processInfo.systemUptime
         // A key typed while the selection is copied for brackets ends it;
         // the ⌘C and ⌘V sent for it are left to the application
         if isCopyingSelectionForBrackets,
@@ -714,10 +732,7 @@ final class InputController: IMKInputController {
         }
 
         if isTimeShortcut(event) {
-            let anchorFrame = inputLocation(for: sender)
-            DispatchQueue.main.async { [weak self] in
-                self?.beginTimeSelection(client: sender, anchorFrame: anchorFrame)
-            }
+            openTime(client: sender)
             return true
         }
 
@@ -731,15 +746,9 @@ final class InputController: IMKInputController {
             return handled
         }
 
-        // The shortcut opens the input history with nothing being typed,
-        // and closes it; it is taken either way, and what is being typed
-        // is left as it is
+        // Taken whether or not the panel opens
         if MyIMFeatureShortcut.inputHistory.shortcut.matches(event) {
-            if inputHistorySelection != nil {
-                finishInputHistory()
-            } else if inputBuffer.isEmpty {
-                beginInputHistory(client: sender)
-            }
+            toggleInputHistory(client: sender)
             return true
         }
 
@@ -1467,82 +1476,202 @@ final class InputController: IMKInputController {
     }
 
     override func menu() -> NSMenu! {
-        InputSourceMenuBuilder.make(
-            actions: InputSourceMenuBuilder.Actions(
-                openSettings: #selector(openSettingsWindow(_:)),
-                openJavaScriptExtensionDirectory: #selector(
-                    openJavaScriptExtensionDirectory(_:)
-                ),
-                openCandidateFilterIDSDirectory: #selector(
-                    openCandidateFilterIDSDirectory(_:)
-                ),
-                manageJavaScriptExtensions: #selector(
-                    manageJavaScriptExtensions(_:)
-                ),
-                showStatus: #selector(showStatus(_:))
-            )
+        panelLaunchTarget = currentPanelLaunchTarget
+        return InputSourceMenuBuilder.make(
+            panels: [
+                (.calendar, #selector(openCalendarFromMenu(_:))),
+                (.time, #selector(openTimeFromMenu(_:))),
+                (.emoji, #selector(openEmojiFromMenu(_:))),
+                (.bookmarks, #selector(openBookmarksFromMenu(_:))),
+                (.inputHistory, #selector(openInputHistoryFromMenu(_:))),
+                (.map, #selector(openMapFromMenu(_:)))
+            ],
+            openSettings: #selector(openSettingsWindow(_:))
         )
     }
+
+    // MARK: Panels from the input menu
+
+    /// The input target and session the input menu belongs to
+    private struct PanelLaunchTarget: Equatable {
+        let client: ObjectIdentifier
+        let session: UInt
+        let application: pid_t?
+    }
+
+    /// Nil unless this controller has the input
+    private var currentPanelLaunchTarget: PanelLaunchTarget? {
+        guard Self.activeController === self,
+              lifecycleCoordinator.isActive,
+              lifecycleCoordinator.participatesInInputSessionLifecycle,
+              let client = activeInputClient else { return nil }
+        return PanelLaunchTarget(
+            client: ObjectIdentifier(client as AnyObject),
+            session: inputSessionCount,
+            application: NSWorkspace.shared.frontmostApplication?
+                .processIdentifier
+        )
+    }
+
+    // The menu's sender describes the menu command and is not the input
+    // client, so it is not used
+
+    @objc private func openCalendarFromMenu(_ sender: Any?) {
+        launchPanelFromMenu(.calendar)
+    }
+
+    @objc private func openTimeFromMenu(_ sender: Any?) {
+        launchPanelFromMenu(.time)
+    }
+
+    @objc private func openEmojiFromMenu(_ sender: Any?) {
+        launchPanelFromMenu(.emoji)
+    }
+
+    @objc private func openBookmarksFromMenu(_ sender: Any?) {
+        launchPanelFromMenu(.bookmarks)
+    }
+
+    @objc private func openInputHistoryFromMenu(_ sender: Any?) {
+        launchPanelFromMenu(.inputHistory)
+    }
+
+    @objc private func openMapFromMenu(_ sender: Any?) {
+        launchPanelFromMenu(.map)
+    }
+
+    /// Opens the panel once the menu has ended, only where the input is
+    /// still what the menu was opened on
+    private func launchPanelFromMenu(_ feature: MyIMFeatureShortcut) {
+        // A shortcut key also sent as the menu's command was handled as a key
+        guard ProcessInfo.processInfo.systemUptime - lastKeyDownTime > 0.2 else {
+            return
+        }
+        guard let target = panelLaunchTarget else {
+            NSSound.beep()
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.currentPanelLaunchTarget == target,
+                  let client = self.activeInputClient,
+                  !SecureInputDetector.isEnabled else {
+                NSSound.beep()
+                return
+            }
+            self.launchPanel(feature, client: client)
+            self.updateCandidateDeletionShortcutCapture()
+            self.updateBookmarkSearchPresentation()
+            self.updateMapSearchPresentation()
+        }
+    }
+
+    /// Does what the feature's shortcut does in `handleUnmeasured`, in the
+    /// same order of the panels already open
+    private func launchPanel(
+        _ feature: MyIMFeatureShortcut,
+        client sender: Any
+    ) {
+        if isCopyingSelectionForBrackets { finishSelectionBracketChoice() }
+        if isReadingSelectionForReconversion { finishClipboardReconversion() }
+        if inputBuffer.isEmpty {
+            locationCoordinator.captureCompositionAnchor(from: sender)
+        }
+        guard reconversionReadingChoice == nil else { return }
+        if clipboardReconversion != nil { finishClipboardReconversion() }
+
+        if feature == .emoji {
+            toggleEmojiWindow(client: sender)
+            return
+        }
+        if emojiWindow.isVisible {
+            if feature == .calendar { switchFromEmojiToCalendar(client: sender) }
+            return
+        }
+        if previewWindow.isInteractionActive {
+            previewWindow.finishInteraction()
+        }
+        if calendarWindow.isVisible {
+            calendarWindow.hide()
+            return
+        }
+        guard !calendarSelectionSession.isSelectingFormat else { return }
+        if timeWindow.isVisible {
+            guard feature != .time else { return }
+            clearTimeSelection()
+        }
+        guard !timeSelectionSession.isSelectingFormat else { return }
+        if bookmarkSearchSession.isActive {
+            guard bookmarkInsertionContext?.matches(sender) == true else {
+                clearBookmarkSearch(client: sender)
+                return
+            }
+            guard feature != .bookmarks else { return }
+        }
+        if mapSearchSession.isActive {
+            guard mapInsertionContext?.matches(sender) == true,
+                  feature != .map else {
+                clearMapSearch(client: sender)
+                return
+            }
+        }
+        switch feature {
+        case .bookmarks: _ = beginBookmarkSearch(client: sender)
+        case .map: _ = beginMapSearch(client: sender)
+        case .calendar: openCalendar(client: sender)
+        case .time: openTime(client: sender)
+        case .inputHistory:
+            if selectionBracketChoice != nil { finishSelectionBracketChoice() }
+            toggleInputHistory(client: sender)
+        default: break
+        }
+    }
+
+    // MARK: Settings
 
     @objc
     private func openSettingsWindow(_ sender: Any?) {
         let inputFrame = activeInputClient.map { inputLocation(for: $0) }
             ?? .zero
-        settingsWindowPresenter.show(near: inputFrame) {
-            SettingsWindowBuilder.make(
-                target: self,
-                states: settingsFeatureStates,
-                actions: settingsActions
-            )
-        }
+        Self.settingsController = self
+        Self.settingsWindowPresenter.show(near: inputFrame)
     }
 
-    private var settingsFeatureStates: SettingsWindowBuilder.FeatureStates {
-        SettingsWindowBuilder.FeatureStates(
-            translationLanguageIdentifiers:
-                Set(Self.featureSettings.translationTargetLanguages.map(\.identifier)),
-            importedDictionaries: ImportedDictionaryChecklist.items(
-                dictionaries: dictionaryRuntime.imported.dictionaries,
-                disabledFilenames: Self.featureSettings
-                    .disabledImportedDictionaryFilenames
-            ).map {
-                SettingsWindowBuilder.ImportedDictionaryState(
-                    filename: $0.filename,
-                    isEnabled: $0.isEnabled
+    private static var settingsActions: SettingsModel.Actions {
+        SettingsModel.Actions(
+            translationLanguageIdentifiers: {
+                Set(featureSettings.translationTargetLanguages.map(\.identifier))
+            },
+            useTranslationLanguage: { useTranslationLanguage($0, $1) },
+            systemDictionaryNames: { names in
+                featureSettings.systemDictionaryNames {
+                    let available = Set(names)
+                    return SystemDictionaryDefinitionProvider.defaultDictionaryNames
+                        .filter { available.contains($0) }
+                }
+            },
+            setSystemDictionaryNames: { setSystemDictionaryNames($0) },
+            importedDictionaries: {
+                ImportedDictionaryChecklist.items(
+                    dictionaries: sharedImportedDictionaryRuntime.dictionaries,
+                    disabledFilenames: featureSettings
+                        .disabledImportedDictionaryFilenames
                 )
-            }
+            },
+            useImportedDictionary: { useImportedDictionary($0, $1) },
+            importSKKDictionaries: { importSKKDictionaries() },
+            idsDirectory: { candidateFilterIDSStore?.directoryURL },
+            downloadIDS: { downloadCandidateFilterIDS() },
+            openIDSDirectory: { openCandidateFilterIDSDirectory() },
+            setUpChromeSync: { setUpChromeBookmarks() },
+            inputHistoryCount: { inputHistory.entries.count },
+            clearInputHistory: { clearInputHistory() },
+            clearNextInputHistory: { clearNextInputPredictionHistory() },
+            showStatus: { showStatus() }
         )
     }
 
-    private var settingsActions: SettingsWindowBuilder.Actions {
-        SettingsWindowBuilder.Actions(
-            prepareTranslationLanguages: #selector(prepareTranslationLanguages(_:)),
-            addTranslationLanguage: #selector(addTranslationLanguage(_:)),
-            removeTranslationLanguage: #selector(removeTranslationLanguage(_:)),
-            manageConsents: #selector(manageConsents(_:)),
-            clearNextInputHistory: #selector(clearNextInputPredictionHistory(_:)),
-            clearInputHistory: #selector(clearInputHistory(_:)),
-            configureSystemDictionaries: #selector(configureSystemDictionaries(_:)),
-            configureShortcuts: #selector(configureShortcuts(_:)),
-            setUpChromeBookmarks: #selector(setUpChromeBookmarks(_:)),
-            importSKKDictionary: #selector(importSKKDictionary(_:)),
-            addImportedDictionary: #selector(addImportedDictionary(_:)),
-            removeImportedDictionary: #selector(removeImportedDictionary(_:)),
-            updateBasicDictionary: #selector(updateBasicDictionaryIfNeeded(_:)),
-            downloadCandidateFilterIDS: #selector(downloadCandidateFilterIDS(_:)),
-            openCandidateFilterIDSDirectory: #selector(
-                openCandidateFilterIDSDirectory(_:)
-            )
-        )
-    }
-
-    @objc
-    private func configureShortcuts(_ sender: Any?) {
-        shortcutSettingsController.show()
-    }
-
-    @objc
-    private func importSKKDictionary(_ sender: Any?) {
+    private static func importSKKDictionaries() {
         let panel = NSOpenPanel()
         panel.title = "SKK辞書をインポート"
         panel.prompt = "インポート"
@@ -1550,37 +1679,23 @@ final class InputController: IMKInputController {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
 
-        let completion: (NSApplication.ModalResponse) -> Void = {
-            [weak self] response in
-            guard response == .OK, let self else { return }
+        let completion: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
             do {
                 let summary = try InputMethodData.importedDictionaryStore.importSKKFiles(
                     panel.urls
                 ) {
-                    Self.featureSettings.setImportedDictionary(
+                    featureSettings.setImportedDictionary(
                         $0.fileURL.lastPathComponent,
                         enabled: true
                     )
                 }
-                let imported = ImportedDictionaryRuntime(
+                sharedImportedDictionaryRuntime = ImportedDictionaryRuntime(
                     dictionaries: InputMethodData.importedDictionaryStore.loadDictionaries()
                 )
-                Self.sharedImportedDictionaryRuntime = imported
-                Self.loadedSKKOkuriAriCandidates = nil
-                dictionaryRuntime.replaceImported(
-                    imported,
-                    userEntries: userDictionaryStore.entries,
-                    disabledImportedFilenames: Self.featureSettings
-                        .disabledImportedDictionaryFilenames
-                )
-                rebuildFuzzyConversionEngine()
-                settingsWindowPresenter.refreshIfPresented {
-                    SettingsWindowBuilder.make(
-                        target: self,
-                        states: self.settingsFeatureStates,
-                        actions: self.settingsActions
-                    )
-                }
+                loadedSKKOkuriAriCandidates = nil
+                settingsController?.applyImportedDictionaries()
+                settingsWindowPresenter.model.refresh(.skkDictionaries)
                 let alert = NSAlert()
                 alert.messageText = "SKK辞書をインポートしました"
                 alert.informativeText = summary.description
@@ -1594,57 +1709,27 @@ final class InputController: IMKInputController {
         settingsWindowPresenter.run(panel, completion: completion)
     }
 
-    @objc
-    private func addImportedDictionary(_ sender: Any?) {
-        guard let filename = (sender as? NSMenuItem)?.representedObject as? String else {
-            return
-        }
-        useImportedDictionary(filename, true)
+    /// A dictionary left out of the conversion keeps its file
+    private static func useImportedDictionary(_ filename: String, _ isUsed: Bool) {
+        featureSettings.setImportedDictionary(filename, enabled: isUsed)
+        loadedSKKOkuriAriCandidates = nil
+        settingsController?.applyImportedDictionaries()
     }
 
-    /// Leaves the dictionary out of the conversion; its file stays
-    @objc
-    private func removeImportedDictionary(_ sender: Any?) {
-        guard let filename = (sender as? NSButton)?.identifier?.rawValue else { return }
-        useImportedDictionary(filename, false)
+    private func applyImportedDictionaries() {
+        sequentialSplitCache = nil
+        dictionaryRuntime.replaceImported(
+            Self.sharedImportedDictionaryRuntime,
+            userEntries: userDictionaryStore.entries,
+            disabledImportedFilenames: Self.featureSettings
+                .disabledImportedDictionaryFilenames
+        )
+        rebuildFuzzyConversionEngine()
     }
 
-    private func useImportedDictionary(_ filename: String, _ isUsed: Bool) {
-        Self.featureSettings.setImportedDictionary(filename, enabled: isUsed)
-        Self.loadedSKKOkuriAriCandidates = nil
-        rebuildConversionEngine()
-        refreshSettingsWindow()
-    }
-
-    @objc
-    private func openJavaScriptExtensionDirectory(_ sender: Any?) {
-        guard let directory = JavaScriptExtensionClient
-            .prepareUserExtensionDirectory()
-        else {
-            showJavaScriptExtensionDirectoryError(
-                title: "拡張フォルダを開けません",
-                message: "Application Supportフォルダが見つかりません"
-            )
-            return
-        }
-        do {
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-            JavaScriptExtensionDirectoryPresenter.open(directory)
-        } catch {
-            showJavaScriptExtensionDirectoryError(
-                title: "拡張フォルダを開けません",
-                message: error.localizedDescription
-            )
-        }
-    }
-
-    @objc
-    private func openCandidateFilterIDSDirectory(_ sender: Any?) {
-        guard let store = Self.candidateFilterIDSStore else {
-            showJavaScriptExtensionDirectoryError(
+    private static func openCandidateFilterIDSDirectory() {
+        guard let store = candidateFilterIDSStore else {
+            JavaScriptExtensionDirectoryPresenter.showError(
                 title: "IDSデータフォルダを開けません",
                 message: "Application Supportフォルダが見つかりません"
             )
@@ -1654,15 +1739,16 @@ final class InputController: IMKInputController {
             try store.prepareDirectory()
             JavaScriptExtensionDirectoryPresenter.open(store.directoryURL)
         } catch {
-            showJavaScriptExtensionDirectoryError(
+            JavaScriptExtensionDirectoryPresenter.showError(
                 title: "IDSデータフォルダを開けません",
                 message: error.localizedDescription
             )
         }
     }
 
-    @objc
-    private func downloadCandidateFilterIDS(_ sender: Any?) {
+    private static func downloadCandidateFilterIDS() {
+        let model = settingsWindowPresenter.model
+        guard !model.isDownloadingIDS else { return }
         let confirmation = NSAlert()
         confirmation.messageText = "CJKVI IDSデータをダウンロード"
         confirmation.informativeText = """
@@ -1678,40 +1764,34 @@ final class InputController: IMKInputController {
         confirmation.addButton(withTitle: "キャンセル")
         guard confirmation.runModal() == .alertFirstButtonReturn else { return }
 
-        let button = sender as? NSButton
-        let originalTitle = button?.title
-        button?.title = "ダウンロード中…"
-        button?.isEnabled = false
-        Task { @MainActor [weak self, weak button] in
-            defer {
-                button?.title = originalTitle ?? "CJKVI IDSデータをダウンロード"
-                button?.isEnabled = true
-            }
+        model.isDownloadingIDS = true
+        Task { @MainActor in
+            let title: String
+            let message: String
             do {
                 let data = try await OptionalIDSDataClient().fetch()
-                guard let store = Self.candidateFilterIDSStore else {
+                guard let store = candidateFilterIDSStore else {
                     throw OptionalIDSDataError.invalidData
                 }
                 try store.saveCJKVIIDS(data, downloadedAt: Date())
-                let cache = Self.candidateFilterDatabaseCache
+                let cache = candidateFilterDatabaseCache
                 let database = await Task.detached(priority: .utility) {
                     cache.loadDatabase()
                 }.value
-                Self.candidateFilterDatabaseCache.replace(with: database)
-                self?.showCandidateFilterIDSDownloadResult(
-                    title: "ダウンロード完了",
-                    message: "次の候補フィルターから構成要素検索へ反映されます"
-                )
+                candidateFilterDatabaseCache.replace(with: database)
+                title = "ダウンロード完了"
+                message = "次の候補フィルターから構成要素検索へ反映されます"
             } catch {
-                self?.showCandidateFilterIDSDownloadResult(
-                    title: "ダウンロードできませんでした",
-                    message: error.localizedDescription
-                )
+                title = "ダウンロードできませんでした"
+                message = error.localizedDescription
             }
+            model.isDownloadingIDS = false
+            model.refresh(.candidateFilter)
+            showCandidateFilterIDSDownloadResult(title: title, message: message)
         }
     }
 
-    private func showCandidateFilterIDSDownloadResult(
+    private static func showCandidateFilterIDSDownloadResult(
         title: String,
         message: String
     ) {
@@ -1720,11 +1800,6 @@ final class InputController: IMKInputController {
         alert.informativeText = message
         alert.addButton(withTitle: "閉じる")
         alert.runModal()
-    }
-
-    @objc
-    private func manageJavaScriptExtensions(_ sender: Any?) {
-        Self.javaScriptExtensionSettingsController.show()
     }
 
     /// Text being composed in the session in front, which the update
@@ -1741,21 +1816,15 @@ final class InputController: IMKInputController {
         javaScriptExtensionSettingsController.offerUpdates()
     }
 
-    private func showJavaScriptExtensionDirectoryError(
-        title: String,
-        message: String
-    ) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "閉じる")
-        alert.window.level = .floating
-        NSApp.activate(ignoringOtherApps: true)
-        _ = alert.runModal()
+    private static func showStatus() {
+        guard let controller = settingsController else {
+            NSSound.beep()
+            return
+        }
+        controller.showStatus()
     }
 
-    @objc
-    private func showStatus(_ sender: Any?) {
+    private func showStatus() {
         PasswordInputSourceRecoveryController.shared.refreshConfiguration()
         let alert = NSAlert()
         alert.messageText = "myimの状態"
@@ -1766,9 +1835,14 @@ final class InputController: IMKInputController {
             "パスワード後の復帰: \(PasswordInputSourceRecoveryController.shared.status.description)"
         ].joined(separator: "\n")
         alert.addButton(withTitle: "閉じる")
+        if basicDictionaryStatus == .checkFailed {
+            alert.addButton(withTitle: "TKGJEの更新を再試行")
+        }
         alert.window.level = .floating
         NSApp.activate(ignoringOtherApps: true)
-        _ = alert.runModal()
+        if alert.runModal() == .alertSecondButtonReturn {
+            updateBasicDictionaryIfNeeded(force: true)
+        }
     }
 
     override func candidateSelectionChanged(_ candidateString: NSAttributedString!) {
@@ -1954,6 +2028,7 @@ final class InputController: IMKInputController {
             .resumesTransientDeactivation
         if !resumesTransientDeactivation {
             locationCoordinator.forgetPreviousLocation()
+            inputSessionCount &+= 1
         }
         activeInputClient = sender
         inputSession.activate(sessionGeneration: activation.globalGeneration)
@@ -2163,11 +2238,6 @@ final class InputController: IMKInputController {
         flushPendingHistoryWrites()
     }
 
-    @objc
-    private func manageConsents(_ sender: Any?) {
-        Self.consentManagementController.show()
-    }
-
     /// Ends a copy under way and closes the panel opened from one, in
     /// whichever session they are
     private static func endClipboardUse(
@@ -2189,88 +2259,38 @@ final class InputController: IMKInputController {
         }
     }
 
-    private func refreshSettingsWindow() {
-        settingsWindowPresenter.refreshIfPresented {
-            SettingsWindowBuilder.make(
-                target: self,
-                states: self.settingsFeatureStates,
-                actions: self.settingsActions
-            )
-        }
-    }
-
     /// The bundled English words for Japanese readings, read when first
     /// used
     private static let japaneseEnglishDictionary = JapaneseEnglishDictionary(
         text: InputMethodData.loadBundledText(resource: "japanese-english-dictionary") ?? ""
     )
 
-    @objc
-    private func prepareTranslationLanguages(_ sender: Any?) {
-#if canImport(Translation)
-        if #available(macOS 15.0, *) {
-            let first = TranslationDirection.firstLanguageIdentifier()
-            let configured = Self.featureSettings.translationTargetLanguages.map(\.identifier)
-            let available = TranslationTargetLanguage.available.map(\.identifier)
-            let languages = configured + available.filter { !configured.contains($0) }
-            settingsWindowPresenter.prepareTranslationLanguages(
-                firstLanguage: first,
-                languages: languages.filter { $0 != first }
-            )
-        }
-#endif
-    }
-
-    @objc
-    private func addTranslationLanguage(_ sender: Any?) {
-        guard let identifier = (sender as? NSMenuItem)?.representedObject as? String else {
-            return
-        }
-        useTranslationLanguage(identifier, true)
-    }
-
-    @objc
-    private func removeTranslationLanguage(_ sender: Any?) {
-        guard let identifier = (sender as? NSButton)?.identifier?.rawValue else { return }
-        useTranslationLanguage(identifier, false)
-    }
-
-    private func useTranslationLanguage(_ identifier: String, _ isUsed: Bool) {
+    private static func useTranslationLanguage(_ identifier: String, _ isUsed: Bool) {
         guard TranslationTargetLanguage.language(forIdentifier: identifier)
                 != nil else { return }
-        var identifiers = Set(Self.featureSettings.translationTargetLanguages.map(\.identifier))
+        var identifiers = Set(featureSettings.translationTargetLanguages.map(\.identifier))
         if isUsed {
             identifiers.insert(identifier)
         } else {
             identifiers.remove(identifier)
         }
-        Self.featureSettings.translationLanguageIdentifiers = identifiers
+        featureSettings.translationLanguageIdentifiers = identifiers
+        settingsController?.followTranslationLanguageChange()
+    }
+
+    private func followTranslationLanguageChange() {
         cancelCandidateTranslation()
         if let inputClient = client(), !inputBuffer.isEmpty {
             showPrimaryCandidatePanel(client: inputClient)
         }
-        refreshSettingsWindow()
     }
 
-    @objc
-    private func configureSystemDictionaries(_ sender: Any?) {
-        let availableNames = definitionProvider.availableDictionaryNames()
-        guard !availableNames.isEmpty else {
-            let alert = NSAlert()
-            alert.messageText = "表示するmacOS辞書"
-            alert.informativeText = "利用可能な辞書がありません"
-            alert.addButton(withTitle: "閉じる")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-            return
-        }
-        let selectionController = SystemDictionarySelectionController()
-        guard let names = selectionController.run(
-            availableNames: availableNames,
-            selectedNames: systemDictionaryNames,
-            descriptions: definitionProvider.contentDescriptions()
-        ) else { return }
-        Self.featureSettings.setSystemDictionaryNames(names)
+    private static func setSystemDictionaryNames(_ names: [String]) {
+        featureSettings.setSystemDictionaryNames(names)
+        settingsController?.followSystemDictionaryChange()
+    }
+
+    private func followSystemDictionaryChange() {
         candidateSearchCoordinator.cancel(.dictionaryDefinition)
         definitionProvider.clearCache()
         refreshExperimentalPreview()
@@ -2290,7 +2310,7 @@ final class InputController: IMKInputController {
     }
 
     /// Cancel is the default, so Return or Esc leaves the history
-    private func confirmNextInputHistoryRemoval() -> Bool {
+    private static func confirmNextInputHistoryRemoval() -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "次入力候補の履歴を削除しますか？"
@@ -2316,13 +2336,12 @@ final class InputController: IMKInputController {
     /// Sets up Chrome bookmark sync again with the setup that comes with
     /// myim: the extension is put in its folder, the host registered, and
     /// Chrome's extensions page and the folder opened
-    @objc
-    private func setUpChromeBookmarks(_ sender: Any?) {
+    private static func setUpChromeBookmarks() {
         runBookmarkSetup(script: "setup-chrome-bookmarks", browser: "Chrome")
     }
 
     /// Runs the bundled setup, opening its pages whatever was done before
-    private func runBookmarkSetup(script name: String, browser: String) {
+    private static func runBookmarkSetup(script name: String, browser: String) {
         guard let script = Bundle.main.url(forResource: name, withExtension: "sh") else {
             NSSound.beep()
             return
@@ -2347,15 +2366,21 @@ final class InputController: IMKInputController {
         }
     }
 
-    @objc
-    private func clearInputHistory(_ sender: Any?) {
-        Self.inputHistoryController?.finishInputHistory()
-        Self.inputHistory.clear()
+    private static func clearInputHistory() {
+        inputHistoryController?.finishInputHistory()
+        inputHistory.clear()
     }
 
-    @objc
-    private func clearNextInputPredictionHistory(_ sender: Any?) {
-        guard confirmNextInputHistoryRemoval() else { return }
+    private static func clearNextInputPredictionHistory() {
+        guard let controller = settingsController else {
+            NSSound.beep()
+            return
+        }
+        controller.clearNextInputPredictionHistory()
+    }
+
+    private func clearNextInputPredictionHistory() {
+        guard Self.confirmNextInputHistoryRemoval() else { return }
         dismissNextInputCandidates(clearMarkedTextIn: client())
         do {
             try nextInputCandidateCoordinator.removeAllLearning()
@@ -2368,14 +2393,14 @@ final class InputController: IMKInputController {
         }
     }
 
-    @objc
-    private func updateBasicDictionaryIfNeeded(_ sender: Any?) {
+    /// Checked by itself when an input session is created; `force` is the
+    /// retry of a failed check
+    private func updateBasicDictionaryIfNeeded(force: Bool) {
         guard !basicDictionaryStatus.isChecking else {
             return
         }
 
         basicDictionaryStatus = .checking
-        let force = sender != nil
         Task { @MainActor [weak self] in
             do {
                 guard let snapshot = try await Self
@@ -3607,6 +3632,16 @@ final class InputController: IMKInputController {
     /// The controller whose input history panel the captured keys operate
     private static weak var inputHistoryController: InputController?
 
+    /// Opens the input history with nothing being typed, and closes it; what
+    /// is being typed is left as it is
+    private func toggleInputHistory(client sender: Any) {
+        if inputHistorySelection != nil {
+            finishInputHistory()
+        } else if inputBuffer.isEmpty {
+            beginInputHistory(client: sender)
+        }
+    }
+
     private func beginInputHistory(client sender: Any) {
         dismissNextInputCandidates(clearMarkedTextIn: sender)
         finishSelectionBracketChoice()
@@ -4560,6 +4595,13 @@ final class InputController: IMKInputController {
 
     /// Opened after the shortcut's own key event has ended, since an
     /// application may hold back marked text sent during one
+    private func openTime(client sender: Any) {
+        let anchorFrame = inputLocation(for: sender)
+        DispatchQueue.main.async { [weak self] in
+            self?.beginTimeSelection(client: sender, anchorFrame: anchorFrame)
+        }
+    }
+
     private func beginTimeSelection(client sender: Any, anchorFrame: NSRect) {
         guard !timeSelectionSession.isActive,
               inputBuffer.isEmpty,
