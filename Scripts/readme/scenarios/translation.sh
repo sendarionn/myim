@@ -1,5 +1,5 @@
 # Translations of the selected candidate, chosen with the arrow keys
-scenario_enables=(AppleTranslationEnabled)
+scenario_enables=(translation)
 
 capture_translation() {
     scenario_record "$1" 8 || return 1

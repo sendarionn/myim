@@ -2,19 +2,26 @@ import Foundation
 import MyIMECore
 
 enum JavaScriptExtensionConfiguration {
+    /// Written by the user to have a page shown beside the candidates; myim
+    /// brings none
+    static let externalInformationFileName = "external-information.js"
+
     static func webSearchURL() -> String {
         metadata("myim-url", in: "websearch.js")
             ?? SearchURLTemplate.defaultValue
     }
 
+    /// Nil, with nothing looked up or shown, unless the user's extension
+    /// defines a page and is in use
     static func externalInformationURL(project: String) -> String? {
-        metadata("myim-url", in: "external-information.js")?
+        metadata("myim-url", in: externalInformationFileName)?
             .replacingOccurrences(of: "{project}", with: encoded(project))
     }
 
     private static func metadata(_ name: String, in fileName: String) -> String? {
-        guard let directory = JavaScriptExtensionClient
-            .prepareUserExtensionDirectory(),
+        guard JavaScriptExtensionClient.isEnabled(fileName: fileName),
+              let directory = JavaScriptExtensionClient
+                .prepareUserExtensionDirectory(),
               let source = try? String(
                   contentsOf: directory.appendingPathComponent(fileName),
                   encoding: .utf8

@@ -1,7 +1,7 @@
 # The next input predicted after a commit. Learning starts empty, so only
 # what the scenario types is suggested; the user's history comes back
 # afterwards
-scenario_enables=(NextInputPredictionEnabled)
+scenario_enables=(nextInput)
 scenario_changes_data=1
 
 scenario_prepare() {

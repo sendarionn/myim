@@ -1,4 +1,4 @@
-scenario_enables=(SystemDictionaryPreviewEnabled)
+scenario_enables=(dictionaryPanel)
 
 # The selected candidate's meaning from the dictionaries chosen in settings
 capture_dictionary() {

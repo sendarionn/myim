@@ -175,7 +175,9 @@ final class SelectionBracketClipboardRoute {
         }
         focusMonitor.focusedElement(processIdentifier: processIdentifier) { focus in
             do {
-                guard isCurrent() else { return completion(.failure(.cancelled)) }
+                guard isCurrent(), isAgreed(to: purpose) else {
+                    return completion(.failure(.cancelled))
+                }
                 guard let focus else { return completion(.failure(.focusUnreadable)) }
                 guard focus.kind != .secureText,
                       focus.kind != .unavailable else {
@@ -183,7 +185,7 @@ final class SelectionBracketClipboardRoute {
                 }
                 copySelection(
                     processIdentifier: processIdentifier,
-                    isCurrent: isCurrent
+                    isCurrent: { isCurrent() && isAgreed(to: purpose) }
                 ) { result in
                     switch result {
                     case let .failure(failure):
@@ -229,7 +231,9 @@ final class SelectionBracketClipboardRoute {
             guard verified else { return completion(.failure(.targetChanged)) }
             Self.copySelection(
                 processIdentifier: processIdentifier,
-                isCurrent: { [weak self] in self?.isCancelled == false },
+                isCurrent: { [weak self] in
+                    self?.isCancelled == false && Self.isAgreed(to: purpose)
+                },
                 keepsCopy: true
             ) { [self] result in
                 switch result {
@@ -302,13 +306,15 @@ final class SelectionBracketClipboardRoute {
     /// The same application is frontmost with the same element focused
     private func verifyTarget(_ completion: @escaping (Bool) -> Void) {
         guard !isCancelled,
+              Self.isAgreed(to: purpose),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
               !SecureInputDetector.isEnabled else {
             return completion(false)
         }
         Self.focusMonitor.focusedElement(processIdentifier: processIdentifier) { [weak self] focus in
             do {
-                guard let self, !self.isCancelled, let focus else { return completion(false) }
+                guard let self, !self.isCancelled, Self.isAgreed(to: self.purpose),
+                      let focus else { return completion(false) }
                 completion(focus.isSame(as: self.focus) && focus.kind != .secureText)
             }
         }
@@ -591,6 +597,27 @@ final class SelectionBracketClipboardRoute {
         }
     }
 
+    /// Checked at every step, so taking the consent back ends a route
+    /// under way too
+    private static func isAgreed(to purpose: Purpose) -> Bool {
+        consent(for: purpose, settings: InputFeatureSettings()) == true
+    }
+
+    /// The items of System Settings myim is still to be allowed in, for the
+    /// route or, without the clipboard, for reading the focus alone
+    static func missingPermissions(forClipboard: Bool) -> [String] {
+        let checks = PermissionChecks.current()
+        var missing: [String] = []
+        if !checks.accessibilityTrusted
+            || (forClipboard && !checks.postEventAccess) {
+            missing.append(accessibilitySettingName)
+        }
+        if forClipboard, !checks.pasteAllowed {
+            missing.append("ペースト")
+        }
+        return missing
+    }
+
     /// Checked again at every use, so a permission granted or taken away
     /// in System Settings counts from the next use
     static func readiness(
@@ -764,7 +791,7 @@ final class SelectionBracketClipboardRoute {
 
                 クリップボードの同期や履歴を残すアプリには、コピーした内容が一時的に見えることがあります。
 
-                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「\(setting)」\(accessibilitySettingNote)と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。この設定は設定画面の「クリップボードの利用」で変えられます。
+                使うには、システム設定の「プライバシーとセキュリティ」で、myimに「\(setting)」\(accessibilitySettingNote)と「ペースト」の許可が必要です。許可した後、もう一度選択して\(feature)を使ってください。同意は設定画面の「権限・同意の管理」で撤回できます。
                 """
             alert.addButton(withTitle: "使用する")
             alert.addButton(withTitle: "使用しない")

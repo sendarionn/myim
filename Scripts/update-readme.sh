@@ -260,46 +260,35 @@ defaults write com.apple.screencapture showsClicks -bool false
 
 # myim features that would show the user's own data or other pages: the
 # external page, learned and next input suggestions, and panels a scenario
-# does not show. They are off while recording, a scenario turns on only
-# what it shows in `scenario_enables`, and every value is put back
-quiet_settings=(
-    ExternalInformationPanelEnabled
-    FuzzySuggestionsEnabled
-    NextInputPredictionEnabled
-    SystemDictionaryPreviewEnabled
-    AppleTranslationEnabled
+# does not show. They have no settings, so myim is started with them
+# disabled for diagnostics (docs/INPUT_SESSION_DIAGNOSTICS.md); a scenario
+# keeps only what it shows in `scenario_enables`, and the value the
+# variable had is put back
+quiet_features=(
+    externalInformationPanel
+    fuzzySuggestion
+    nextInput
+    dictionaryPanel
+    translation
 )
-typeset -A saved_settings saved_setting_types
-for key in "${quiet_settings[@]}"; do
-    saved_settings[$key]=$(defaults read "$myim_domain" "$key" 2>/dev/null || print -r -- __absent__)
-    saved_setting_types[$key]=$(defaults read-type "$myim_domain" "$key" 2>/dev/null)
-done
+previous_disabled_features=$(launchctl getenv MYIM_DIAGNOSTIC_DISABLE)
 
 apply_scenario_settings() {
-    local key
-    for key in "${quiet_settings[@]}"; do
-        if (( ${scenario_enables[(Ie)$key]} )); then
-            defaults write "$myim_domain" "$key" -bool true
-        else
-            defaults write "$myim_domain" "$key" -bool false
-        fi
-    done
-    sleep 0.5
+    local disabled=(${quiet_features:|scenario_enables})
+    stop_myim || return 1
+    launchctl setenv MYIM_DIAGNOSTIC_DISABLE "${(j:,:)disabled}" || return 1
+    start_myim
 }
 
+# myim reads the variable when it starts, so it is stopped here and
+# started again at the end of the cleanup
 restore_settings() {
-    local key
-    for key in "${quiet_settings[@]}"; do
-        if [[ "${saved_settings[$key]}" == __absent__ ]]; then
-            defaults delete "$myim_domain" "$key" 2>/dev/null
-        elif [[ "${saved_setting_types[$key]}" == *boolean* ]]; then
-            # Written back with the type it had
-            defaults write "$myim_domain" "$key" -bool \
-                "$( [[ "${saved_settings[$key]}" == 1 ]] && print true || print false )"
-        else
-            defaults write "$myim_domain" "$key" -int "${saved_settings[$key]}"
-        fi
-    done
+    stop_myim
+    if [[ -n "$previous_disabled_features" ]]; then
+        launchctl setenv MYIM_DIAGNOSTIC_DISABLE "$previous_disabled_features"
+    else
+        launchctl unsetenv MYIM_DIAGNOSTIC_DISABLE
+    fi
 }
 
 cleanup() {
@@ -460,7 +449,8 @@ for feature in "${features[@]}"; do
     scenario_window_rect=()
     unfunction scenario_prepare 2>/dev/null
     source "$scenario_directory/$feature.sh"
-    apply_scenario_settings
+    # Never recorded with the user's own data showing
+    apply_scenario_settings || { echo "myimを撮影用に起動できません" >&2; exit 3; }
     movie="$work_directory/$feature.mov"
     gif="$work_directory/$feature.gif"
     # A scenario may open the recording window larger, as a plain

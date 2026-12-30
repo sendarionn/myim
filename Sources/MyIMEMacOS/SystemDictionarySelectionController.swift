@@ -1,15 +1,15 @@
 @preconcurrency import AppKit
 
+/// Lists the dictionaries in use in the order they are shown; the others
+/// are added from a menu
 final class SystemDictionarySelectionController: NSObject,
     NSTableViewDataSource, NSTableViewDelegate {
-    private struct Item {
-        let name: String
-        let description: String
-        var isEnabled: Bool
-    }
-
-    private var items: [Item] = []
+    private var usedNames: [String] = []
+    private var availableNames: [String] = []
+    private var descriptions: [String: String] = [:]
     private let tableView = NSTableView()
+    private let addPopup = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let removeButton = NSButton(title: "除外", target: nil, action: nil)
     private let moveUpButton = NSButton(title: "上へ", target: nil, action: nil)
     private let moveDownButton = NSButton(title: "下へ", target: nil, action: nil)
 
@@ -19,35 +19,24 @@ final class SystemDictionarySelectionController: NSObject,
         descriptions: [String: String]
     ) -> [String]? {
         let availableSet = Set(availableNames)
-        let orderedNames = selectedNames.filter(availableSet.contains)
-            + availableNames.filter { !selectedNames.contains($0) }
-        let selectedSet = Set(selectedNames)
-        items = orderedNames.map {
-            Item(
-                name: $0,
-                description: descriptions[$0] ?? "辞書",
-                isEnabled: selectedSet.contains($0)
-            )
-        }
+        self.availableNames = availableNames
+        self.descriptions = descriptions
+        usedNames = selectedNames.filter(availableSet.contains)
 
         let alert = NSAlert()
-        alert.messageText = "表示するmacOS辞書"
+        alert.messageText = "使用するmacOS辞書"
         alert.informativeText = "上から順に辞書パネルへ表示します"
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "キャンセル")
         alert.accessoryView = makeAccessoryView()
-        tableView.reloadData()
-        if !items.isEmpty {
-            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        }
-        updateMoveButtons()
+        reload(selecting: 0)
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        return items.compactMap { $0.isEnabled ? $0.name : nil }
+        return usedNames
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        items.count
+        usedNames.count
     }
 
     func tableView(
@@ -55,37 +44,56 @@ final class SystemDictionarySelectionController: NSObject,
         viewFor tableColumn: NSTableColumn?,
         row: Int
     ) -> NSView? {
-        guard items.indices.contains(row) else { return nil }
-        let identifier = NSUserInterfaceItemIdentifier("DictionaryCheckbox")
-        let checkbox: NSButton
+        guard usedNames.indices.contains(row) else { return nil }
+        let identifier = NSUserInterfaceItemIdentifier("DictionaryName")
+        let label: NSTextField
         if let reused = tableView.makeView(
             withIdentifier: identifier,
             owner: self
-        ) as? NSButton {
-            checkbox = reused
+        ) as? NSTextField {
+            label = reused
         } else {
-            checkbox = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggle(_:)))
-            checkbox.identifier = identifier
-            checkbox.lineBreakMode = .byTruncatingTail
+            label = NSTextField(labelWithString: "")
+            label.identifier = identifier
+            label.lineBreakMode = .byTruncatingTail
         }
-        let item = items[row]
-        checkbox.title = "\(item.name)（\(item.description)）"
-        checkbox.state = item.isEnabled ? .on : .off
-        checkbox.tag = row
-        return checkbox
+        label.stringValue = title(of: usedNames[row])
+        return label
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        updateMoveButtons()
+        updateButtons()
     }
 
-    @objc private func toggle(_ sender: NSButton) {
-        guard items.indices.contains(sender.tag) else { return }
-        items[sender.tag].isEnabled = sender.state == .on
-        tableView.selectRowIndexes(
-            IndexSet(integer: sender.tag),
-            byExtendingSelection: false
-        )
+    private func updateAddMenu() {
+        guard let menu = addPopup.menu else { return }
+        menu.removeAllItems()
+        // The title of the button
+        menu.addItem(NSMenuItem(title: "追加", action: nil, keyEquivalent: ""))
+        for name in availableNames where !usedNames.contains(name) {
+            let item = NSMenuItem(
+                title: title(of: name),
+                action: #selector(add(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = name
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func add(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String,
+              !usedNames.contains(name) else { return }
+        usedNames.append(name)
+        reload(selecting: usedNames.count - 1)
+    }
+
+    @objc private func remove(_ sender: Any?) {
+        let row = tableView.selectedRow
+        guard usedNames.indices.contains(row) else { return }
+        usedNames.remove(at: row)
+        reload(selecting: min(row, usedNames.count - 1))
     }
 
     @objc private func moveUp(_ sender: Any?) {
@@ -99,20 +107,27 @@ final class SystemDictionarySelectionController: NSObject,
     private func moveSelectedRow(by offset: Int) {
         let source = tableView.selectedRow
         let destination = source + offset
-        guard items.indices.contains(source),
-              items.indices.contains(destination) else { return }
-        items.swapAt(source, destination)
+        guard usedNames.indices.contains(source),
+              usedNames.indices.contains(destination) else { return }
+        usedNames.swapAt(source, destination)
+        reload(selecting: destination)
+    }
+
+    private func reload(selecting row: Int) {
+        updateAddMenu()
         tableView.reloadData()
-        tableView.selectRowIndexes(
-            IndexSet(integer: destination),
-            byExtendingSelection: false
-        )
-        tableView.scrollRowToVisible(destination)
-        updateMoveButtons()
+        if usedNames.indices.contains(row) {
+            tableView.selectRowIndexes(
+                IndexSet(integer: row),
+                byExtendingSelection: false
+            )
+            tableView.scrollRowToVisible(row)
+        }
+        updateButtons()
     }
 
     private func makeAccessoryView() -> NSView {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 340))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 340))
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Dictionary"))
         column.width = dictionaryColumnWidth()
         column.resizingMask = []
@@ -129,36 +144,44 @@ final class SystemDictionarySelectionController: NSObject,
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = false
+        scrollView.autohidesScrollers = true
         scrollView.borderType = .bezelBorder
         container.addSubview(scrollView)
 
-        moveUpButton.frame = NSRect(x: 478, y: 302, width: 62, height: 32)
-        moveUpButton.target = self
-        moveUpButton.action = #selector(moveUp(_:))
-        container.addSubview(moveUpButton)
+        addPopup.frame = NSRect(x: 478, y: 302, width: 82, height: 32)
+        container.addSubview(addPopup)
 
-        moveDownButton.frame = NSRect(x: 478, y: 266, width: 62, height: 32)
-        moveDownButton.target = self
-        moveDownButton.action = #selector(moveDown(_:))
-        container.addSubview(moveDownButton)
+        for (button, action, y) in [
+            (removeButton, #selector(remove(_:)), 266),
+            (moveUpButton, #selector(moveUp(_:)), 230),
+            (moveDownButton, #selector(moveDown(_:)), 194)
+        ] {
+            button.frame = NSRect(x: 478, y: y, width: 82, height: 32)
+            button.target = self
+            button.action = action
+            container.addSubview(button)
+        }
         return container
     }
 
-    private func dictionaryColumnWidth() -> CGFloat {
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let widestTitle = items.map {
-            "\($0.name)（\($0.description)）" as NSString
-        }.map {
-            $0.size(withAttributes: attributes).width
-        }.max() ?? 0
-        return max(462, ceil(widestTitle) + 42)
+    private func title(of name: String) -> String {
+        "\(name)（\(descriptions[name] ?? "辞書")）"
     }
 
-    private func updateMoveButtons() {
+    /// Wide enough for any dictionary that may be added
+    private func dictionaryColumnWidth() -> CGFloat {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let widestTitle = availableNames.map {
+            (title(of: $0) as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        return max(462, ceil(widestTitle) + 20)
+    }
+
+    private func updateButtons() {
         let row = tableView.selectedRow
+        addPopup.isEnabled = usedNames.count < availableNames.count
+        removeButton.isEnabled = row >= 0
         moveUpButton.isEnabled = row > 0
-        moveDownButton.isEnabled = row >= 0 && row < items.count - 1
+        moveDownButton.isEnabled = row >= 0 && row < usedNames.count - 1
     }
 }

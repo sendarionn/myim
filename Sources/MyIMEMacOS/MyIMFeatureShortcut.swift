@@ -68,6 +68,7 @@ enum MyIMFeatureShortcut: String, CaseIterable {
         retiredDefaultsKeys.forEach {
             UserDefaults.standard.removeObject(forKey: $0)
         }
+        JavaScriptExtensionClient.migrateExternalInformationPanelSetting()
         InputFeatureSettings().removeRetiredSettings()
     }
 

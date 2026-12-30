@@ -17,6 +17,11 @@ actor JavaScriptExtensionClient {
         subsystem: "com.sendarionn.myim",
         category: "javascript-extension"
     )
+    /// The date and time candidates have no switch any more; extensions
+    /// written for it, the user's own included, still read this value
+    private static let candidateSettings = [
+        "dateTimeCandidatesEnabled": ["true"]
+    ]
     private var restartPolicy = ExtensionHostRestartPolicy()
     private static let executionTimeoutMilliseconds = 100
     private static let coldStartTimeoutMilliseconds = 2_000
@@ -88,6 +93,30 @@ actor JavaScriptExtensionClient {
             disabled.sorted(),
             forKey: disabledFileNamesDefaultsKey
         )
+    }
+
+    nonisolated static func isEnabled(fileName: String) -> Bool {
+        !disabledFileNames.contains(fileName)
+    }
+
+    /// The switch of the external information panel is gone. Turned off, it
+    /// leaves the user's own page out of use until it is added again in the
+    /// list of extensions; done once, as the saved value is then removed
+    nonisolated static func migrateExternalInformationPanelSetting() {
+        let key = "ExternalInformationPanelEnabled"
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: key) != nil else { return }
+        let fileName = JavaScriptExtensionConfiguration
+            .externalInformationFileName
+        // The unedited default is removed here, before looking for the file
+        if !defaults.bool(forKey: key),
+           let directory = prepareUserExtensionDirectory(),
+           FileManager.default.fileExists(
+               atPath: directory.appendingPathComponent(fileName).path
+           ) {
+            setEnabled(false, fileName: fileName)
+        }
+        defaults.removeObject(forKey: key)
     }
 
     func extensionInfos() -> (items: [ExtensionInfo], runtimeError: String?) {
@@ -191,24 +220,15 @@ actor JavaScriptExtensionClient {
         _ = await candidates(
             for: "__myim_extension_status__",
             timestamp: Date(),
-            settings: [
-                "dateTimeCandidatesEnabled": ["true"]
-            ]
+            settings: Self.candidateSettings
         )
     }
 
-    func candidates(
-        for input: String,
-        dateTimeCandidatesEnabled: Bool
-    ) async -> [JavaScriptExtensionCandidate] {
+    func candidates(for input: String) async -> [JavaScriptExtensionCandidate] {
         await candidates(
             for: input,
             timestamp: Date(),
-            settings: [
-                "dateTimeCandidatesEnabled": [
-                    dateTimeCandidatesEnabled ? "true" : "false"
-                ]
-            ]
+            settings: Self.candidateSettings
         )
     }
 

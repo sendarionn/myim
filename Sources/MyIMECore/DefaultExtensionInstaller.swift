@@ -79,6 +79,10 @@ public enum DefaultExtensionInstaller {
     /// Retained only to avoid repeating cleanup of retired bundled extensions
     public static let markerName = ".myim-default-extensions-installed-v22"
     public static let manifestName = ".myim-default-extensions.json"
+    /// Its presence keeps an external information page the user writes later
+    /// from being taken for the retired default
+    static let externalInformationMarkerName =
+        ".myim-external-information-retired"
 
     private static let operationLock = NSLock()
 
@@ -120,6 +124,11 @@ public enum DefaultExtensionInstaller {
         )
         var manifest = try loadManifest(from: destinationDirectory)
         let originalManifest = manifest
+        try retireExternalInformationIfNeeded(
+            in: destinationDirectory,
+            manifest: &manifest,
+            fileManager: fileManager
+        )
         let sourceFiles = try bundledScripts(
             in: sourceDirectory,
             fileManager: fileManager
@@ -474,6 +483,46 @@ public enum DefaultExtensionInstaller {
             from: destinationDirectory.appendingPathComponent("symbols.js"),
             fileManager: fileManager
         )
+        try Data().write(to: marker, options: .atomic)
+    }
+
+    /// The external information page is no longer bundled. The default is
+    /// removed when it was never edited, and an edited one stays as the
+    /// user's own extension
+    private static func retireExternalInformationIfNeeded(
+        in directory: URL,
+        manifest: inout Manifest,
+        fileManager: FileManager
+    ) throws {
+        let marker = directory.appendingPathComponent(
+            externalInformationMarkerName
+        )
+        guard !fileManager.fileExists(atPath: marker.path) else { return }
+        let fileName = "external-information.js"
+        let file = directory.appendingPathComponent(fileName)
+        if fileManager.fileExists(atPath: file.path) {
+            let data = try Data(contentsOf: file)
+            let bundledVersions = [
+                "https://ja.wikipedia.org/wiki/%s",
+                "https://ja.wikipedia.org/w/index.php?search=%s"
+            ].map { url in
+                Data("""
+                // @myim-prefix __myim_config__
+                // @myim-url \(url)
+
+                function candidates(context) {
+                  return []
+                }
+
+                """.utf8)
+            }
+            if bundledVersions.contains(data)
+                || manifest.entries[fileName]?.installedBundledHash
+                    == hash(data) {
+                try fileManager.removeItem(at: file)
+            }
+        }
+        manifest.entries[fileName] = nil
         try Data().write(to: marker, options: .atomic)
     }
 

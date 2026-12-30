@@ -63,9 +63,9 @@ process.stdout.write(JSON.stringify(candidates({{
             with self.subTest(reading=reading):
                 self.assertEqual(self.values(reading), [expected])
 
-    def test_parses_month_and_day_using_the_current_year(self):
-        self.assertEqual(self.values("9/1"), ["20260901", "9/1(火)"])
-        self.assertEqual(self.values("0906"), ["20260906", "9/6(日)"])
+    def test_parses_past_month_and_day_using_the_next_year(self):
+        self.assertEqual(self.values("9/1"), ["20270901", "9/1(水)"])
+        self.assertEqual(self.values("0906"), ["20270906", "9/6(月)"])
 
     def test_parses_eight_digit_date_with_an_explicit_year(self):
         self.assertEqual(self.values("20260906"), ["9/6(日)"])
@@ -206,14 +206,55 @@ process.stdout.write(JSON.stringify(candidates({{
             / "MyIMEMacOS"
             / "InputController.swift"
         ).read_text()
-        web_search = (EXTENSIONS / "websearch.js").read_text()
-        external_information = (
-            EXTENSIONS / "external-information.js"
+        configuration = (
+            REPOSITORY
+            / "Sources"
+            / "MyIMEMacOS"
+            / "JavaScriptExtensionConfiguration.swift"
         ).read_text()
+        web_search = (EXTENSIONS / "websearch.js").read_text()
 
         self.assertNotIn("WebSearchTemplate", input_controller)
         self.assertIn("@myim-url", web_search)
-        self.assertIn("@myim-url", external_information)
+
+        # No page is looked up by default: none is bundled and the source
+        # falls back to none, leaving it to the user's extension in use
+        self.assertFalse((EXTENSIONS / "external-information.js").exists())
+        for source in (input_controller, configuration):
+            self.assertNotIn("wikipedia", source.lower())
+        external_information, metadata = configuration.split(
+            "static func externalInformationURL", 1
+        )[1].split("private static func metadata", 1)
+        self.assertIn(
+            'metadata("myim-url", in: externalInformationFileName)',
+            external_information,
+        )
+        self.assertNotIn("??", external_information)
+        self.assertIn(
+            "guard JavaScriptExtensionClient.isEnabled(fileName: fileName)",
+            metadata,
+        )
+
+    def test_features_do_not_read_their_former_switches(self):
+        sources = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted((REPOSITORY / "Sources").rglob("*.swift"))
+        )
+        # ExternalInformationPanelEnabled is not among them: it is read once,
+        # to leave the user's page out of use when it was turned off
+        for key in (
+            "NextInputPredictionEnabled",
+            "EnglishCompletionEnabled",
+            "JapaneseEnglishCandidatesEnabled",
+            "AppleTranslationEnabled",
+            "WebSearchEnabled",
+            "SystemDictionaryPreviewEnabled",
+            "FuzzySuggestionsEnabled",
+            "DateTimeCandidatesEnabled",
+            "SKKModeEnabled",
+        ):
+            with self.subTest(key=key):
+                self.assertNotIn(f'"{key}"', sources)
 
 
 if __name__ == "__main__":

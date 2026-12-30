@@ -1,5 +1,5 @@
 # A mistyped reading still finds the word in the second panel
-scenario_enables=(FuzzySuggestionsEnabled)
+scenario_enables=(fuzzySuggestion)
 
 capture_fuzzy() {
     scenario_record "$1" 7 || return 1

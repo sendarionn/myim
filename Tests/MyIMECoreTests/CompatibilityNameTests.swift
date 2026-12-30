@@ -6,15 +6,21 @@ import Testing
 /// external switches keep the values written by earlier versions
 @Suite
 struct CompatibilityNameTests {
+    /// The switch of earlier versions, off by default, no longer keeps them
+    /// away; only the diagnostic switch does. Registered values stay in
+    /// memory and out of the user's settings
     @Test
-    func fuzzyCandidateSettingIsReadFromTheSavedKey() throws {
-        let suite = "myim.compatibility.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(true, forKey: "FuzzySuggestionsEnabled")
+    func fuzzyCandidatesAreAvailableWhateverTheFormerSetting() {
+        UserDefaults.standard.register(
+            defaults: ["FuzzySuggestionsEnabled": false]
+        )
+        let engine = FuzzyConversionEngine(entries: [
+            DictionaryEntry(reading: "aimai", candidates: ["曖昧"])
+        ])
 
-        #expect(InputFeatureSettings(defaults: defaults)
-            .isFuzzyCandidatesEnabled)
+        #expect(InputDiagnosticConfiguration(environment: [:])
+            .enables(.fuzzyCandidate))
+        #expect(engine.matches(for: "ainai").first?.candidates == ["曖昧"])
     }
 
     @Test

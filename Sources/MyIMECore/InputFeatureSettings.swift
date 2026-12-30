@@ -1,23 +1,16 @@
 import Foundation
 
+/// What the user agreed to and what the features use. The features
+/// themselves have no switches; values earlier versions saved for them are
+/// not read
 public struct InputFeatureSettings {
     private enum Key {
-        static let nextInputPrediction = "NextInputPredictionEnabled"
-        static let englishCompletion = "EnglishCompletionEnabled"
-        static let japaneseEnglishCandidates = "JapaneseEnglishCandidatesEnabled"
-        static let appleTranslation = "AppleTranslationEnabled"
         static let translationLanguages = "TranslationTargetLanguages"
         static let legacyTranslationLanguage = "DefaultTranslationLanguage"
-        static let webSearch = "WebSearchEnabled"
-        static let externalInformationPanel = "ExternalInformationPanelEnabled"
-        static let systemDictionaryPreview = "SystemDictionaryPreviewEnabled"
         static let systemDictionaryNames = "SystemDictionaryNames"
-        static let fuzzyCandidates = "FuzzySuggestionsEnabled"
-        static let dateTimeCandidates = "DateTimeCandidatesEnabled"
         /// Emoji among the conversion candidates, which the emoji panel
         /// took over
         static let retiredEmojiCandidates = "EmojiCandidatesEnabled"
-        static let skkMode = "SKKModeEnabled"
         static let passwordInputSourceRecovery =
             "PasswordInputSourceRecoveryEnabled"
         static let disabledImportedDictionaries = "DisabledImportedDictionaries"
@@ -41,84 +34,20 @@ public struct InputFeatureSettings {
         defaults.removeObject(forKey: Key.retiredNextInputExclusionURLs)
     }
 
-    public var isNextInputPredictionEnabled: Bool {
-        get { flag(Key.nextInputPrediction, default: true) }
-        nonmutating set { setFlag(Key.nextInputPrediction, newValue) }
-    }
-
-    public var isEnglishCompletionEnabled: Bool {
-        get { flag(Key.englishCompletion, default: true) }
-        nonmutating set { setFlag(Key.englishCompletion, newValue) }
-    }
-
-    public var isAppleTranslationEnabled: Bool {
-        get { flag(Key.appleTranslation, default: true) }
-        nonmutating set { setFlag(Key.appleTranslation, newValue) }
-    }
-
-    public var isWebSearchEnabled: Bool {
-        get { flag(Key.webSearch, default: false) }
-        nonmutating set { setFlag(Key.webSearch, newValue) }
-    }
-
-    public var isExternalInformationPanelEnabled: Bool {
-        get { flag(Key.externalInformationPanel, default: true) }
-        nonmutating set { setFlag(Key.externalInformationPanel, newValue) }
-    }
-
-    public var isSystemDictionaryPreviewEnabled: Bool {
-        get { flag(Key.systemDictionaryPreview, default: true) }
-        nonmutating set { setFlag(Key.systemDictionaryPreview, newValue) }
-    }
-
-    public var isFuzzyCandidatesEnabled: Bool {
-        get { flag(Key.fuzzyCandidates, default: false) }
-        nonmutating set { setFlag(Key.fuzzyCandidates, newValue) }
-    }
-
-    /// A capital typed with Shift starts an SKK conversion and the next
-    /// marks where its okurigana start; off unless turned on
-    public var isSKKModeEnabled: Bool {
-        get { flag(Key.skkMode, default: false) }
-        nonmutating set { setFlag(Key.skkMode, newValue) }
-    }
-
-    /// English words for the Japanese reading among the candidates; off
-    /// unless turned on
-    public var isJapaneseEnglishCandidatesEnabled: Bool {
-        get { flag(Key.japaneseEnglishCandidates, default: false) }
-        nonmutating set { setFlag(Key.japaneseEnglishCandidates, newValue) }
-    }
-
-    public var isDateTimeCandidatesEnabled: Bool {
-        get { flag(Key.dateTimeCandidates, default: false) }
-        nonmutating set { setFlag(Key.dateTimeCandidates, newValue) }
-    }
-
-    public var isPasswordInputSourceRecoveryEnabled: Bool {
-        get { flag(Key.passwordInputSourceRecovery, default: true) }
-        nonmutating set {
-            setFlag(Key.passwordInputSourceRecovery, newValue)
-        }
+    /// Whether myim is selected again after a password was typed; nil until
+    /// the user has answered. The checkbox of earlier versions was on
+    /// without asking, so only a value it saved counts as an answer
+    public var passwordInputSourceRecoveryConsent: Bool? {
+        get { consent(Key.passwordInputSourceRecovery) }
+        nonmutating set { setConsent(Key.passwordInputSourceRecovery, newValue) }
     }
 
     /// Whether brackets are put around selections the application does not
     /// give the input method by copying and pasting them; nil until asked
     /// the first time it would be used
     public var selectionBracketClipboardConsent: Bool? {
-        get {
-            guard defaults.object(forKey: Key.selectionBracketClipboard) != nil else {
-                return nil
-            }
-            return defaults.bool(forKey: Key.selectionBracketClipboard)
-        }
-        nonmutating set {
-            if let newValue {
-                setFlag(Key.selectionBracketClipboard, newValue)
-            } else {
-                defaults.removeObject(forKey: Key.selectionBracketClipboard)
-            }
-        }
+        get { consent(Key.selectionBracketClipboard) }
+        nonmutating set { setConsent(Key.selectionBracketClipboard, newValue) }
     }
 
     /// Whether selections the application does not give the input method
@@ -126,18 +55,9 @@ public struct InputFeatureSettings {
     /// until asked the first time it would be used. Asked apart from the
     /// brackets, whose consent covered them alone
     public var selectionReconversionClipboardConsent: Bool? {
-        get {
-            guard defaults.object(forKey: Key.selectionReconversionClipboard) != nil else {
-                return nil
-            }
-            return defaults.bool(forKey: Key.selectionReconversionClipboard)
-        }
+        get { consent(Key.selectionReconversionClipboard) }
         nonmutating set {
-            if let newValue {
-                setFlag(Key.selectionReconversionClipboard, newValue)
-            } else {
-                defaults.removeObject(forKey: Key.selectionReconversionClipboard)
-            }
+            setConsent(Key.selectionReconversionClipboard, newValue)
         }
     }
 
@@ -202,13 +122,17 @@ public struct InputFeatureSettings {
         )
     }
 
-    private func flag(_ key: String, default defaultValue: Bool) -> Bool {
-        guard defaults.object(forKey: key) != nil else { return defaultValue }
+    private func consent(_ key: String) -> Bool? {
+        guard defaults.object(forKey: key) != nil else { return nil }
         return defaults.bool(forKey: key)
     }
 
-    private func setFlag(_ key: String, _ value: Bool) {
-        defaults.set(value, forKey: key)
+    private func setConsent(_ key: String, _ value: Bool?) {
+        if let value {
+            defaults.set(value, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
         defaults.synchronize()
     }
 }

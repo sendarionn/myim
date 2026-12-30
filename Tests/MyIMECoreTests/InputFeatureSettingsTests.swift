@@ -4,50 +4,93 @@ import Testing
 
 @Suite
 struct InputFeatureSettingsTests {
+    /// Switches of earlier versions, whose features are always available
+    private static let formerSwitches = [
+        "NextInputPredictionEnabled",
+        "EnglishCompletionEnabled",
+        "JapaneseEnglishCandidatesEnabled",
+        "AppleTranslationEnabled",
+        "WebSearchEnabled",
+        "ExternalInformationPanelEnabled",
+        "SystemDictionaryPreviewEnabled",
+        "FuzzySuggestionsEnabled",
+        "DateTimeCandidatesEnabled",
+        "SKKModeEnabled"
+    ]
+
     @Test
-    func usesFeatureDefaultsUntilAValueIsStored() {
+    func nothingIsAgreedToUntilTheUserAnswers() {
         let settings = makeSettings()
 
-        #expect(settings.isNextInputPredictionEnabled)
-        #expect(settings.isEnglishCompletionEnabled)
-        #expect(settings.isAppleTranslationEnabled)
-        #expect(settings.isExternalInformationPanelEnabled)
-        #expect(settings.isSystemDictionaryPreviewEnabled)
-        #expect(!settings.isWebSearchEnabled)
-        #expect(!settings.isFuzzyCandidatesEnabled)
-        #expect(!settings.isDateTimeCandidatesEnabled)
-        #expect(settings.isPasswordInputSourceRecoveryEnabled)
+        #expect(settings.passwordInputSourceRecoveryConsent == nil)
+        #expect(settings.selectionBracketClipboardConsent == nil)
+        #expect(settings.selectionReconversionClipboardConsent == nil)
+    }
+
+    /// Turned off in an earlier version, they take nothing away from what
+    /// the features use and give no answer to the consents
+    @Test
+    func formerSwitchesTurnedOffChangeNothing() {
+        let defaults = makeDefaults()
+        for key in Self.formerSwitches { defaults.set(false, forKey: key) }
+        let settings = InputFeatureSettings(defaults: defaults)
+
+        #expect(settings.translationTargetLanguages.map(\.identifier) == ["en"])
+        #expect(settings.systemDictionaryNames { ["大辞林"] } == ["大辞林"])
+        #expect(settings.disabledImportedDictionaryFilenames.isEmpty)
+        #expect(settings.passwordInputSourceRecoveryConsent == nil)
+        #expect(settings.selectionBracketClipboardConsent == nil)
+        #expect(settings.selectionReconversionClipboardConsent == nil)
     }
 
     @Test
-    func ignoresRemovedExternalCandidateSettingsWithoutDeletingThem() {
+    func formerSettingsAreLeftAsTheyWereSaved() {
         let defaults = makeDefaults()
-        defaults.set(true, forKey: "WikipediaSuggestionsEnabled")
-        defaults.set(true, forKey: "GoogleJapaneseInputEnabled")
+        let keys = Self.formerSwitches
+            + ["WikipediaSuggestionsEnabled", "GoogleJapaneseInputEnabled"]
+        for (index, key) in keys.enumerated() {
+            defaults.set(index.isMultiple(of: 2), forKey: key)
+        }
         let settings = InputFeatureSettings(defaults: defaults)
 
-        #expect(settings.isEnglishCompletionEnabled)
-        #expect(defaults.bool(forKey: "WikipediaSuggestionsEnabled"))
-        #expect(defaults.bool(forKey: "GoogleJapaneseInputEnabled"))
+        settings.removeRetiredSettings()
+        settings.passwordInputSourceRecoveryConsent = true
+        settings.translationLanguageIdentifiers = ["ko"]
+
+        for (index, key) in keys.enumerated() {
+            #expect(defaults.object(forKey: key) as? Bool
+                == index.isMultiple(of: 2), "\(key)")
+        }
+    }
+
+    /// Only a value the checkbox of earlier versions saved is an answer
+    @Test(arguments: [true, false])
+    func theSavedRecoverySwitchIsTheAnswer(saved: Bool) {
+        let defaults = makeDefaults()
+        defaults.set(saved, forKey: "PasswordInputSourceRecoveryEnabled")
+
+        #expect(InputFeatureSettings(defaults: defaults)
+            .passwordInputSourceRecoveryConsent == saved)
     }
 
     @Test
-    func storesFlagsUnderTheExistingDefaultsKeys() {
+    func recoveryConsentCanBeTakenBackAndGivenAgain() {
         let defaults = makeDefaults()
         let settings = InputFeatureSettings(defaults: defaults)
+        let key = "PasswordInputSourceRecoveryEnabled"
 
-        settings.isNextInputPredictionEnabled = false
-        settings.isWebSearchEnabled = true
-        settings.isPasswordInputSourceRecoveryEnabled = false
+        for answer in [true, false, true] {
+            settings.passwordInputSourceRecoveryConsent = answer
+            #expect(settings.passwordInputSourceRecoveryConsent == answer)
+            #expect(defaults.object(forKey: key) as? Bool == answer)
+        }
+        // It answers for itself alone
+        #expect(settings.selectionBracketClipboardConsent == nil)
+        #expect(settings.selectionReconversionClipboardConsent == nil)
 
-        #expect(defaults.object(forKey: "NextInputPredictionEnabled") as? Bool == false)
-        #expect(defaults.object(forKey: "WebSearchEnabled") as? Bool == true)
-        #expect(defaults.object(
-            forKey: "PasswordInputSourceRecoveryEnabled"
-        ) as? Bool == false)
-        #expect(!settings.isNextInputPredictionEnabled)
-        #expect(settings.isWebSearchEnabled)
-        #expect(!settings.isPasswordInputSourceRecoveryEnabled)
+        settings.passwordInputSourceRecoveryConsent = nil
+        #expect(settings.passwordInputSourceRecoveryConsent == nil)
+        #expect(defaults.object(forKey: key) == nil)
     }
 
     @Test

@@ -72,6 +72,9 @@ final class ExternalInformationWindowController: NSObject {
     /// search, where the panels only keep off `presentationFrame`
     private var avoidedPanelFrames: [NSRect] = []
     private var definitionAwaitsRoom = false
+    private var measuredDefinitions: (maximumWidth: CGFloat, size: NSSize)?
+    /// The size of the definitions the panel is laid out for now
+    private var definitionLaidOutSize: NSSize?
     private var informationAwaitsRoom = false
     private var requestID = UUID()
     private var displayTask: Task<Void, Never>?
@@ -91,7 +94,7 @@ final class ExternalInformationWindowController: NSObject {
         definitionTextView = InteractiveInformationTextView(frame: .zero)
         definitionPanel = Self.makePanel(
             title: "",
-            size: Self.informationPanelSize
+            size: DefinitionPanelLayout.maximumSize
         )
         super.init()
         definitionTextView.onInteraction = { [weak self] in
@@ -129,6 +132,12 @@ final class ExternalInformationWindowController: NSObject {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         definitionPanel.contentView = scrollView
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screenParametersDidChange(_:)),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
     }
 
     func show(
@@ -202,11 +211,10 @@ final class ExternalInformationWindowController: NSObject {
         avoidedPanelFrames = avoidedFrames
         // The page of before is not shown again in place of the new one
         if displayedURL != url { informationAwaitsRoom = false }
+        // Without a page of its own, nor does it open the page of before
+        if !showExternalInformation { displayedURL = nil }
         if !definitions.isEmpty {
-            definitionTextView.textStorage?.setAttributedString(
-                attributedDefinitions(definitions)
-            )
-            definitionTextView.scrollToBeginningOfDocument(nil)
+            setDefinitions(definitions)
         }
         if showExternalInformation, let url, displayedURL != url {
             let delay = min(Self.navigationDebounce, Self.displayDelay)
@@ -354,10 +362,7 @@ final class ExternalInformationWindowController: NSObject {
             definitionAwaitsRoom = false
             return
         }
-        definitionTextView.textStorage?.setAttributedString(
-            attributedDefinitions(definitions)
-        )
-        definitionTextView.scrollToBeginningOfDocument(nil)
+        setDefinitions(definitions)
         // The panels may have moved while the definitions were looked up
         let candidateFrame = avoidedPanelFrames.isEmpty
             ? candidateFrame : presentationFrame
@@ -467,38 +472,72 @@ final class ExternalInformationWindowController: NSObject {
         return panel
     }
 
-    /// Returns false, leaving the panel where it was, when every place would
-    /// cover one of the panels to avoid
+    private func setDefinitions(_ definitions: [SystemDictionaryDefinition]) {
+        definitionTextView.textStorage?.setAttributedString(
+            attributedDefinitions(definitions)
+        )
+        measuredDefinitions = nil
+        definitionLaidOutSize = nil
+        definitionTextView.scrollToBeginningOfDocument(nil)
+    }
+
+    /// Measured once for the definitions and the width
+    private func definitionContentSize(maximumWidth: CGFloat) -> NSSize {
+        if let measuredDefinitions, measuredDefinitions.maximumWidth == maximumWidth {
+            return measuredDefinitions.size
+        }
+        let size = DefinitionPanelLayout.contentSize(
+            of: definitionTextView.attributedString(),
+            inset: definitionTextView.textContainerInset,
+            lineFragmentPadding: definitionTextView.textContainer?.lineFragmentPadding ?? 0,
+            maximumWidth: maximumWidth
+        )
+        measuredDefinitions = (maximumWidth, size)
+        return size
+    }
+
+    /// The screen may have become smaller or gone
+    @objc
+    private func screenParametersDidChange(_ notification: Notification) {
+        guard definitionPanel.isVisible, !isInteractionActive else { return }
+        presentDefinitionPanel(near: presentationFrame)
+    }
+
+    /// Sizes the panel to the definitions. Returns false, leaving the panel
+    /// where it was, when every place would cover the input or one of the
+    /// panels to avoid
     private func positionDefinitionPanel(near candidateFrame: NSRect) -> Bool {
         let visibleFrame = visibleFrame(near: candidateFrame)
-        let panelSize = NSSize(
-            width: min(Self.informationPanelSize.width, visibleFrame.width),
-            height: min(Self.informationPanelSize.height, visibleFrame.height)
-        )
+        let contentSize = definitionContentSize(maximumWidth: min(
+            DefinitionPanelLayout.maximumSize.width,
+            visibleFrame.width
+        ))
+        guard let frame = DefinitionPanelLayout.frame(
+            for: contentSize,
+            near: candidateFrame,
+            avoiding: avoidedPanelFrames,
+            in: visibleFrame
+        ) else { return false }
+        // Nothing changes on screen while the panel stays as it is
+        guard definitionPanel.frame != frame
+                || definitionLaidOutSize != contentSize else { return true }
+        let panelSize = frame.size
+        // Resized and moved at once, without a frame in between drawn
+        if definitionPanel.isVisible {
+            definitionPanel.disableScreenUpdatesUntilFlush()
+        }
         definitionPanel.setContentSize(panelSize)
         if let scrollView = definitionPanel.contentView as? NSScrollView {
+            // Settled before the width is read, which a scroller may take
+            // a part of
+            scrollView.hasVerticalScroller = contentSize.height > panelSize.height
             definitionTextView.setFrameSize(NSSize(
                 width: scrollView.contentSize.width,
-                height: definitionTextView.frame.height
+                height: contentSize.height
             ))
         }
-        if !avoidedPanelFrames.isEmpty {
-            guard let origin = BookmarkPanelLayout.freeOrigin(
-                for: panelSize,
-                near: candidateFrame,
-                avoiding: avoidedPanelFrames + [candidateFrame],
-                in: visibleFrame
-            ) else { return false }
-            definitionPanel.setFrameOrigin(origin)
-            return true
-        }
-        let aboveY = candidateFrame.maxY + Self.spacing
-        let belowY = candidateFrame.minY - panelSize.height - Self.spacing
-        let preferredY = aboveY + panelSize.height <= visibleFrame.maxY ? aboveY : belowY
-        definitionPanel.setFrameOrigin(NSPoint(
-            x: clamped(candidateFrame.minX, minimum: visibleFrame.minX, maximum: visibleFrame.maxX - panelSize.width),
-            y: clamped(preferredY, minimum: visibleFrame.minY, maximum: visibleFrame.maxY - panelSize.height)
-        ))
+        definitionPanel.setFrameOrigin(frame.origin)
+        definitionLaidOutSize = contentSize
         Self.logger.notice(
             "definition candidate=\(String(describing: candidateFrame), privacy: .public) panel=\(String(describing: self.definitionPanel.frame), privacy: .public) intersects=\(self.definitionPanel.frame.intersects(candidateFrame), privacy: .public)"
         )

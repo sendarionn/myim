@@ -6,16 +6,19 @@ import os
 
 final class PasswordInputSourceRecoveryController {
     enum Status: Equatable {
-        case disabled
+        case notAsked
+        case declined
         case accessibilityPermissionRequired
         case monitoring
 
         var description: String {
             switch self {
-            case .disabled:
-                return "無効"
+            case .notAsked:
+                return "未確認"
+            case .declined:
+                return "拒否"
             case .accessibilityPermissionRequired:
-                return "Accessibility権限が必要"
+                return "「\(SelectionBracketClipboardRoute.accessibilitySettingName)」の許可が必要"
             case .monitoring:
                 return "監視中"
             }
@@ -53,12 +56,26 @@ final class PasswordInputSourceRecoveryController {
 
     private init() {}
 
+    /// Watching other applications takes both the user's consent and the
+    /// permission of macOS; the permission alone, given for another
+    /// feature, is not the consent
     var status: Status {
-        guard settings.isPasswordInputSourceRecoveryEnabled else {
-            return .disabled
+        switch settings.passwordInputSourceRecoveryConsent {
+        case nil:
+            return .notAsked
+        case false?:
+            return .declined
+        case true?:
+            return AXIsProcessTrusted() ? .monitoring
+                : .accessibilityPermissionRequired
         }
-        return AXIsProcessTrusted() ? .monitoring
-            : .accessibilityPermissionRequired
+    }
+
+    /// Taken back, it stops the monitoring at once and leaves the
+    /// permission of macOS, which other features share, as it is
+    func setConsent(_ consent: Bool) {
+        settings.passwordInputSourceRecoveryConsent = consent
+        refreshConfiguration(promptForAuthorization: consent)
     }
 
     func start() {
@@ -68,9 +85,9 @@ final class PasswordInputSourceRecoveryController {
     }
 
     func refreshConfiguration(promptForAuthorization: Bool = false) {
-        guard settings.isPasswordInputSourceRecoveryEnabled else {
+        guard settings.passwordInputSourceRecoveryConsent == true else {
             stopMonitoring()
-            logStatusIfChanged(.disabled)
+            logStatusIfChanged(status)
             return
         }
         let trusted: Bool
@@ -154,7 +171,18 @@ final class PasswordInputSourceRecoveryController {
         state.reset()
     }
 
+    /// Checked at every step, so a permission taken away in System Settings
+    /// while monitoring stops it
+    private func stopIfNotPermitted() -> Bool {
+        let status = status
+        guard status != .monitoring else { return false }
+        stopMonitoring()
+        logStatusIfChanged(status)
+        return true
+    }
+
     private func frontmostApplicationDidChange(_ notification: Notification) {
+        guard !stopIfNotPermitted() else { return }
         let application = notification.userInfo?[
             NSWorkspace.applicationUserInfoKey
         ] as? NSRunningApplication
@@ -167,6 +195,7 @@ final class PasswordInputSourceRecoveryController {
     }
 
     private func inputSourceDidChange() {
+        guard !stopIfNotPermitted() else { return }
         guard let source = InputSourceRegistrationManager.currentSource else {
             Self.logger.debug("input source changed identifier=unavailable")
             state.reset()
@@ -221,7 +250,8 @@ final class PasswordInputSourceRecoveryController {
         generation: UInt,
         kind: PasswordInputFocusKind
     ) {
-        guard generation == focusGeneration else { return }
+        guard generation == focusGeneration,
+              !stopIfNotPermitted() else { return }
         Self.logger.debug(
             "focused element changed kind=\(String(describing: kind), privacy: .public)"
         )

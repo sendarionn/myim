@@ -191,6 +191,9 @@ final class InputController: IMKInputController {
         JavaScriptExtensionSettingsController(
             client: javaScriptExtensionClient
         )
+    private static let consentManagementController = ConsentManagementController {
+        endClipboardUse(for: $0)
+    }
     private let candidateSelectionHistoryStore: CandidateSelectionHistoryStore
     private let unselectedInputLearningStore: UnselectedInputLearningStore
     private var closingBracketTracker = ClosingBracketTracker()
@@ -897,7 +900,7 @@ final class InputController: IMKInputController {
             commit(selectedValue, to: sender, remainder: remainder)
         }
 
-        // A capital typed with Shift in SKK mode starts an SKK conversion
+        // A capital typed with Shift starts an SKK conversion
         // only with nothing being typed, as after the candidate chosen was
         // committed above
         let startsSKK = startsSKKConversion(event, characters: characters)
@@ -922,11 +925,11 @@ final class InputController: IMKInputController {
         return true
     }
 
-    /// In SKK mode a letter typed with Shift, which is a capital, starts an
+    /// A letter typed with Shift, which is a capital, starts an
     /// SKK conversion when nothing is being typed; one typed in a word, as
     /// the C of iCal, is a letter of it. Caps Lock alone is not Shift
     private func startsSKKConversion(_ event: NSEvent, characters: String) -> Bool {
-        guard Self.featureSettings.isSKKModeEnabled, skkComposition == nil,
+        guard skkComposition == nil,
               inputBuffer.isEmpty,
               reconversionOriginal == nil, dictionaryRegistrationSession == nil,
               !isTypingPanelSearch,
@@ -1496,29 +1499,8 @@ final class InputController: IMKInputController {
 
     private var settingsFeatureStates: SettingsWindowBuilder.FeatureStates {
         SettingsWindowBuilder.FeatureStates(
-            englishCompletion: Self.featureSettings.isEnglishCompletionEnabled,
-            japaneseEnglishCandidates: Self.featureSettings.isJapaneseEnglishCandidatesEnabled,
-            appleTranslation: Self.featureSettings.isAppleTranslationEnabled,
             translationLanguageIdentifiers:
                 Set(Self.featureSettings.translationTargetLanguages.map(\.identifier)),
-            nextInputPrediction: Self.featureSettings.isNextInputPredictionEnabled,
-            fuzzyCandidates: Self.featureSettings.isFuzzyCandidatesEnabled,
-            dateTimeCandidates: Self.featureSettings.isDateTimeCandidatesEnabled,
-            skkMode: Self.featureSettings.isSKKModeEnabled,
-            passwordInputSourceRecovery:
-                Self.featureSettings.isPasswordInputSourceRecoveryEnabled,
-            passwordInputSourceRecoveryStatus:
-                PasswordInputSourceRecoveryController.shared.status.description,
-            passwordInputSourceRecoveryNeedsPermission:
-                PasswordInputSourceRecoveryController.shared.status
-                    == .accessibilityPermissionRequired,
-            selectionBracketClipboard:
-                Self.featureSettings.selectionBracketClipboardConsent == true,
-            selectionReconversionClipboard:
-                Self.featureSettings.selectionReconversionClipboardConsent == true,
-            externalInformationPanel: Self.featureSettings.isExternalInformationPanelEnabled,
-            systemDictionaryPreview: Self.featureSettings.isSystemDictionaryPreviewEnabled,
-            webSearch: Self.featureSettings.isWebSearchEnabled,
             importedDictionaries: ImportedDictionaryChecklist.items(
                 dictionaries: dictionaryRuntime.imported.dictionaries,
                 disabledFilenames: Self.featureSettings
@@ -1534,39 +1516,18 @@ final class InputController: IMKInputController {
 
     private var settingsActions: SettingsWindowBuilder.Actions {
         SettingsWindowBuilder.Actions(
-            toggleEnglishCompletion: #selector(toggleEnglishCompletion(_:)),
-            toggleJapaneseEnglishCandidates: #selector(toggleJapaneseEnglishCandidates(_:)),
-            toggleAppleTranslation: #selector(toggleAppleTranslation(_:)),
             prepareTranslationLanguages: #selector(prepareTranslationLanguages(_:)),
-            toggleTranslationLanguage: #selector(
-                toggleTranslationLanguage(_:)
-            ),
-            toggleNextInputPrediction: #selector(toggleNextInputPrediction(_:)),
-            toggleFuzzyCandidates: #selector(toggleFuzzyCandidates(_:)),
-            toggleDateTimeCandidates: #selector(toggleDateTimeCandidates(_:)),
-            toggleSKKMode: #selector(toggleSKKMode(_:)),
-            togglePasswordInputSourceRecovery: #selector(
-                togglePasswordInputSourceRecovery(_:)
-            ),
-            requestAccessibilityPermission: #selector(
-                requestPasswordRecoveryAccessibilityPermission(_:)
-            ),
-            toggleSelectionBracketClipboard: #selector(
-                toggleSelectionBracketClipboard(_:)
-            ),
-            toggleSelectionReconversionClipboard: #selector(
-                toggleSelectionReconversionClipboard(_:)
-            ),
+            addTranslationLanguage: #selector(addTranslationLanguage(_:)),
+            removeTranslationLanguage: #selector(removeTranslationLanguage(_:)),
+            manageConsents: #selector(manageConsents(_:)),
             clearNextInputHistory: #selector(clearNextInputPredictionHistory(_:)),
             clearInputHistory: #selector(clearInputHistory(_:)),
-            toggleExternalInformationPanel: #selector(toggleExternalInformationPanel(_:)),
-            toggleSystemDictionaryPreview: #selector(toggleSystemDictionaryPreview(_:)),
             configureSystemDictionaries: #selector(configureSystemDictionaries(_:)),
-            toggleWebSearch: #selector(toggleWebSearch(_:)),
             configureShortcuts: #selector(configureShortcuts(_:)),
             setUpChromeBookmarks: #selector(setUpChromeBookmarks(_:)),
             importSKKDictionary: #selector(importSKKDictionary(_:)),
-            toggleImportedDictionary: #selector(toggleImportedDictionary(_:)),
+            addImportedDictionary: #selector(addImportedDictionary(_:)),
+            removeImportedDictionary: #selector(removeImportedDictionary(_:)),
             updateBasicDictionary: #selector(updateBasicDictionaryIfNeeded(_:)),
             downloadCandidateFilterIDS: #selector(downloadCandidateFilterIDS(_:)),
             openCandidateFilterIDSDirectory: #selector(
@@ -1634,11 +1595,25 @@ final class InputController: IMKInputController {
     }
 
     @objc
-    private func toggleImportedDictionary(_ sender: NSButton) {
-        guard let filename = sender.identifier?.rawValue else { return }
-        Self.featureSettings.setImportedDictionary(filename, enabled: sender.state == .on)
+    private func addImportedDictionary(_ sender: Any?) {
+        guard let filename = (sender as? NSMenuItem)?.representedObject as? String else {
+            return
+        }
+        useImportedDictionary(filename, true)
+    }
+
+    /// Leaves the dictionary out of the conversion; its file stays
+    @objc
+    private func removeImportedDictionary(_ sender: Any?) {
+        guard let filename = (sender as? NSButton)?.identifier?.rawValue else { return }
+        useImportedDictionary(filename, false)
+    }
+
+    private func useImportedDictionary(_ filename: String, _ isUsed: Bool) {
+        Self.featureSettings.setImportedDictionary(filename, enabled: isUsed)
         Self.loadedSKKOkuriAriCandidates = nil
         rebuildConversionEngine()
+        refreshSettingsWindow()
     }
 
     @objc
@@ -2188,101 +2163,29 @@ final class InputController: IMKInputController {
     }
 
     @objc
-    private func toggleNextInputPrediction(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isNextInputPredictionEnabled)
-        Self.featureSettings.isNextInputPredictionEnabled = enabled
-        if !enabled {
-            dismissNextInputCandidates(clearMarkedTextIn: client())
-            nextInputCandidateCoordinator.breakSequence()
-        }
+    private func manageConsents(_ sender: Any?) {
+        Self.consentManagementController.show()
     }
 
-    @objc
-    private func toggleFuzzyCandidates(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isFuzzyCandidatesEnabled)
-        Self.featureSettings.isFuzzyCandidatesEnabled = enabled
-        cancelFuzzyCandidateSearch()
-        guard !inputBuffer.isEmpty, let inputClient = client() else {
-            secondaryCandidatePanel.hide()
-            return
-        }
-        refreshCandidates(client: inputClient)
-    }
-
-    @objc
-    private func toggleDateTimeCandidates(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isDateTimeCandidatesEnabled)
-        Self.featureSettings.isDateTimeCandidatesEnabled = enabled
-        guard !inputBuffer.isEmpty, let inputClient = client() else {
-            return
-        }
-        refreshCandidates(client: inputClient)
-    }
-
-    /// A changed input method applies from the next composition; what is
-    /// being typed is committed as it stands rather than lost
-    @objc
-    private func toggleSKKMode(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isSKKModeEnabled)
-        commitCompositionBeforeInputMethodChange()
-        Self.featureSettings.isSKKModeEnabled = enabled
-    }
-
-    private func commitCompositionBeforeInputMethodChange() {
-        guard !inputBuffer.isEmpty,
-              let inputClient = activeInputClient ?? client() else { return }
-        commitCurrentCompositionFromSystem(to: inputClient)
-    }
-
-    @objc
-    private func togglePasswordInputSourceRecovery(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings
-                .isPasswordInputSourceRecoveryEnabled
-        )
-        Self.featureSettings.isPasswordInputSourceRecoveryEnabled = enabled
-        PasswordInputSourceRecoveryController.shared.refreshConfiguration(
-            promptForAuthorization: enabled
-        )
-        refreshSettingsWindow()
-    }
-
-    /// Turned on here, the copy and paste route asks the system for the
-    /// permissions it needs
-    @objc
-    private func toggleSelectionBracketClipboard(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings.selectionBracketClipboardConsent == true
-        )
-        Self.featureSettings.selectionBracketClipboardConsent = enabled
-        if enabled {
-            SelectionBracketClipboardRoute.requestPermissions(for: .bracket)
-        }
-        refreshSettingsWindow()
-    }
-
-    @objc
-    private func toggleSelectionReconversionClipboard(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings.selectionReconversionClipboardConsent == true
-        )
-        Self.featureSettings.selectionReconversionClipboardConsent = enabled
-        if enabled {
-            SelectionBracketClipboardRoute.requestPermissions(for: .reconversion)
-        }
-        refreshSettingsWindow()
-    }
-
-    @objc
-    private func requestPasswordRecoveryAccessibilityPermission(
-        _ sender: Any?
+    /// Ends a copy under way and closes the panel opened from one, in
+    /// whichever session they are
+    private static func endClipboardUse(
+        for purpose: SelectionBracketClipboardRoute.Purpose
     ) {
-        PasswordInputSourceRecoveryController.shared
-            .requestAccessibilityAuthorization()
-        refreshSettingsWindow()
+        switch purpose {
+        case .bracket:
+            for controller in [activeController, selectionBracketController].compactMap({ $0 })
+            where controller.isCopyingSelectionForBrackets
+                || controller.selectionBracketClipboard != nil {
+                controller.finishSelectionBracketChoice()
+            }
+        case .reconversion:
+            for controller in [activeController, clipboardReconversionController].compactMap({ $0 })
+            where controller.isReadingSelectionForReconversion
+                || controller.clipboardReconversion != nil {
+                controller.finishClipboardReconversion()
+            }
+        }
     }
 
     private func refreshSettingsWindow() {
@@ -2295,41 +2198,11 @@ final class InputController: IMKInputController {
         }
     }
 
-    @objc
-    private func toggleEnglishCompletion(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings.isEnglishCompletionEnabled
-        )
-        toggleCandidateSource {
-            Self.featureSettings.isEnglishCompletionEnabled = enabled
-        }
-    }
-
-    @objc
-    private func toggleJapaneseEnglishCandidates(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings.isJapaneseEnglishCandidatesEnabled
-        )
-        toggleCandidateSource {
-            Self.featureSettings.isJapaneseEnglishCandidatesEnabled = enabled
-        }
-    }
-
     /// The bundled English words for Japanese readings, read when first
     /// used
     private static let japaneseEnglishDictionary = JapaneseEnglishDictionary(
         text: InputMethodData.loadBundledText(resource: "japanese-english-dictionary") ?? ""
     )
-
-    @objc
-    private func toggleAppleTranslation(_ sender: Any?) {
-        let enabled = checkboxValue(sender, current: Self.featureSettings.isAppleTranslationEnabled)
-        Self.featureSettings.isAppleTranslationEnabled = enabled
-        guard !inputBuffer.isEmpty, let inputClient = client() else { return }
-        refreshCandidates(client: inputClient)
-    }
 
     @objc
     private func prepareTranslationLanguages(_ sender: Any?) {
@@ -2348,71 +2221,34 @@ final class InputController: IMKInputController {
     }
 
     @objc
-    private func toggleTranslationLanguage(_ sender: Any?) {
-        guard let item = sender as? NSMenuItem,
-              let identifier = item.representedObject as? String,
-              TranslationTargetLanguage.language(forIdentifier: identifier)
-                != nil else {
+    private func addTranslationLanguage(_ sender: Any?) {
+        guard let identifier = (sender as? NSMenuItem)?.representedObject as? String else {
             return
         }
+        useTranslationLanguage(identifier, true)
+    }
+
+    @objc
+    private func removeTranslationLanguage(_ sender: Any?) {
+        guard let identifier = (sender as? NSButton)?.identifier?.rawValue else { return }
+        useTranslationLanguage(identifier, false)
+    }
+
+    private func useTranslationLanguage(_ identifier: String, _ isUsed: Bool) {
+        guard TranslationTargetLanguage.language(forIdentifier: identifier)
+                != nil else { return }
         var identifiers = Set(Self.featureSettings.translationTargetLanguages.map(\.identifier))
-        if item.state == .on {
-            identifiers.remove(identifier)
-            item.state = .off
-        } else {
+        if isUsed {
             identifiers.insert(identifier)
-            item.state = .on
+        } else {
+            identifiers.remove(identifier)
         }
         Self.featureSettings.translationLanguageIdentifiers = identifiers
-        item.menu?.items.first?.title = "翻訳先言語（\(identifiers.count)）"
         cancelCandidateTranslation()
         if let inputClient = client(), !inputBuffer.isEmpty {
             showPrimaryCandidatePanel(client: inputClient)
         }
-    }
-
-    @objc
-    private func toggleWebSearch(_ sender: Any?) {
-        Self.featureSettings.isWebSearchEnabled = checkboxValue(sender, current: Self.featureSettings.isWebSearchEnabled)
-    }
-
-    private func toggleCandidateSource(
-        update: () -> Void
-    ) {
-        update()
-        rebuildFuzzyConversionEngine()
-        guard !inputBuffer.isEmpty, let inputClient = client() else {
-            return
-        }
-        selectedCandidateIndex = nil
-        previewWindow.hide()
-        updateMarkedText(in: inputClient)
-        refreshCandidates(client: inputClient)
-    }
-
-    @objc
-    private func toggleExternalInformationPanel(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings.isExternalInformationPanelEnabled
-        )
-        Self.featureSettings.isExternalInformationPanelEnabled = enabled
-        refreshExperimentalPreview()
-    }
-
-    @objc
-    private func toggleSystemDictionaryPreview(_ sender: Any?) {
-        let enabled = checkboxValue(
-            sender,
-            current: Self.featureSettings.isSystemDictionaryPreviewEnabled
-        )
-        Self.featureSettings.isSystemDictionaryPreviewEnabled = enabled
-        refreshExperimentalPreview()
-    }
-
-    private func checkboxValue(_ sender: Any?, current: Bool) -> Bool {
-        guard let button = sender as? NSButton else { return !current }
-        return button.state == .on
+        refreshSettingsWindow()
     }
 
     @objc
@@ -3185,12 +3021,8 @@ final class InputController: IMKInputController {
         let candidates = makeStandardConversionCandidateSource().candidates(for: .init(
             input: reading,
             conversionReading: reading,
-            englishCandidates: Self.featureSettings.isEnglishCompletionEnabled
-                ? englishCompletions(for: reading)
-                : [],
-            japaneseEnglishCandidates: Self.featureSettings.isJapaneseEnglishCandidatesEnabled
-                ? Self.japaneseEnglishDictionary.words(for: reading)
-                : [],
+            englishCandidates: englishCompletions(for: reading),
+            japaneseEnglishCandidates: Self.japaneseEnglishDictionary.words(for: reading),
             selectionHistory: candidateSelectionHistoryStore.snapshot,
             learningEnabled: Self.diagnosticConfiguration.enables(.learning)
         ))
@@ -6906,12 +6738,9 @@ final class InputController: IMKInputController {
         let englishStart = performanceClock.now
         // Completed from the keys as typed, capitals and all: an SKK
         // conversion holds its letters in lower case for converting
-        let englishCandidates = Self.featureSettings.isEnglishCompletionEnabled
-            ? englishCompletions(for: skkTypedText ?? conversionReading)
-            : []
+        let englishCandidates = englishCompletions(for: skkTypedText ?? conversionReading)
         englishDuration = performanceClock.now - englishStart
-        let contextualCandidates = Self.featureSettings.isNextInputPredictionEnabled
-            && Self.diagnosticConfiguration.enables(.nextInput)
+        let contextualCandidates = Self.diagnosticConfiguration.enables(.nextInput)
             && followActivePage().availability == .available
             ? nextInputCandidateCoordinator.candidatesAfterLastInput(
                 limit: NextInputPredictionModel.maximumFollowersPerContext
@@ -6924,9 +6753,8 @@ final class InputController: IMKInputController {
             conversionReading: conversionReading,
             javaScriptCandidates: scriptCandidates,
             englishCandidates: englishCandidates,
-            japaneseEnglishCandidates: Self.featureSettings.isJapaneseEnglishCandidatesEnabled
-                ? Self.japaneseEnglishDictionary.words(for: conversionReading)
-                : [],
+            japaneseEnglishCandidates: Self.japaneseEnglishDictionary
+                .words(for: conversionReading),
             selectionHistory: candidateSelectionHistoryStore.snapshot,
             contextualCandidates: contextualCandidates,
             learningEnabled: Self.diagnosticConfiguration.enables(.learning),
@@ -7016,8 +6844,8 @@ final class InputController: IMKInputController {
         )
     }
 
-    /// Okuri-ari entries of the imported SKK dictionaries, read when SKK
-    /// mode first needs them and again after an import
+    /// Okuri-ari entries of the imported SKK dictionaries, read when an SKK
+    /// conversion first needs them and again after an import
     private static var loadedSKKOkuriAriCandidates: [String: [String]]?
 
     private static var skkOkuriAriCandidates: [String: [String]] {
@@ -7087,7 +6915,6 @@ final class InputController: IMKInputController {
         // An SKK conversion says what it converts; Shift-Tab goes back
         // through its candidates
         guard Self.diagnosticConfiguration.enables(.fuzzyCandidate),
-              Self.featureSettings.isFuzzyCandidatesEnabled,
               skkComposition == nil,
               !fuzzyQuery.isEmpty else {
             candidateSearchCoordinator.cancel(.fuzzy)
@@ -7139,10 +6966,8 @@ final class InputController: IMKInputController {
         }
         // English is corrected only for a word typed as letters alone, with
         // the case it was typed in
-        let englishEnabled = Self.featureSettings.isEnglishCompletionEnabled
         let englishInput = conversionInput
-        let correctsEnglish = englishEnabled
-            && includesTypoCorrections
+        let correctsEnglish = includesTypoCorrections
             && englishInput.lowercased() == query.lowercased()
             && EnglishTypoCorrection.accepts(englishInput)
         trace("candidateGeneration.start", sender: client(), detail: "source=fuzzy")
@@ -7172,9 +6997,6 @@ final class InputController: IMKInputController {
             validate: { [weak self] in
                 guard let self else { return false }
                 return self.fuzzyQuery == query
-                    && Self.featureSettings.isFuzzyCandidatesEnabled
-                    && Self.featureSettings.isEnglishCompletionEnabled
-                        == englishEnabled
                     && self.acceptsAsyncResult(
                         asyncSnapshot,
                         source: "fuzzy",
@@ -7713,15 +7535,11 @@ final class InputController: IMKInputController {
             return
         }
         javaScriptExtensionCandidates = []
-        let dateTimeCandidatesEnabled = Self.featureSettings.isDateTimeCandidatesEnabled
         candidateSearchCoordinator.start(
             .javaScriptExtensions,
             query: input,
             operation: {
-                await Self.javaScriptExtensionClient.candidates(
-                    for: input,
-                    dateTimeCandidatesEnabled: dateTimeCandidatesEnabled
-                )
+                await Self.javaScriptExtensionClient.candidates(for: input)
             },
             validate: { [weak self] in
                 guard let self else { return false }
@@ -7859,7 +7677,6 @@ final class InputController: IMKInputController {
             candidateSearchCoordinator.cancel(.fuzzy)
         }
         let enabled = Self.diagnosticConfiguration.enables(.translation)
-            && Self.featureSettings.isAppleTranslationEnabled
         let direction = enabled
             ? translationDirection(for: source, sources: sources, languageIdentifier: languageIdentifier)
             : nil
@@ -7903,10 +7720,9 @@ final class InputController: IMKInputController {
                 && self.currentTranslationSource == TranslationSource(
                     text: source, channel: destination.channel
                 )
-            let sameDirection = Self.featureSettings.isAppleTranslationEnabled
-                && self.translationDirection(
-                    for: source, sources: sources, languageIdentifier: languageIdentifier
-                ) == direction
+            let sameDirection = self.translationDirection(
+                for: source, sources: sources, languageIdentifier: languageIdentifier
+            ) == direction
             let sameSession = self.inputSession.accepts(
                 asyncSnapshot,
                 controllerID: self.controllerID,
@@ -8204,8 +8020,7 @@ final class InputController: IMKInputController {
     }
 
     private func openSelectedWebSearch(client sender: Any) -> Bool {
-        guard Self.featureSettings.isWebSearchEnabled,
-              let selectedCandidateIndex,
+        guard let selectedCandidateIndex,
               currentCandidates.indices.contains(selectedCandidateIndex) else {
             return false
         }
@@ -9411,7 +9226,7 @@ final class InputController: IMKInputController {
                     NextInputLearningToken(text: $0.0, reading: $0.1)
                 },
                 learningSource: learningSource,
-                predictionEnabled: Self.featureSettings.isNextInputPredictionEnabled,
+                predictionEnabled: true,
                 learningEnabled: learnsInput
                     && Self.diagnosticConfiguration.enables(.learning),
                 breakPreviousSequence: breakPreviousSequence,
@@ -10234,29 +10049,27 @@ final class InputController: IMKInputController {
             previewWindow.hide()
             return
         }
-        let externalLookupEnabled = Self.featureSettings.isExternalInformationPanelEnabled
-            && Self.diagnosticConfiguration.enables(
-                .externalInformationPanel
-            )
-        let dictionaryLookupEnabled = Self.featureSettings.isSystemDictionaryPreviewEnabled
-            && Self.diagnosticConfiguration.enables(.dictionaryPanel)
-        guard externalLookupEnabled || dictionaryLookupEnabled
-        else {
+        // Nothing is looked up unless the user's extension defines a page
+        let url = Self.diagnosticConfiguration.enables(.externalInformationPanel)
+            ? JavaScriptExtensionConfiguration.externalInformationURL(project: "")
+                .flatMap { try? SearchURLTemplate($0).url(for: candidate) }
+            : nil
+        let dictionaryLookupEnabled = Self.diagnosticConfiguration
+            .enables(.dictionaryPanel)
+        guard url != nil || dictionaryLookupEnabled else {
             candidateSearchCoordinator.cancel(.dictionaryDefinition)
             previewWindow.hide()
             return
         }
-        let url = externalLookupEnabled
-            ? try? SearchURLTemplate(externalInformationURLTemplate)
-                .url(for: candidate)
-            : nil
 
         candidateSearchCoordinator.cancel(.dictionaryDefinition)
         let presentsDictionary = Self.diagnosticConfiguration
             .presentsPanel(.dictionaryPanel)
         let presentsExternal = Self.diagnosticConfiguration
             .presentsPanel(.externalInformationPanel)
-        trace("externalLookup.start", sender: client(), detail: "candidate=\(candidate)")
+        if url != nil {
+            trace("externalLookup.start", sender: client(), detail: "candidate=\(candidate)")
+        }
         // The preview is of the conversion from here on, not of a page of
         // the ⌥B lists
         bookmarkPreviewURL = nil
@@ -10266,13 +10079,13 @@ final class InputController: IMKInputController {
             definitions: [],
             definitionsPending: includeDefinitions
                 && dictionaryLookupEnabled,
-            showExternalInformation: externalLookupEnabled,
+            showExternalInformation: url != nil,
             presentsDefinitionPanel: presentsDictionary,
             presentsExternalInformationPanel: presentsExternal,
             beside: anchorFrame,
             avoiding: previewAvoidedFrames
         )
-        if presentsExternal {
+        if url != nil, presentsExternal {
             trace("externalPanel.show", sender: client())
         }
         guard includeDefinitions, dictionaryLookupEnabled else {
@@ -10512,16 +10325,6 @@ final class InputController: IMKInputController {
             )
             updateCandidateDeletionShortcutCapture()
         }
-    }
-
-    private var externalInformationURLTemplate: String {
-        JavaScriptExtensionConfiguration.externalInformationURL(
-            project: ""
-        ) ?? defaultExternalInformationURLTemplate
-    }
-
-    private var defaultExternalInformationURLTemplate: String {
-        "https://ja.wikipedia.org/w/index.php?search=%s"
     }
 
     private var webSearchTemplate: String {

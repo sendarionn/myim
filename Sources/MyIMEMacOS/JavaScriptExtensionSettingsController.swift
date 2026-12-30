@@ -45,12 +45,16 @@ final class JavaScriptExtensionSettingsController: NSObject {
     }
 
     @objc
-    private func toggleExtension(_ sender: NSButton) {
+    private func addExtension(_ sender: NSButton) {
         guard let fileName = sender.identifier?.rawValue else { return }
-        JavaScriptExtensionClient.setEnabled(
-            sender.state == .on,
-            fileName: fileName
-        )
+        JavaScriptExtensionClient.setEnabled(true, fileName: fileName)
+        refresh()
+    }
+
+    @objc
+    private func removeExtension(_ sender: NSButton) {
+        guard let fileName = sender.identifier?.rawValue else { return }
+        JavaScriptExtensionClient.setEnabled(false, fileName: fileName)
         refresh()
     }
 
@@ -265,61 +269,75 @@ final class JavaScriptExtensionSettingsController: NSObject {
             selectedUpdateFileNames.removeAll()
         }
 
-        for item in items {
-            let row = NSStackView()
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 12
-
-            let toggle = NSButton(
-                checkboxWithTitle: item.fileName,
-                target: self,
-                action: #selector(toggleExtension(_:))
-            )
-            toggle.identifier = NSUserInterfaceItemIdentifier(item.fileName)
-            toggle.state = item.isEnabled ? .on : .off
-            toggle.widthAnchor.constraint(equalToConstant: 200).isActive = true
-            row.addArrangedSubview(toggle)
-
-            let prefix = NSTextField(
-                labelWithString: item.prefix.map { "prefix: \($0)" } ?? "prefix: すべて"
-            )
-            prefix.textColor = .secondaryLabelColor
-            prefix.widthAnchor.constraint(equalToConstant: 130).isActive = true
-            row.addArrangedSubview(prefix)
-
-            let status = NSTextField(labelWithString: statusText(for: item))
-            status.textColor = statusColor(for: item)
-            status.lineBreakMode = .byTruncatingTail
-            row.addArrangedSubview(status)
-            if item.updateState == .updateAvailable {
-                let selection = NSButton(
-                    checkboxWithTitle: "更新",
-                    target: self,
-                    action: #selector(toggleUpdateSelection(_:))
-                )
-                selection.identifier = NSUserInterfaceItemIdentifier(
-                    item.fileName
-                )
-                selection.state = selectedUpdateFileNames.contains(
-                    item.fileName
-                ) ? .on : .off
-                row.addArrangedSubview(selection)
-            } else if item.updateState == .updateKept {
-                let update = NSButton(
-                    title: "更新する",
-                    target: self,
-                    action: #selector(updateKeptExtension(_:))
-                )
-                update.identifier = NSUserInterfaceItemIdentifier(
-                    item.fileName
-                )
-                row.addArrangedSubview(update)
-            }
-            stack.addArrangedSubview(row)
+        // Those left out keep their files and updates, and can be added back
+        let used = items.filter(\.isEnabled)
+        let unused = items.filter { !$0.isEnabled }
+        for (title, group) in [("使用中", used), ("未使用", unused)] where !group.isEmpty {
+            let label = NSTextField(labelWithString: title)
+            label.font = .systemFont(ofSize: 13, weight: .semibold)
+            stack.addArrangedSubview(label)
+            for item in group { addRow(for: item, to: stack) }
         }
         updateContentFrame(stack)
         offerUpdateConfirmationIfNeeded(for: conflicts)
+    }
+
+    private func addRow(
+        for item: JavaScriptExtensionClient.ExtensionInfo,
+        to stack: NSStackView
+    ) {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+
+        let use = NSButton(
+            title: item.isEnabled ? "除外" : "追加",
+            target: self,
+            action: item.isEnabled
+                ? #selector(removeExtension(_:))
+                : #selector(addExtension(_:))
+        )
+        use.identifier = NSUserInterfaceItemIdentifier(item.fileName)
+        use.setAccessibilityLabel("\(item.fileName)を\(use.title)")
+        row.addArrangedSubview(use)
+
+        let name = NSTextField(labelWithString: item.fileName)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        row.addArrangedSubview(name)
+
+        let prefix = NSTextField(
+            labelWithString: item.prefix.map { "prefix: \($0)" } ?? "prefix: すべて"
+        )
+        prefix.textColor = .secondaryLabelColor
+        prefix.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        row.addArrangedSubview(prefix)
+
+        let status = NSTextField(labelWithString: statusText(for: item))
+        status.textColor = statusColor(for: item)
+        status.lineBreakMode = .byTruncatingTail
+        row.addArrangedSubview(status)
+        if item.updateState == .updateAvailable {
+            let selection = NSButton(
+                checkboxWithTitle: "更新",
+                target: self,
+                action: #selector(toggleUpdateSelection(_:))
+            )
+            selection.identifier = NSUserInterfaceItemIdentifier(item.fileName)
+            selection.state = selectedUpdateFileNames.contains(item.fileName)
+                ? .on : .off
+            row.addArrangedSubview(selection)
+        } else if item.updateState == .updateKept {
+            let update = NSButton(
+                title: "更新する",
+                target: self,
+                action: #selector(updateKeptExtension(_:))
+            )
+            update.identifier = NSUserInterfaceItemIdentifier(item.fileName)
+            row.addArrangedSubview(update)
+        }
+        stack.addArrangedSubview(row)
     }
 
     private func offerUpdateConfirmationIfNeeded(
@@ -410,7 +428,7 @@ final class JavaScriptExtensionSettingsController: NSObject {
         case .userExtension:
             "ユーザー拡張"
         }
-        guard item.isEnabled else { return updateStatus + " · 無効" }
+        guard item.isEnabled else { return updateStatus }
         switch item.status?.state {
         case .ready:
             return updateStatus

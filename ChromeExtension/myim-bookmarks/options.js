@@ -1,6 +1,6 @@
 const nameField = document.getElementById("profileName")
 const statusView = document.getElementById("status")
-const historyToggle = document.getElementById("historyEnabled")
+const historySyncButton = document.getElementById("toggleHistorySync")
 const historyDaysField = document.getElementById("historyDays")
 const syncHistoryButton = document.getElementById("syncHistory")
 const historyStatusView = document.getElementById("historyStatus")
@@ -8,6 +8,8 @@ const HISTORY_PERMISSION = { permissions: ["history"] }
 const exclusionField = document.getElementById("exclusionURLs")
 const activePageStatusView = document.getElementById("activePageStatus")
 const ACTIVE_PAGE_PERMISSION = { permissions: ["tabs"] }
+// Known before a click, so the permission can be asked for within it
+let isHistorySyncing = false
 
 function historyDays(value) {
   const days = Number(value)
@@ -45,7 +47,9 @@ async function render() {
 
   const granted = await extensionAPI.permissions.contains(HISTORY_PERMISSION)
   const enabled = historyEnabled === true && granted
-  historyToggle.checked = enabled
+  isHistorySyncing = enabled
+  historySyncButton.textContent = enabled ? "同期を停止" : "同期を開始"
+  historySyncButton.disabled = false
   historyDaysField.value = historyDays(storedDays)
   syncHistoryButton.disabled = !enabled
   if (!historyStatus) {
@@ -91,8 +95,10 @@ document.getElementById("save").addEventListener("click", async () => {
   render()
 })
 
-historyToggle.addEventListener("change", async () => {
-  if (historyToggle.checked) {
+historySyncButton.addEventListener("click", async () => {
+  // Not taken again until what this click started is shown
+  historySyncButton.disabled = true
+  if (!isHistorySyncing) {
     // Asked within the click, as the browser requires
     let granted = false
     try {
@@ -101,7 +107,7 @@ historyToggle.addEventListener("change", async () => {
       granted = false
     }
     if (!granted) {
-      historyToggle.checked = false
+      historySyncButton.disabled = false
       historyStatusView.textContent =
         "閲覧履歴へのアクセスが許可されませんでした。ブックマークの同期は続きます"
       historyStatusView.className = "status error"

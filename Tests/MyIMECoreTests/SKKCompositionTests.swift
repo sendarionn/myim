@@ -172,13 +172,22 @@ struct SKKCompositionTests {
         #expect(result.okuriAriEntries == [DictionaryEntry(reading: "かk", candidates: ["書", "描"])])
     }
 
+    /// The switch of earlier versions, off by default, no longer keeps the
+    /// conversion away. Registered values stay in memory and out of the
+    /// user's settings
     @Test
-    func skkModeIsOffUntilTurnedOn() {
-        let defaults = UserDefaults(suiteName: "SKKCompositionTests")!
-        defaults.removePersistentDomain(forName: "SKKCompositionTests")
-        defer { defaults.removePersistentDomain(forName: "SKKCompositionTests") }
-        let settings = InputFeatureSettings(defaults: defaults)
-        #expect(!settings.isSKKModeEnabled)
+    func skkConversionIsAvailableWhateverTheFormerSetting() throws {
+        UserDefaults.standard.register(defaults: ["SKKModeEnabled": false])
+        let kaku = composition("KaKu")
+
+        #expect(kaku.typed == "KaKu")
+        #expect(try #require(kaku.reading()).okuriAriKey == "かk")
+        #expect(SKKCandidateComposer.candidates(
+            input: kaku.romaji,
+            composition: kaku,
+            standard: [],
+            okuriAri: { $0 == "かk" ? ["書"] : [] }
+        ).map(\.storageText) == ["書く"])
     }
 }
 

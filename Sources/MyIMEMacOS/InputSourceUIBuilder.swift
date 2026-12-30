@@ -74,49 +74,23 @@ enum SettingsWindowBuilder {
     }
 
     struct FeatureStates {
-        let englishCompletion: Bool
-        let japaneseEnglishCandidates: Bool
-        let appleTranslation: Bool
         let translationLanguageIdentifiers: Set<String>
-        let nextInputPrediction: Bool
-        let fuzzyCandidates: Bool
-        let dateTimeCandidates: Bool
-        let skkMode: Bool
-        let passwordInputSourceRecovery: Bool
-        let passwordInputSourceRecoveryStatus: String
-        let passwordInputSourceRecoveryNeedsPermission: Bool
-        let selectionBracketClipboard: Bool
-        let selectionReconversionClipboard: Bool
-        let externalInformationPanel: Bool
-        let systemDictionaryPreview: Bool
-        let webSearch: Bool
         let importedDictionaries: [ImportedDictionaryState]
     }
 
     struct Actions {
-        let toggleEnglishCompletion: Selector
-        let toggleJapaneseEnglishCandidates: Selector
-        let toggleAppleTranslation: Selector
         let prepareTranslationLanguages: Selector
-        let toggleTranslationLanguage: Selector
-        let toggleNextInputPrediction: Selector
-        let toggleFuzzyCandidates: Selector
-        let toggleDateTimeCandidates: Selector
-        let toggleSKKMode: Selector
-        let togglePasswordInputSourceRecovery: Selector
-        let requestAccessibilityPermission: Selector
-        let toggleSelectionBracketClipboard: Selector
-        let toggleSelectionReconversionClipboard: Selector
+        let addTranslationLanguage: Selector
+        let removeTranslationLanguage: Selector
+        let manageConsents: Selector
         let clearNextInputHistory: Selector
         let clearInputHistory: Selector
-        let toggleExternalInformationPanel: Selector
-        let toggleSystemDictionaryPreview: Selector
         let configureSystemDictionaries: Selector
-        let toggleWebSearch: Selector
         let configureShortcuts: Selector
         let setUpChromeBookmarks: Selector
         let importSKKDictionary: Selector
-        let toggleImportedDictionary: Selector
+        let addImportedDictionary: Selector
+        let removeImportedDictionary: Selector
         let updateBasicDictionary: Selector
         let downloadCandidateFilterIDS: Selector
         let openCandidateFilterIDSDirectory: Selector
@@ -151,25 +125,18 @@ enum SettingsWindowBuilder {
             right: 20
         )
 
-        addSection("候補", to: stack)
-        addCheckboxes([
-            ("英語候補を表示", actions.toggleEnglishCompletion, states.englishCompletion),
-            ("日本語から英語の候補を表示", actions.toggleJapaneseEnglishCandidates, states.japaneseEnglishCandidates),
-            ("次入力候補を表示", actions.toggleNextInputPrediction, states.nextInputPrediction),
-            ("曖昧候補を表示", actions.toggleFuzzyCandidates, states.fuzzyCandidates),
-            ("日時候補を表示", actions.toggleDateTimeCandidates, states.dateTimeCandidates),
-        ], target: target, to: stack)
-        addSection("入力方式", to: stack)
-        addCheckboxes([
-            ("SKKモード", actions.toggleSKKMode, states.skkMode)
-        ], target: target, to: stack)
-        addSection("翻訳", to: stack)
-        addCheckboxes([
-            ("翻訳候補を表示", actions.toggleAppleTranslation, states.appleTranslation)
-        ], target: target, to: stack)
-        addTranslationLanguageCheckboxes(
-            selectedIdentifiers: states.translationLanguageIdentifiers,
-            action: actions.toggleTranslationLanguage,
+        addSection("翻訳先言語", to: stack)
+        addUsedItems(
+            TranslationTargetLanguage.available.map {
+                (
+                    $0.identifier,
+                    $0.name,
+                    states.translationLanguageIdentifiers.contains($0.identifier)
+                )
+            },
+            addTitle: "言語を追加",
+            add: actions.addTranslationLanguage,
+            remove: actions.removeTranslationLanguage,
             target: target,
             to: stack
         )
@@ -184,73 +151,37 @@ enum SettingsWindowBuilder {
             ("次入力履歴を削除", actions.clearNextInputHistory)
         ], target: target, to: stack)
 
-        addSection("入力ソース", to: stack)
-        addCheckboxes([
-            (
-                "パスワード入力後にmyimへ自動復帰",
-                actions.togglePasswordInputSourceRecovery,
-                states.passwordInputSourceRecovery
-            )
-        ], target: target, to: stack)
-        let recoveryStatus = NSTextField(
-            labelWithString:
-                "状態: \(states.passwordInputSourceRecoveryStatus)"
-        )
-        recoveryStatus.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(recoveryStatus)
-        if states.passwordInputSourceRecoveryNeedsPermission {
-            addButtons([
-                (
-                    "Accessibility権限を許可",
-                    actions.requestAccessibilityPermission
-                )
-            ], target: target, to: stack)
-        }
-
-        addSection("クリップボードの利用", to: stack)
-        addCheckboxes([
-            (
-                "選択文字列を取得できないアプリで括弧囲みに使う",
-                actions.toggleSelectionBracketClipboard,
-                states.selectionBracketClipboard
-            ),
-            (
-                "選択文字列を取得できないアプリで再変換に使う",
-                actions.toggleSelectionReconversionClipboard,
-                states.selectionReconversionClipboard
-            )
+        addSection("権限・同意", to: stack)
+        addButtons([
+            ("権限・同意の管理", actions.manageConsents)
         ], target: target, to: stack)
 
-        addSection("外部情報", to: stack)
-        addCheckboxes([
-            ("外部情報パネルを表示", actions.toggleExternalInformationPanel, states.externalInformationPanel),
-            ("macOS辞書パネルを表示", actions.toggleSystemDictionaryPreview, states.systemDictionaryPreview),
-            ("Web検索を使用", actions.toggleWebSearch, states.webSearch)
-        ], target: target, to: stack)
+        addSection("ブックマーク", to: stack)
         addButtons([
             ("Chromeブックマーク同期をセットアップ", actions.setUpChromeBookmarks)
         ], target: target, to: stack)
         addSection("辞書管理", to: stack)
         addButtons([
-            ("表示するmacOS辞書", actions.configureSystemDictionaries),
+            ("使用するmacOS辞書", actions.configureSystemDictionaries),
             ("SKK辞書をインポート", actions.importSKKDictionary),
             ("TKGJE基本辞書を更新", actions.updateBasicDictionary)
         ], target: target, to: stack)
-        for dictionary in states.importedDictionaries {
-            let title = dictionary.filename.hasSuffix(".tsv")
-                ? String(dictionary.filename.dropLast(4))
-                : dictionary.filename
-            let button = NSButton(
-                checkboxWithTitle: title,
-                target: target,
-                action: actions.toggleImportedDictionary
-            )
-            button.state = dictionary.isEnabled ? .on : .off
-            button.identifier = NSUserInterfaceItemIdentifier(
-                dictionary.filename
-            )
-            stack.addArrangedSubview(button)
-        }
+        addUsedItems(
+            states.importedDictionaries.map {
+                (
+                    $0.filename,
+                    $0.filename.hasSuffix(".tsv")
+                        ? String($0.filename.dropLast(4))
+                        : $0.filename,
+                    $0.isEnabled
+                )
+            },
+            addTitle: "インポート済み辞書を追加",
+            add: actions.addImportedDictionary,
+            remove: actions.removeImportedDictionary,
+            target: target,
+            to: stack
+        )
         addSection("候補フィルター", to: stack)
         addButtons([
             ("CJKVI IDSデータをダウンロード", actions.downloadCandidateFilterIDS),
@@ -268,7 +199,7 @@ enum SettingsWindowBuilder {
         stack.layoutSubtreeIfNeeded()
         stack.frame.size = NSSize(
             width: 520,
-            height: max(stack.fittingSize.height, 850)
+            height: stack.fittingSize.height
         )
         stack.autoresizingMask = [.width]
         scrollView.documentView = stack
@@ -285,22 +216,6 @@ enum SettingsWindowBuilder {
         stack.addArrangedSubview(label)
     }
 
-    private static func addCheckboxes(
-        _ definitions: [(String, Selector, Bool)],
-        target: AnyObject,
-        to stack: NSStackView
-    ) {
-        for (title, selector, isEnabled) in definitions {
-            let button = NSButton(
-                checkboxWithTitle: title,
-                target: target,
-                action: selector
-            )
-            button.state = isEnabled ? .on : .off
-            stack.addArrangedSubview(button)
-        }
-    }
-
     private static func addButtons(
         _ definitions: [(String, Selector)],
         target: AnyObject,
@@ -313,31 +228,44 @@ enum SettingsWindowBuilder {
         }
     }
 
-    private static func addTranslationLanguageCheckboxes(
-        selectedIdentifiers: Set<String>,
-        action: Selector,
+    /// The items in use, each with a button that leaves it out, and under
+    /// them a menu of the others to add
+    private static func addUsedItems(
+        _ items: [(identifier: String, title: String, isUsed: Bool)],
+        addTitle: String,
+        add: Selector,
+        remove: Selector,
         target: AnyObject,
         to stack: NSStackView
     ) {
+        for item in items where item.isUsed {
+            let label = NSTextField(labelWithString: item.title)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.widthAnchor.constraint(equalToConstant: 240).isActive = true
+            let button = NSButton(title: "除外", target: target, action: remove)
+            button.identifier = NSUserInterfaceItemIdentifier(item.identifier)
+            button.setAccessibilityLabel("\(item.title)を除外")
+            let row = NSStackView(views: [label, button])
+            row.orientation = .horizontal
+            row.spacing = 8
+            stack.addArrangedSubview(row)
+        }
+        let others = items.filter { !$0.isUsed }
+        guard !others.isEmpty else { return }
         let popup = NSPopUpButton(frame: .zero, pullsDown: true)
-        let summary = NSMenuItem(
-            title: "翻訳先言語（\(selectedIdentifiers.count)）",
+        popup.menu?.addItem(NSMenuItem(
+            title: addTitle,
             action: nil,
             keyEquivalent: ""
-        )
-        popup.menu?.addItem(summary)
-        popup.menu?.addItem(.separator())
-        for language in TranslationTargetLanguage.available {
+        ))
+        for other in others {
             let item = NSMenuItem(
-                title: language.name,
-                action: action,
+                title: other.title,
+                action: add,
                 keyEquivalent: ""
             )
             item.target = target
-            item.representedObject = language.identifier
-            item.state = selectedIdentifiers.contains(language.identifier)
-                ? .on
-                : .off
+            item.representedObject = other.identifier
             popup.menu?.addItem(item)
         }
         stack.addArrangedSubview(popup)
