@@ -40,7 +40,7 @@ final class SelectionBracketClipboardRoute {
     /// After the paste first reads the clipboard, the time it has to read
     /// its other formats before the clipboard is put back
     private static let pasteReadGrace: TimeInterval = 0.5
-    private static let focusMonitor = AccessibilityFocusMonitor { _, _ in }
+    private static let focusMonitor = AccessibilityFocusMonitor { _ in }
 
     let processIdentifier: pid_t
     let purpose: Purpose

@@ -17,19 +17,28 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         category: "PasswordInputSourceRecovery"
     )
 
-    /// Called on the main thread with the generation of the request
-    private let focusChanged: @Sendable (UInt, PasswordInputFocusKind) -> Void
+    struct Report: Sendable {
+        /// The generation of the request the focus was read for
+        let generation: UInt
+        let kind: PasswordInputFocusKind
+        /// System uptime just before the application was asked
+        let observedAt: TimeInterval
+        /// Later focus changes are reported without being asked for
+        let isObserving: Bool
+    }
+
+    /// Called on the main thread
+    private let focusChanged: @Sendable (Report) -> Void
     private var workerRunLoop: CFRunLoop?
 
     // Touched only on the worker thread
     private var observer: AXObserver?
     private var application: AXUIElement?
+    private var processIdentifier: pid_t = 0
     private var generation: UInt = 0
     private var refreshScheduled = false
 
-    init(
-        focusChanged: @escaping @Sendable (UInt, PasswordInputFocusKind) -> Void
-    ) {
+    init(focusChanged: @escaping @Sendable (Report) -> Void) {
         self.focusChanged = focusChanged
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [weak self] in
@@ -57,37 +66,19 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         perform { [self] in
             removeObserver()
             self.generation = generation
-            let element = AXUIElementCreateApplication(processIdentifier)
-            var created: AXObserver?
-            guard AXObserverCreate(
-                processIdentifier,
-                Self.callback,
-                &created
-            ) == .success, let created,
-            AXObserverAddNotification(
-                created,
-                element,
-                kAXFocusedUIElementChangedNotification as CFString,
-                Unmanaged.passUnretained(self).toOpaque()
-            ) == .success else {
-                report(.unavailable)
-                return
-            }
-            observer = created
-            application = element
-            CFRunLoopAddSource(
-                CFRunLoopGetCurrent(),
-                AXObserverGetRunLoopSource(created),
-                .commonModes
-            )
+            self.processIdentifier = processIdentifier
+            application = AXUIElementCreateApplication(processIdentifier)
+            addObserver()
             scheduleRefresh()
         }
     }
 
-    /// Reads the focus again for a decision about to be acted on
+    /// Reads the focus again, for a decision about to be acted on or after
+    /// it could not be read, and watches the application if that failed
     func refresh(generation: UInt) {
         perform { [self] in
             guard generation == self.generation else { return }
+            addObserver()
             scheduleRefresh()
         }
     }
@@ -287,6 +278,49 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         CFRunLoopWakeUp(workerRunLoop)
     }
 
+    private func addObserver() {
+        guard observer == nil, let application else { return }
+        var created: AXObserver?
+        let creation = AXObserverCreate(
+            processIdentifier,
+            Self.callback,
+            &created
+        )
+        guard creation == .success, let created else {
+            Self.logger.notice(
+                "focus observer not created error=\(creation.rawValue, privacy: .public)"
+            )
+            return
+        }
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let registration = AXObserverAddNotification(
+            created,
+            application,
+            kAXFocusedUIElementChangedNotification as CFString,
+            context
+        )
+        guard registration == .success
+                || registration == .notificationAlreadyRegistered else {
+            Self.logger.notice(
+                "focus observer not registered error=\(registration.rawValue, privacy: .public)"
+            )
+            return
+        }
+        // The window that opens after a login may be all that is reported
+        _ = AXObserverAddNotification(
+            created,
+            application,
+            kAXFocusedWindowChangedNotification as CFString,
+            context
+        )
+        observer = created
+        CFRunLoopAddSource(
+            CFRunLoopGetCurrent(),
+            AXObserverGetRunLoopSource(created),
+            .commonModes
+        )
+    }
+
     private func removeObserver() {
         if let observer {
             CFRunLoopRemoveSource(
@@ -306,25 +340,26 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         perform { [self] in
             refreshScheduled = false
             guard let application else { return }
-            let start = DispatchTime.now().uptimeNanoseconds
+            let start = ProcessInfo.processInfo.systemUptime
             let kind = Self.focusKind(in: application)
             let milliseconds = Int(
-                (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                (ProcessInfo.processInfo.systemUptime - start) * 1000
             )
             if milliseconds >= Self.slowQueryMilliseconds {
                 Self.logger.notice(
                     "slow accessibility query ms=\(milliseconds, privacy: .public) kind=\(String(describing: kind), privacy: .public)"
                 )
             }
-            report(kind)
-        }
-    }
-
-    private func report(_ kind: PasswordInputFocusKind) {
-        let generation = generation
-        let focusChanged = focusChanged
-        DispatchQueue.main.async {
-            focusChanged(generation, kind)
+            let report = Report(
+                generation: generation,
+                kind: kind,
+                observedAt: start,
+                isObserving: observer != nil
+            )
+            let focusChanged = focusChanged
+            DispatchQueue.main.async {
+                focusChanged(report)
+            }
         }
     }
 
@@ -382,10 +417,8 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
     }
 
     private static let callback: AXObserverCallback = {
-        _, _, notification, context in
-        guard notification as String
-                == kAXFocusedUIElementChangedNotification as String,
-              let context else { return }
+        _, _, _, context in
+        guard let context else { return }
         Unmanaged<AccessibilityFocusMonitor>
             .fromOpaque(context)
             .takeUnretainedValue()

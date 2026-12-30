@@ -1756,6 +1756,7 @@ final class InputController: IMKInputController {
 
     @objc
     private func showStatus(_ sender: Any?) {
+        PasswordInputSourceRecoveryController.shared.refreshConfiguration()
         let alert = NSAlert()
         alert.messageText = "myimの状態"
         alert.informativeText = [
