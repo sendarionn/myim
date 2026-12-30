@@ -100,21 +100,18 @@ actor JavaScriptExtensionClient {
     }
 
     /// The switch of the external information panel is gone. Turned off, it
-    /// leaves the user's own page out of use until it is added again in the
-    /// list of extensions; done once, as the saved value is then removed
+    /// leaves the extension out of use until it is added again in the list
+    /// of extensions; done once, as the saved value is then removed
     nonisolated static func migrateExternalInformationPanelSetting() {
         let key = "ExternalInformationPanelEnabled"
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: key) != nil else { return }
-        let fileName = JavaScriptExtensionConfiguration
-            .externalInformationFileName
-        // The unedited default is removed here, before looking for the file
-        if !defaults.bool(forKey: key),
-           let directory = prepareUserExtensionDirectory(),
-           FileManager.default.fileExists(
-               atPath: directory.appendingPathComponent(fileName).path
-           ) {
-            setEnabled(false, fileName: fileName)
+        if !defaults.bool(forKey: key) {
+            setEnabled(
+                false,
+                fileName: JavaScriptExtensionConfiguration
+                    .externalInformationFileName
+            )
         }
         defaults.removeObject(forKey: key)
     }

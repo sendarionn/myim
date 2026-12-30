@@ -10050,7 +10050,7 @@ final class InputController: IMKInputController {
             previewWindow.hide()
             return
         }
-        // Nothing is looked up unless the user's extension defines a page
+        // Nothing is looked up while the extension is left out of use
         let url = Self.diagnosticConfiguration.enables(.externalInformationPanel)
             ? JavaScriptExtensionConfiguration.externalInformationURL(project: "")
                 .flatMap { try? SearchURLTemplate($0).url(for: candidate) }

@@ -72,9 +72,6 @@ final class ExternalInformationWindowController: NSObject {
     /// search, where the panels only keep off `presentationFrame`
     private var avoidedPanelFrames: [NSRect] = []
     private var definitionAwaitsRoom = false
-    private var measuredDefinitions: (maximumWidth: CGFloat, size: NSSize)?
-    /// The size of the definitions the panel is laid out for now
-    private var definitionLaidOutSize: NSSize?
     private var informationAwaitsRoom = false
     private var requestID = UUID()
     private var displayTask: Task<Void, Never>?
@@ -94,7 +91,7 @@ final class ExternalInformationWindowController: NSObject {
         definitionTextView = InteractiveInformationTextView(frame: .zero)
         definitionPanel = Self.makePanel(
             title: "",
-            size: DefinitionPanelLayout.maximumSize
+            size: DefinitionPanelLayout.size
         )
         super.init()
         definitionTextView.onInteraction = { [weak self] in
@@ -476,24 +473,7 @@ final class ExternalInformationWindowController: NSObject {
         definitionTextView.textStorage?.setAttributedString(
             attributedDefinitions(definitions)
         )
-        measuredDefinitions = nil
-        definitionLaidOutSize = nil
         definitionTextView.scrollToBeginningOfDocument(nil)
-    }
-
-    /// Measured once for the definitions and the width
-    private func definitionContentSize(maximumWidth: CGFloat) -> NSSize {
-        if let measuredDefinitions, measuredDefinitions.maximumWidth == maximumWidth {
-            return measuredDefinitions.size
-        }
-        let size = DefinitionPanelLayout.contentSize(
-            of: definitionTextView.attributedString(),
-            inset: definitionTextView.textContainerInset,
-            lineFragmentPadding: definitionTextView.textContainer?.lineFragmentPadding ?? 0,
-            maximumWidth: maximumWidth
-        )
-        measuredDefinitions = (maximumWidth, size)
-        return size
     }
 
     /// The screen may have become smaller or gone
@@ -503,41 +483,23 @@ final class ExternalInformationWindowController: NSObject {
         presentDefinitionPanel(near: presentationFrame)
     }
 
-    /// Sizes the panel to the definitions. Returns false, leaving the panel
-    /// where it was, when every place would cover the input or one of the
-    /// panels to avoid
+    /// Returns false, leaving the panel where it was, when every place would
+    /// cover the input or one of the panels to avoid
     private func positionDefinitionPanel(near candidateFrame: NSRect) -> Bool {
-        let visibleFrame = visibleFrame(near: candidateFrame)
-        let contentSize = definitionContentSize(maximumWidth: min(
-            DefinitionPanelLayout.maximumSize.width,
-            visibleFrame.width
-        ))
         guard let frame = DefinitionPanelLayout.frame(
-            for: contentSize,
             near: candidateFrame,
             avoiding: avoidedPanelFrames,
-            in: visibleFrame
+            in: visibleFrame(near: candidateFrame)
         ) else { return false }
-        // Nothing changes on screen while the panel stays as it is
-        guard definitionPanel.frame != frame
-                || definitionLaidOutSize != contentSize else { return true }
         let panelSize = frame.size
-        // Resized and moved at once, without a frame in between drawn
-        if definitionPanel.isVisible {
-            definitionPanel.disableScreenUpdatesUntilFlush()
-        }
         definitionPanel.setContentSize(panelSize)
         if let scrollView = definitionPanel.contentView as? NSScrollView {
-            // Settled before the width is read, which a scroller may take
-            // a part of
-            scrollView.hasVerticalScroller = contentSize.height > panelSize.height
             definitionTextView.setFrameSize(NSSize(
                 width: scrollView.contentSize.width,
-                height: contentSize.height
+                height: definitionTextView.frame.height
             ))
         }
         definitionPanel.setFrameOrigin(frame.origin)
-        definitionLaidOutSize = contentSize
         Self.logger.notice(
             "definition candidate=\(String(describing: candidateFrame), privacy: .public) panel=\(String(describing: self.definitionPanel.frame), privacy: .public) intersects=\(self.definitionPanel.frame.intersects(candidateFrame), privacy: .public)"
         )
