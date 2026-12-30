@@ -75,6 +75,10 @@ public enum DefaultExtensionUpdatePrompt {
     }
 }
 
+/// Keeps the copies of the bundled scripts in the user's folder in step with
+/// the app. With `copiesDefaults` false, as myim uses it, the bundled scripts
+/// run from the app: nothing is copied, unedited copies of earlier versions
+/// are removed, and only edited ones stay, in place of the bundled ones
 public enum DefaultExtensionInstaller {
     /// Retained only to avoid repeating cleanup of retired bundled extensions
     public static let markerName = ".myim-default-extensions-installed-v22"
@@ -98,6 +102,7 @@ public enum DefaultExtensionInstaller {
     public static func installIfNeeded(
         from sourceDirectory: URL,
         into destinationDirectory: URL,
+        copiesDefaults: Bool = true,
         fileManager: FileManager = .default
     ) throws -> DefaultExtensionInstallReport {
         operationLock.lock()
@@ -105,6 +110,7 @@ public enum DefaultExtensionInstaller {
         return try install(
             from: sourceDirectory,
             into: destinationDirectory,
+            copiesDefaults: copiesDefaults,
             fileManager: fileManager
         )
     }
@@ -112,6 +118,7 @@ public enum DefaultExtensionInstaller {
     private static func install(
         from sourceDirectory: URL,
         into destinationDirectory: URL,
+        copiesDefaults: Bool,
         fileManager: FileManager
     ) throws -> DefaultExtensionInstallReport {
         try fileManager.createDirectory(
@@ -137,6 +144,7 @@ public enum DefaultExtensionInstaller {
                 sourceHash: sourceHash,
                 sourceDirectory: sourceDirectory,
                 destination: destination,
+                copiesDefaults: copiesDefaults,
                 entry: &manifest.entries[fileName],
                 fileManager: fileManager
             )
@@ -180,6 +188,7 @@ public enum DefaultExtensionInstaller {
         resolution: DefaultExtensionConflictResolution,
         from sourceDirectory: URL,
         into destinationDirectory: URL,
+        copiesDefaults: Bool = true,
         fileManager: FileManager = .default,
         now: Date = Date()
     ) throws -> DefaultExtensionInstallReport {
@@ -189,6 +198,7 @@ public enum DefaultExtensionInstaller {
             return try install(
                 from: sourceDirectory,
                 into: destinationDirectory,
+                copiesDefaults: copiesDefaults,
                 fileManager: fileManager
             )
         }
@@ -224,6 +234,7 @@ public enum DefaultExtensionInstaller {
         return try install(
             from: sourceDirectory,
             into: destinationDirectory,
+            copiesDefaults: copiesDefaults,
             fileManager: fileManager
         )
     }
@@ -239,12 +250,14 @@ public enum DefaultExtensionInstaller {
         keeping: Set<String>,
         from sourceDirectory: URL,
         into destinationDirectory: URL,
+        copiesDefaults: Bool = true,
         fileManager: FileManager = .default,
         now: Date = Date()
     ) throws -> DefaultExtensionChoiceOutcome {
         let pending = Set(try installIfNeeded(
             from: sourceDirectory,
             into: destinationDirectory,
+            copiesDefaults: copiesDefaults,
             fileManager: fileManager
         ).conflicts.map(\.fileName))
         var failures: [String] = []
@@ -255,6 +268,7 @@ public enum DefaultExtensionInstaller {
                     resolution: .update,
                     from: sourceDirectory,
                     into: destinationDirectory,
+                    copiesDefaults: copiesDefaults,
                     fileManager: fileManager,
                     now: now
                 )
@@ -269,6 +283,7 @@ public enum DefaultExtensionInstaller {
                     resolution: .keep,
                     from: sourceDirectory,
                     into: destinationDirectory,
+                    copiesDefaults: copiesDefaults,
                     fileManager: fileManager,
                     now: now
                 )
@@ -280,6 +295,7 @@ public enum DefaultExtensionInstaller {
             report: try installIfNeeded(
                 from: sourceDirectory,
                 into: destinationDirectory,
+                copiesDefaults: copiesDefaults,
                 fileManager: fileManager
             ),
             failures: failures
@@ -291,58 +307,44 @@ public enum DefaultExtensionInstaller {
         sourceHash: String,
         sourceDirectory: URL,
         destination: URL,
+        copiesDefaults: Bool,
         entry: inout Entry?,
         fileManager: FileManager
     ) throws -> DefaultExtensionUpdateState {
+        let bundledEntry = Entry(
+            installedBundledHash: sourceHash,
+            keptBundledHash: nil
+        )
         guard fileManager.fileExists(atPath: destination.path) else {
-            try sourceData.write(to: destination, options: .atomic)
-            entry = Entry(
-                installedBundledHash: sourceHash,
-                keptBundledHash: nil
-            )
+            if copiesDefaults {
+                try sourceData.write(to: destination, options: .atomic)
+                entry = bundledEntry
+            }
             return .bundledCurrent
         }
 
         let localData = try Data(contentsOf: destination)
         let localHash = hash(localData)
-        if localHash == sourceHash {
-            entry = Entry(
-                installedBundledHash: sourceHash,
-                keptBundledHash: nil
-            )
-            return .bundledCurrent
+        let installedHash = entry?.installedBundledHash
+        var isUnedited = localHash == sourceHash || localHash == installedHash
+        if !isUnedited, installedHash == nil {
+            isUnedited = try knownDefaults(
+                fileName: destination.lastPathComponent,
+                in: sourceDirectory,
+                fileManager: fileManager
+            ).contains(lines(of: String(decoding: localData, as: UTF8.self)))
         }
-
-        if let installedHash = entry?.installedBundledHash {
-            if localHash == installedHash {
+        if isUnedited {
+            if !copiesDefaults {
+                try fileManager.removeItem(at: destination)
+            } else if localHash != sourceHash {
                 try sourceData.write(to: destination, options: .atomic)
-                entry = Entry(
-                    installedBundledHash: sourceHash,
-                    keptBundledHash: nil
-                )
-                return .bundledCurrent
             }
-            if sourceHash == installedHash {
-                return .bundledModified
-            }
-            if entry?.keptBundledHash == sourceHash {
-                return .updateKept
-            }
-            return .updateAvailable
-        }
-
-        if try matchesKnownPreviousDefault(
-            localData,
-            fileName: destination.lastPathComponent,
-            sourceDirectory: sourceDirectory,
-            fileManager: fileManager
-        ) {
-            try sourceData.write(to: destination, options: .atomic)
-            entry = Entry(
-                installedBundledHash: sourceHash,
-                keptBundledHash: nil
-            )
+            entry = bundledEntry
             return .bundledCurrent
+        }
+        if sourceHash == installedHash {
+            return .bundledModified
         }
         if entry?.keptBundledHash == sourceHash {
             return .updateKept
@@ -370,19 +372,31 @@ public enum DefaultExtensionInstaller {
         ).filter { $0.pathExtension.lowercased() == "js" }
     }
 
-    private static func matchesKnownPreviousDefault(
-        _ localData: Data,
+    /// The bundled script and the earlier versions of it kept beside it as
+    /// `<name>.previous`, `<name>.previous-2` and so on, line by line
+    static func knownDefaults(
         fileName: String,
-        sourceDirectory: URL,
+        in sourceDirectory: URL,
         fileManager: FileManager
-    ) throws -> Bool {
-        let previous = sourceDirectory.appendingPathComponent(
-            fileName + ".previous"
-        )
-        guard fileManager.fileExists(atPath: previous.path) else {
-            return false
-        }
-        return try Data(contentsOf: previous) == localData
+    ) throws -> [[String]] {
+        try fileManager.contentsOfDirectory(
+            at: sourceDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ).filter {
+            $0.lastPathComponent == fileName
+                || $0.lastPathComponent.hasPrefix(fileName + ".previous")
+        }.map { lines(of: String(decoding: try Data(contentsOf: $0), as: UTF8.self)) }
+    }
+
+    /// Without the space at the end of lines and of the file, which changes
+    /// nothing in a script
+    static func lines(of text: String) -> [String] {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .newlines)
+            .map { line in
+                String(line.reversed().drop(while: \.isWhitespace).reversed())
+            }
     }
 
     private static func loadManifest(from directory: URL) throws -> Manifest {

@@ -18,6 +18,14 @@ public struct SearchURLTemplate: Sendable {
         self.value = value
     }
 
+    /// Whether a query gives a page to open, checked without opening it
+    public static func isUsable(_ value: String) -> Bool {
+        guard let url = try? SearchURLTemplate(value).url(for: "a") else {
+            return false
+        }
+        return url.host?.isEmpty == false
+    }
+
     public func url(for query: String) throws -> URL {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SearchURLTemplateError.invalidQuery

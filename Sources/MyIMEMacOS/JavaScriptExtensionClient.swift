@@ -3,12 +3,36 @@ import MyIMECore
 import os
 
 actor JavaScriptExtensionClient {
+    /// One of the user's own extensions
     struct ExtensionInfo: Sendable {
         let fileName: String
         let prefix: String?
         let isEnabled: Bool
         let status: JavaScriptExtensionStatus?
+    }
+
+    /// A standard feature taken over from when it was managed as an
+    /// extension: edited, or left out of use
+    struct InheritedStandardExtension: Sendable {
+        let fileName: String
+        /// The edited script is used in place of the bundled one
+        let isEdited: Bool
+        let isEnabled: Bool
+        let status: JavaScriptExtensionStatus?
         let updateState: DefaultExtensionUpdateState
+    }
+
+    struct ExtensionInfos: Sendable {
+        var items: [ExtensionInfo] = []
+        var inherited: [InheritedStandardExtension] = []
+        /// The edited standard scripts to ask about
+        var conflicts: [String] = []
+        var runtimeError: String?
+    }
+
+    struct FormatPreview: Sendable {
+        let format: String
+        let example: String
     }
 
     private static let disabledFileNamesDefaultsKey =
@@ -19,9 +43,13 @@ actor JavaScriptExtensionClient {
     )
     /// The date and time candidates have no switch any more; extensions
     /// written for it, the user's own included, still read this value
-    private static let candidateSettings = [
-        "dateTimeCandidatesEnabled": ["true"]
-    ]
+    private static var candidateSettings: [String: [String]] {
+        formatSettings.merging(["dateTimeCandidatesEnabled": ["true"]]) { $1 }
+    }
+    /// Read for every request, so a change is used from the next candidates
+    private static var formatSettings: [String: [String]] {
+        StandardFeatureSettings().scriptSettings
+    }
     private var restartPolicy = ExtensionHostRestartPolicy()
     private static let executionTimeoutMilliseconds = 100
     private static let coldStartTimeoutMilliseconds = 2_000
@@ -52,34 +80,41 @@ actor JavaScriptExtensionClient {
             .appendingPathComponent("Extensions", isDirectory: true)
     }
 
-    private nonisolated static var builtInExtensionDirectory: URL? {
+    /// The scripts of the standard features, run from the app
+    nonisolated static var builtInExtensionDirectory: URL? {
         Bundle.main.resourceURL?
             .appendingPathComponent("Extensions", isDirectory: true)
     }
 
+    /// Makes the folder of the user's own extensions, and moves copies of
+    /// the standard scripts earlier versions put in it to the ones in the app
     @discardableResult
     nonisolated static func prepareUserExtensionDirectory() -> URL? {
         guard let user = userExtensionDirectory else { return nil }
-        guard let builtIn = builtInExtensionDirectory else {
-            try? FileManager.default.createDirectory(
-                at: user,
-                withIntermediateDirectories: true
-            )
-            return user
-        }
-        do {
-            try DefaultExtensionInstaller.installIfNeeded(
-                from: builtIn,
-                into: user
-            )
-        } catch {
-            NSLog("標準JavaScript拡張の初期配置に失敗: %@", error.localizedDescription)
+        if migrateStandardExtensions(in: user) == nil {
             try? FileManager.default.createDirectory(
                 at: user,
                 withIntermediateDirectories: true
             )
         }
         return user
+    }
+
+    private nonisolated static func migrateStandardExtensions(
+        in user: URL
+    ) -> DefaultExtensionInstallReport? {
+        guard let builtIn = builtInExtensionDirectory else { return nil }
+        do {
+            return try StandardExtensionMigration.migrate(
+                from: builtIn,
+                into: user,
+                disabledFileNames: disabledFileNames,
+                settings: StandardFeatureSettings()
+            )
+        } catch {
+            NSLog("標準機能への移行に失敗: %@", error.localizedDescription)
+            return nil
+        }
     }
 
     nonisolated static func setEnabled(_ enabled: Bool, fileName: String) {
@@ -99,79 +134,109 @@ actor JavaScriptExtensionClient {
         !disabledFileNames.contains(fileName)
     }
 
-    /// The switch of the external information panel is gone. Turned off, it
-    /// leaves the extension out of use until it is added again in the list
-    /// of extensions; done once, as the saved value is then removed
+    /// The switch of the external information panel is gone. Turned off, no
+    /// page is used until one is chosen in the settings; done once, as the
+    /// saved value is then removed
     nonisolated static func migrateExternalInformationPanelSetting() {
         let key = "ExternalInformationPanelEnabled"
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: key) != nil else { return }
         if !defaults.bool(forKey: key) {
-            setEnabled(
-                false,
-                fileName: JavaScriptExtensionConfiguration
-                    .externalInformationFileName
-            )
+            JavaScriptExtensionConfiguration.usesExternalInformation = false
         }
         defaults.removeObject(forKey: key)
     }
 
-    func extensionInfos() -> (items: [ExtensionInfo], runtimeError: String?) {
+    func extensionInfos() -> ExtensionInfos {
         guard let directory = Self.userExtensionDirectory else {
-            return ([], "拡張フォルダが見つかりません")
+            return ExtensionInfos(runtimeError: "拡張フォルダが見つかりません")
         }
         let updateStates = Self.extensionUpdateStates(in: directory)
-        let files = ((try? FileManager.default.contentsOfDirectory(
+        let files = Self.scripts(in: directory)
+        let standardNames = Self.scripts(in: Self.builtInExtensionDirectory)
+            .map(\.lastPathComponent)
+        let disabled = Self.disabledFileNames
+        let items = files
+            .filter { !standardNames.contains($0.lastPathComponent) }
+            .map { file -> ExtensionInfo in
+                let source = try? String(contentsOf: file, encoding: .utf8)
+                return ExtensionInfo(
+                    fileName: file.lastPathComponent,
+                    prefix: source.flatMap(Self.prefixMetadata),
+                    isEnabled: !disabled.contains(file.lastPathComponent),
+                    status: latestStatuses[file.lastPathComponent]
+                )
+            }
+        let editedNames = Set(files.map(\.lastPathComponent))
+            .intersection(standardNames)
+        let inherited = standardNames
+            .filter { fileName in
+                let isEdited = editedNames.contains(fileName)
+                guard disabled.contains(fileName) else { return isEdited }
+                switch fileName {
+                case StandardFeatureSettings.SearchDestination
+                    .externalInformation.fileName:
+                    // Chosen as the page in the settings of the panel
+                    return false
+                case StandardFeatureSettings.SearchDestination
+                    .webSearch.fileName:
+                    return isEdited
+                default:
+                    return true
+                }
+            }
+            .map { fileName in
+                InheritedStandardExtension(
+                    fileName: fileName,
+                    isEdited: editedNames.contains(fileName),
+                    isEnabled: !disabled.contains(fileName),
+                    status: latestStatuses[fileName],
+                    updateState: updateStates[fileName] ?? .bundledModified
+                )
+            }
+        return ExtensionInfos(
+            items: items,
+            inherited: inherited,
+            conflicts: updateStates.filter { $0.value == .updateAvailable }
+                .map(\.key).sorted(),
+            runtimeError: latestRuntimeError
+        )
+    }
+
+    private nonisolated static func scripts(in directory: URL?) -> [URL] {
+        guard let directory else { return [] }
+        return ((try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? [])
             .filter { $0.pathExtension.lowercased() == "js" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        let disabled = Self.disabledFileNames
-        let items = files.map { file -> ExtensionInfo in
-            let source = try? String(contentsOf: file, encoding: .utf8)
-            return ExtensionInfo(
-                fileName: file.lastPathComponent,
-                prefix: source.flatMap(Self.prefixMetadata),
-                isEnabled: !disabled.contains(file.lastPathComponent),
-                status: latestStatuses[file.lastPathComponent],
-                updateState: updateStates[file.lastPathComponent]
-                    ?? .userExtension
-            )
-        }
-        return (items, latestRuntimeError)
     }
 
-    func resolveExtensionUpdates(
-        fileNames: Set<String>,
-        resolution: DefaultExtensionConflictResolution
-    ) -> String? {
+    /// Backs up an edited standard script and uses the bundled one again
+    func useBundledExtension(_ fileName: String) -> String? {
         guard let source = Self.builtInExtensionDirectory,
               let destination = Self.userExtensionDirectory else {
             return "拡張フォルダが見つかりません"
         }
-        var failures: [String] = []
-        for fileName in fileNames.sorted() {
-            do {
-                try DefaultExtensionInstaller.resolveConflicts(
-                    fileNames: [fileName],
-                    resolution: resolution,
-                    from: source,
-                    into: destination
-                )
-            } catch {
-                failures.append("\(fileName): \(error.localizedDescription)")
-            }
+        defer { reload() }
+        do {
+            try DefaultExtensionInstaller.resolveConflicts(
+                fileNames: [fileName],
+                resolution: .update,
+                from: source,
+                into: destination,
+                copiesDefaults: false
+            )
+            return nil
+        } catch {
+            return "\(fileName)の切り替え失敗：\(error.localizedDescription)"
         }
-        reload()
-        guard !failures.isEmpty else { return nil }
-        return "JavaScript拡張を更新できませんでした\n"
-            + failures.joined(separator: "\n")
     }
 
-    /// The bundled extensions edited locally that have a newer bundled
-    /// version, after the usual automatic updates
+    /// The standard scripts edited locally that have a newer bundled
+    /// version, after those that can be are carried over to the settings
     nonisolated static func defaultExtensionConflicts() -> [String] {
         guard let destination = userExtensionDirectory else { return [] }
         return extensionUpdateStates(in: destination)
@@ -196,15 +261,15 @@ actor JavaScriptExtensionClient {
                 updating: updating,
                 keeping: keeping,
                 from: source,
-                into: destination
+                into: destination,
+                copiesDefaults: false
             ).failures
         } catch {
             failures = [error.localizedDescription]
         }
         reload()
         guard !failures.isEmpty else { return nil }
-        return "JavaScript拡張を更新できませんでした\n"
-            + failures.joined(separator: "\n")
+        return "標準機能への切り替え失敗\n" + failures.joined(separator: "\n")
     }
 
     func reload() {
@@ -230,13 +295,16 @@ actor JavaScriptExtensionClient {
     }
 
     func calendarCandidates(for date: Date) async -> [CalendarFormatCandidate] {
-        await candidates(for: "calendar", timestamp: date, settings: [:])
-            .map {
-                CalendarFormatCandidate(
-                    value: $0.value,
-                    preferenceID: $0.preferenceID
-                )
-            }
+        await candidates(
+            for: "calendar",
+            timestamp: date,
+            settings: Self.formatSettings
+        ).map {
+            CalendarFormatCandidate(
+                value: $0.value,
+                preferenceID: $0.preferenceID
+            )
+        }
     }
 
     /// The formats `datetime.js` offers for days chosen on the calendar,
@@ -247,7 +315,7 @@ actor JavaScriptExtensionClient {
         await candidates(
             for: "calendar",
             timestamp: Date(),
-            settings: [:],
+            settings: Self.formatSettings,
             parameters: range.parameters(calendar: .current),
             functionName: "calendarRangeFormats"
         ).map {
@@ -262,7 +330,7 @@ actor JavaScriptExtensionClient {
         await candidates(
             for: "time",
             timestamp: Date(),
-            settings: [:],
+            settings: Self.formatSettings,
             parameters: [
                 "hour": String(hour),
                 "minute": String(minute)
@@ -282,7 +350,7 @@ actor JavaScriptExtensionClient {
         await candidates(
             for: "time",
             timestamp: Date(),
-            settings: [:],
+            settings: Self.formatSettings,
             parameters: [
                 "start": String(range.start),
                 "end": String(range.end)
@@ -305,6 +373,33 @@ actor JavaScriptExtensionClient {
         ).map(\.value)
     }
 
+    /// The usable ones among `formats`, or the script's own without any, each
+    /// with an example made from fixed or current days and times. Only the
+    /// bundled scripts are asked; nil when they gave no answer
+    func formatPreviews(
+        of kind: StandardFeatureSettings.FormatKind,
+        formats: [String]? = nil
+    ) async -> [FormatPreview]? {
+        guard let directory = Self.builtInExtensionDirectory else { return nil }
+        let input = switch kind {
+        case .date, .currentTime, .dateRange: "calendar"
+        case .time, .timeRange: "time"
+        case .era: "gengou"
+        }
+        return await respond(
+            to: input,
+            timestamp: Date(),
+            settings: formats.map { [kind.rawValue: $0] } ?? [:],
+            parameters: ["kind": kind.rawValue],
+            functionName: "formatPreviews",
+            standardDirectory: directory
+        )?.candidates.compactMap { candidate in
+            candidate.label.map {
+                FormatPreview(format: $0, example: candidate.value)
+            }
+        }
+    }
+
     private func candidates(
         for input: String,
         timestamp: Date,
@@ -312,12 +407,31 @@ actor JavaScriptExtensionClient {
         parameters: [String: String]? = nil,
         functionName: String? = nil
     ) async -> [JavaScriptExtensionCandidate] {
+        await respond(
+            to: input,
+            timestamp: timestamp,
+            settings: settings,
+            parameters: parameters,
+            functionName: functionName
+        )?.candidates ?? []
+    }
+
+    /// With `standardDirectory`, only the scripts in it are run, also those
+    /// left out of use, and the statuses of the extensions stay
+    private func respond(
+        to input: String,
+        timestamp: Date,
+        settings: [String: [String]],
+        parameters: [String: String]?,
+        functionName: String?,
+        standardDirectory: URL? = nil
+    ) async -> JavaScriptExtensionResponse? {
         guard !input.isEmpty,
               restartPolicy.allowsRequest(
                 now: ProcessInfo.processInfo.systemUptime
-              ) else { return [] }
+              ) else { return nil }
         let wasRunning = process?.isRunning == true
-        guard startIfNeeded() else { return [] }
+        guard startIfNeeded() else { return nil }
         let timeoutMilliseconds = wasRunning
             ? Self.executionTimeoutMilliseconds
             : Self.coldStartTimeoutMilliseconds
@@ -325,13 +439,16 @@ actor JavaScriptExtensionClient {
             input: input,
             timestamp: ISO8601DateFormatter().string(from: timestamp),
             timeZone: TimeZone.current.identifier,
-            extensionDirectories: Self.extensionDirectories,
-            disabledFileNames: Self.disabledFileNames.sorted(),
+            extensionDirectories: standardDirectory.map { [$0.path] }
+                ?? Self.extensionDirectories,
+            disabledFileNames: standardDirectory == nil
+                ? Self.disabledFileNames.sorted()
+                : [],
             settings: settings,
             parameters: parameters,
             functionName: functionName
         )
-        guard let data = try? JSONEncoder().encode(request) else { return [] }
+        guard let data = try? JSONEncoder().encode(request) else { return nil }
 
         let response = await withCheckedContinuation { continuation in
             let timeout = Task { [weak self] in
@@ -355,13 +472,14 @@ actor JavaScriptExtensionClient {
         }
         if let response {
             restartPolicy.recordResponse()
-            latestStatuses = Dictionary(
-                uniqueKeysWithValues: response.statuses.map { ($0.fileName, $0) }
-            )
+            if standardDirectory == nil {
+                latestStatuses = Dictionary(
+                    uniqueKeysWithValues: response.statuses.map { ($0.fileName, $0) }
+                )
+            }
             latestRuntimeError = nil
-            return response.candidates
         }
-        return []
+        return response
     }
 
     private func startIfNeeded() -> Bool {
@@ -407,7 +525,7 @@ actor JavaScriptExtensionClient {
                 from: Data(line)
             ) else { continue }
             if !response.errors.isEmpty {
-                NSLog("JavaScript拡張: %@", response.errors.joined(separator: " / "))
+                NSLog("拡張機能: %@", response.errors.joined(separator: " / "))
             }
             finish(response.id, response: response)
         }
@@ -415,7 +533,7 @@ actor JavaScriptExtensionClient {
 
     private func timeout(_ id: UUID) {
         guard pending[id] != nil else { return }
-        latestRuntimeError = "JavaScript拡張の実行が制限時間を超えました"
+        latestRuntimeError = "実行の制限時間を超過"
         let paused = restartPolicy.recordTimeout(
             now: ProcessInfo.processInfo.systemUptime
         )
@@ -454,17 +572,11 @@ actor JavaScriptExtensionClient {
         outputBuffer.removeAll(keepingCapacity: true)
     }
 
+    /// The standard scripts, then the user's folder, whose edited standard
+    /// scripts run in place of the bundled ones
     private static var extensionDirectories: [String] {
-        if let user = userExtensionDirectory,
-           FileManager.default.fileExists(atPath: user.path) {
-            return [user.path]
-        }
-        if let user = prepareUserExtensionDirectory() {
-            return [user.path]
-        }
-        return Bundle.main.resourceURL.map {
-            [$0.appendingPathComponent("Extensions", isDirectory: true).path]
-        } ?? []
+        [builtInExtensionDirectory, userExtensionDirectory]
+            .compactMap { $0?.path }
     }
 
     private nonisolated static var disabledFileNames: Set<String> {
@@ -476,11 +588,9 @@ actor JavaScriptExtensionClient {
     private nonisolated static func extensionUpdateStates(
         in destination: URL
     ) -> [String: DefaultExtensionUpdateState] {
-        guard let source = builtInExtensionDirectory,
-              let report = try? DefaultExtensionInstaller.installIfNeeded(
-                from: source,
-                into: destination
-              ) else { return [:] }
+        guard let report = migrateStandardExtensions(in: destination) else {
+            return [:]
+        }
         return Dictionary(uniqueKeysWithValues: report.statuses.map {
             ($0.fileName, $0.state)
         })

@@ -74,6 +74,20 @@ struct SettingsDetail: View {
         case .systemDictionaries: SystemDictionarySettingsView(model: model)
         case .skkDictionaries: SKKDictionarySettingsView(model: model)
         case .candidateFilter: CandidateFilterSettingsView(model: model)
+        case .dateTime:
+            DateTimeSettingsView(
+                model: model.dateTimeFormats,
+                extensions: model.extensions,
+                releaseFocus: { model.releaseFocus() }
+            )
+        case .externalInformation, .webSearch:
+            SearchDestinationSettingsView(
+                model: item == .webSearch
+                    ? model.webSearch
+                    : model.externalInformation,
+                extensions: model.extensions,
+                releaseFocus: { model.releaseFocus() }
+            )
         case .extensions:
             JavaScriptExtensionSettingsView(
                 controller: model.extensions,

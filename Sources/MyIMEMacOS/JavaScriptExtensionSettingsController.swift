@@ -2,13 +2,17 @@
 import SwiftUI
 import MyIMECore
 
-/// The JavaScript extensions as the settings list them, and the dialog that
-/// asks before bundled extensions edited locally are updated. At launch
-/// after an update of myim the list opens in a panel of its own, with no
-/// input session needed
+/// The user's own extensions as the settings list them, and the dialog that
+/// asks before standard scripts edited locally are replaced by the bundled
+/// ones. At launch after an update of myim the list opens in a panel of its
+/// own, with no input session needed
 final class JavaScriptExtensionSettingsController: ObservableObject {
     /// Nil until the extensions were read
     @Published private(set) var items: [JavaScriptExtensionClient.ExtensionInfo]?
+    /// Standard features edited or left out of use as extensions before
+    @Published private(set) var inherited:
+        [JavaScriptExtensionClient.InheritedStandardExtension] = []
+    @Published private(set) var conflicts: [String] = []
     @Published private(set) var runtimeError: String?
     @Published private(set) var updateError: String?
 
@@ -23,13 +27,8 @@ final class JavaScriptExtensionSettingsController: ObservableObject {
     /// Whether the update dialog is open, so another is not opened
     var isPresentingUpdates: Bool { isPresentingUpdateConfirmation }
 
-    var conflicts: [String] {
-        (items ?? []).filter { $0.updateState == .updateAvailable }
-            .map(\.fileName).sorted()
-    }
-
-    /// Opens the list with the update dialog for the bundled extensions in
-    /// conflict, as at launch after an update of myim
+    /// Opens the list with the update dialog for the edited standard scripts
+    /// in conflict, as at launch after an update of myim
     func offerUpdates() {
         let isNew = panel == nil
         let panel = panel ?? makePanel()
@@ -51,13 +50,29 @@ final class JavaScriptExtensionSettingsController: ObservableObject {
             await client.validateExtensions()
             let result = await client.extensionInfos()
             await MainActor.run {
-                self.items = result.items
-                self.runtimeError = result.runtimeError
+                self.show(result)
                 if let window = window() {
                     self.confirmUpdates(on: window)
                 }
             }
         }
+    }
+
+    /// Reads the files again without running them, for the settings of the
+    /// standard features
+    func refreshInherited() {
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await client.extensionInfos()
+            await MainActor.run { self.show(result) }
+        }
+    }
+
+    private func show(_ infos: JavaScriptExtensionClient.ExtensionInfos) {
+        items = infos.items
+        inherited = infos.inherited
+        conflicts = infos.conflicts
+        runtimeError = infos.runtimeError
     }
 
     func use(_ fileName: String, _ isUsed: Bool) {
@@ -96,14 +111,11 @@ final class JavaScriptExtensionSettingsController: ObservableObject {
         }
     }
 
-    /// Updates an extension whose older version was kept
-    func updateKept(_ fileName: String) {
+    /// Uses the bundled script again in place of an edited one
+    func useBundled(_ fileName: String) {
         Task { [weak self] in
             guard let self else { return }
-            let error = await client.resolveExtensionUpdates(
-                fileNames: [fileName],
-                resolution: .update
-            )
+            let error = await client.useBundledExtension(fileName)
             await MainActor.run {
                 self.updateError = error
                 self.refresh()
@@ -118,11 +130,11 @@ final class JavaScriptExtensionSettingsController: ObservableObject {
               panel.attachedSheet == nil else { return }
         isPresentingUpdateConfirmation = true
         let alert = NSAlert()
-        alert.messageText = "標準JavaScript拡張を更新しますか"
+        alert.messageText = "編集済みの標準機能の切り替え"
         alert.informativeText = """
-        ローカルで変更された標準拡張に、同梱の新しい版があります
-        チェックしたファイルは新しい版に置き換え、現在のファイルを同じフォルダにバックアップします
-        チェックを外したファイルは現在の内容を維持し、同じ版では再確認しません
+        次のファイルの編集内容は、設定へ引き継げない。
+        チェックしたファイルは同じフォルダにバックアップし、標準機能に切り替える。
+        チェックを外したファイルは編集版を使い続け、次の更新まで確認しない。
         """
         let choices = NSStackView()
         choices.orientation = .vertical
@@ -172,7 +184,7 @@ final class JavaScriptExtensionSettingsController: ObservableObject {
             defer: false
         )
         panel.animationBehavior = .none
-        panel.title = "JavaScript拡張"
+        panel.title = "拡張機能"
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.level = .normal
@@ -216,7 +228,7 @@ struct JavaScriptExtensionSettingsView: View {
                 )
                 if !controller.conflicts.isEmpty {
                     SettingsActionRow(
-                        title: "標準拡張の更新",
+                        title: "編集済みの標準機能",
                         detail: "\(controller.conflicts.count)件",
                         action: "確認",
                         perform: confirmUpdates
@@ -231,14 +243,17 @@ struct JavaScriptExtensionSettingsView: View {
                 }
             }
             if let items = controller.items {
-                // Those left out keep their files and updates, and can be
-                // added back
+                // Those left out keep their files, and can be added back
                 section("使用中", items.filter(\.isEnabled))
                 section("未使用", items.filter { !$0.isEnabled })
                 if items.isEmpty {
                     Text("拡張なし").foregroundColor(.secondary)
                 }
             }
+            InheritedStandardExtensionSection(
+                controller: controller,
+                releaseFocus: releaseFocus
+            )
         }
         .formStyle(.grouped)
     }
@@ -262,16 +277,14 @@ struct JavaScriptExtensionSettingsView: View {
                 Text(item.prefix.map { "prefix: \($0)" } ?? "prefix: すべて")
                     .font(.caption)
                     .foregroundColor(.secondary)
-                Text(statusText(for: item))
-                    .font(.caption)
-                    .foregroundColor(statusColor(for: item))
-                    .fixedSize(horizontal: false, vertical: true)
+                if item.isEnabled, item.status?.state == .error {
+                    Text(item.status?.message ?? "エラー")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
-            if item.updateState == .updateKept {
-                Button("更新") { controller.updateKept(item.fileName) }
-                    .accessibilityLabel("\(item.fileName)を更新")
-            }
             Button(item.isEnabled ? "除外" : "追加") {
                 releaseFocus()
                 controller.use(item.fileName, !item.isEnabled)
@@ -281,37 +294,86 @@ struct JavaScriptExtensionSettingsView: View {
             )
         }
     }
+}
 
-    private func statusText(for item: ExtensionInfo) -> String {
-        let updateStatus = switch item.updateState {
-        case .bundledCurrent:
-            "同梱拡張 · 最新"
-        case .bundledModified:
-            "同梱拡張 · ローカル変更あり"
-        case .updateAvailable:
-            "同梱拡張 · 更新あり · ローカル変更あり"
-        case .updateKept:
-            "同梱拡張 · 古いバージョンを維持中"
-        case .userExtension:
-            "ユーザー拡張"
+/// Standard features edited or left out of use when they were managed as
+/// extensions, with the way back to the standard ones. Shown only while
+/// there are any
+struct InheritedStandardExtensionSection: View {
+    typealias Item = JavaScriptExtensionClient.InheritedStandardExtension
+
+    @ObservedObject var controller: JavaScriptExtensionSettingsController
+    /// Only those of one item of the settings; nil for all
+    var fileNames: [String]?
+    let releaseFocus: () -> Void
+
+    var body: some View {
+        let items = controller.inherited.filter {
+            fileNames?.contains($0.fileName) ?? true
         }
-        guard item.isEnabled else { return updateStatus }
-        switch item.status?.state {
-        case .ready:
-            return updateStatus
-        case .error:
-            return updateStatus + " · " + (item.status?.message ?? "エラー")
-        case .disabled:
-            return updateStatus + " · 無効"
-        case nil:
-            return updateStatus
+        if !items.isEmpty {
+            Section("以前の標準拡張") {
+                ForEach(items, id: \.fileName) { row(for: $0) }
+                if fileNames != nil, let error = controller.updateError {
+                    Text(error).foregroundColor(.red)
+                }
+            }
         }
     }
 
-    private func statusColor(for item: ExtensionInfo) -> Color {
-        guard item.isEnabled else { return .secondary }
-        if item.status?.state == .error { return .red }
-        if item.updateState == .updateAvailable { return .orange }
-        return .secondary
+    private func row(for item: Item) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.title(of: item.fileName))
+                Text(item.fileName)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                if item.isEnabled, item.status?.state == .error {
+                    Text(item.status?.message ?? "エラー")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            Text(state(of: item)).foregroundColor(.secondary)
+            Button(item.isEnabled ? "標準に切り替え" : "使用") {
+                releaseFocus()
+                if item.isEnabled {
+                    controller.useBundled(item.fileName)
+                } else {
+                    controller.use(item.fileName, true)
+                }
+            }
+            .help(item.isEnabled ? "編集版をバックアップして標準機能を使用" : "")
+            .accessibilityLabel(
+                "\(Self.title(of: item.fileName))を"
+                    + (item.isEnabled ? "標準に切り替え" : "使用")
+            )
+        }
+    }
+
+    /// An edited script may not read the formats set
+    private func state(of item: Item) -> String {
+        guard item.isEnabled else { return "除外中" }
+        return ["datetime.js", "time.js", "gengou.js"].contains(item.fileName)
+            ? "編集版を使用中、書式は未反映"
+            : "編集版を使用中"
+    }
+
+    private static func title(of fileName: String) -> String {
+        switch fileName {
+        case "datetime.js": "日付と現在時刻"
+        case "time.js": "時刻と時間帯"
+        case "gengou.js": "元号"
+        case "nendo.js": "年度"
+        case "eto.js": "干支"
+        case "numeric-tools.js": "計算と数値変換"
+        case "nextinput.js": "数字の後の単位"
+        case "bookmarks.js": "ブックマークの書式"
+        case "external-information.js": "外部情報パネル"
+        case "websearch.js": "Web検索"
+        default: fileName
+        }
     }
 }

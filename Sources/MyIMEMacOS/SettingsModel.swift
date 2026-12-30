@@ -7,6 +7,9 @@ enum SettingsItem: Int, CaseIterable, Identifiable {
     case systemDictionaries
     case skkDictionaries
     case candidateFilter
+    case dateTime
+    case externalInformation
+    case webSearch
     case extensions
     case chromeSync
     case inputHistory
@@ -22,7 +25,10 @@ enum SettingsItem: Int, CaseIterable, Identifiable {
         case .systemDictionaries: "macOS辞書"
         case .skkDictionaries: "SKK辞書"
         case .candidateFilter: "候補フィルター"
-        case .extensions: "JavaScript拡張"
+        case .dateTime: "日時"
+        case .externalInformation: "外部情報パネル"
+        case .webSearch: "Web検索"
+        case .extensions: "拡張機能"
         case .chromeSync: "Chrome同期"
         case .inputHistory: "入力履歴"
         case .nextInputHistory: "次入力履歴"
@@ -37,7 +43,10 @@ enum SettingsItem: Int, CaseIterable, Identifiable {
         case .systemDictionaries: "character.book.closed"
         case .skkDictionaries: "books.vertical"
         case .candidateFilter: "line.3.horizontal.decrease.circle"
-        case .extensions: "curlybraces"
+        case .dateTime: "calendar.badge.clock"
+        case .externalInformation: "info.square"
+        case .webSearch: "magnifyingglass"
+        case .extensions: "puzzlepiece.extension"
         case .chromeSync: "arrow.triangle.2.circlepath"
         case .inputHistory: "clock.arrow.circlepath"
         case .nextInputHistory: "text.append"
@@ -83,6 +92,11 @@ final class SettingsModel: ObservableObject {
     }
 
     let actions: Actions
+    let dateTimeFormats: DateTimeFormatSettingsModel
+    let externalInformation = SearchDestinationSettingsModel(
+        destination: .externalInformation
+    )
+    let webSearch = SearchDestinationSettingsModel(destination: .webSearch)
     let extensions: JavaScriptExtensionSettingsController
     let consents: ConsentManagementController
 
@@ -123,10 +137,12 @@ final class SettingsModel: ObservableObject {
 
     init(
         actions: Actions,
+        dateTimeFormats: DateTimeFormatSettingsModel,
         extensions: JavaScriptExtensionSettingsController,
         consents: ConsentManagementController
     ) {
         self.actions = actions
+        self.dateTimeFormats = dateTimeFormats
         self.extensions = extensions
         self.consents = consents
     }
@@ -154,6 +170,15 @@ final class SettingsModel: ObservableObject {
                     of: $0.appendingPathComponent("cjkvi-ids.txt")
                 )
             }
+        case .dateTime:
+            dateTimeFormats.refresh()
+            extensions.refreshInherited()
+        case .externalInformation:
+            externalInformation.refresh()
+            extensions.refreshInherited()
+        case .webSearch:
+            webSearch.refresh()
+            extensions.refreshInherited()
         case .extensions:
             extensions.refresh()
         case .chromeSync:

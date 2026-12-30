@@ -37,7 +37,7 @@ if let command = CommandLine.arguments.dropFirst().first {
                     code: 3,
                     userInfo: [
                         NSLocalizedDescriptionKey:
-                            "標準JavaScript拡張を配置できません"
+                            "拡張フォルダを用意できません"
                     ]
                 )
             }

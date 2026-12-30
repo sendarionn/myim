@@ -10,7 +10,7 @@ enum JavaScriptExtensionDirectoryPresenter {
         ) { _, error in
             if let error {
                 NSLog(
-                    "JavaScript拡張フォルダを開けません: %@",
+                    "拡張フォルダを開けません: %@",
                     error.localizedDescription
                 )
             }

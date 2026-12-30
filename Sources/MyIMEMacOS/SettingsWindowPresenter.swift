@@ -51,6 +51,11 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
         refreshDisplayedItem(offersUpdates: false)
     }
 
+    /// Ends the editing of a URL, which is saved when it can be used
+    func windowWillClose(_ notification: Notification) {
+        window?.makeFirstResponder(nil)
+    }
+
     private func refreshDisplayedItem(offersUpdates: Bool) {
         if offersUpdates, model.selection == .extensions {
             offerExtensionUpdates()

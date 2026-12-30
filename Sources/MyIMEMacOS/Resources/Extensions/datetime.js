@@ -7,8 +7,11 @@ function candidates(context) {
        context.settings.dateTimeCandidatesEnabled[0] !== "true")) {
     return []
   }
-  const dateFormats = ["YYYYMMDD", "M/D(E)"]
-  const timeFormats = ["H:m", "H時m分"]
+  const dateFormats = configuredFormats(
+    context,
+    "dateFormats",
+    defaultDateFormats
+  )
   const dayOffsets = {
     ototoi: -2,
     sakujitu: -1,
@@ -66,6 +69,7 @@ function candidates(context) {
     )
   }
   if (timeReadings.indexOf(input) >= 0) {
+    const timeFormats = currentTimeFormats(context, now.getMinutes())
     return dynamicDateTimeCandidates(
       format(now, timeFormats),
       "dynamic_time:" + input + ":",
@@ -78,6 +82,34 @@ function candidates(context) {
   return []
 }
 
+// The formats without a setting, written with the tokens `format` takes
+const defaultDateFormats = ["YYYYMMDD", "M/D(E)"]
+const defaultCurrentTimeFormats = ["H:m", "H時m分"]
+
+function configuredFormats(context, name, defaults) {
+  const configured = (context.settings || {})[name]
+  return Array.isArray(configured) && configured.length ? configured : defaults
+}
+
+// A format with 半 is offered at 30 minutes only, and one without the minute
+// on the hour only; the default ones are used when no format set is offered
+function currentTimeFormats(context, minute) {
+  const formats = configuredFormats(
+    context,
+    "currentTimeFormats",
+    defaultCurrentTimeFormats
+  ).filter(function(template) {
+    return isOfferedTimeFormat(template, minute)
+  })
+  return formats.length ? formats : defaultCurrentTimeFormats
+}
+
+function isOfferedTimeFormat(template, minute) {
+  if (template.includes("半")) return minute === 30
+  return !/H/.test(template) || /m/.test(template) || minute === 0
+}
+
+// Two formats can give the same text, such as M/D and MM/DD in December
 function dynamicDateTimeCandidates(values, preferencePrefix, formats) {
   return values.map(function(value, index) {
     return {
@@ -85,6 +117,8 @@ function dynamicDateTimeCandidates(values, preferencePrefix, formats) {
       kind: "dynamic_date_time",
       preferenceID: preferencePrefix + formats[index]
     }
+  }).filter(function(candidate, index) {
+    return values.indexOf(candidate.value) === index
   })
 }
 
@@ -164,7 +198,8 @@ function pad(value, length) {
 // `crossYear` is used instead when the range crosses a year, so the dates
 // cannot be read as the wrong year, and `crossYear: null` leaves the format
 // out there. `separator` overrides `calendarRangeSeparator`, and `id` is
-// what the selection history keeps
+// what the selection history keeps. These are the formats without a setting;
+// one set is written as the start and then the end, such as M/D〜M/D
 const calendarRangeSeparator = "〜"
 const calendarRangeFormatDefinitions = [
   {
@@ -195,20 +230,24 @@ function calendarRangeFormats(context) {
   if (!start || !end || start > end) {
     return []
   }
-  const crossesYear = start.getFullYear() !== end.getFullYear()
+  const results = calendarRangeCandidates(
+    configuredFormats(context, "dateRangeFormats", [])
+      .map(calendarRangeDefinition)
+      .filter(Boolean),
+    start,
+    end
+  )
+  return results.length
+    ? results
+    : calendarRangeCandidates(calendarRangeFormatDefinitions, start, end)
+}
+
+function calendarRangeCandidates(definitions, start, end) {
   const seen = {}
   const results = []
-  for (const definition of calendarRangeFormatDefinitions) {
-    if (crossesYear && definition.crossYear === null) {
-      continue
-    }
-    const formats = crossesYear && definition.crossYear
-      ? definition.crossYear
-      : definition
-    const separator = definition.separator || calendarRangeSeparator
-    const value = format(start, [formats.start])[0] + separator +
-      format(end, [formats.end])[0]
-    if (seen[value]) {
+  for (const definition of definitions) {
+    const value = formatCalendarRange(definition, start, end)
+    if (!value || seen[value]) {
       continue
     }
     seen[value] = true
@@ -219,6 +258,125 @@ function calendarRangeFormats(context) {
     })
   }
   return results
+}
+
+// Null where the format is not offered for the range
+function formatCalendarRange(definition, start, end) {
+  const crossesYear = start.getFullYear() !== end.getFullYear()
+  if (crossesYear && definition.crossYear === null) {
+    return null
+  }
+  const crossesMonth = crossesYear || start.getMonth() !== end.getMonth()
+  if (crossesMonth && definition.withinMonth) {
+    return null
+  }
+  const formats = crossesYear && definition.crossYear
+    ? definition.crossYear
+    : definition
+  const separator = definition.separator === undefined
+    ? calendarRangeSeparator
+    : definition.separator
+  return format(start, [formats.start])[0] + separator +
+    format(end, [formats.end])[0]
+}
+
+function calendarRangeTemplate(definition) {
+  return definition.start + calendarRangeSeparator + definition.end
+}
+
+// A format set, or the default one it is the same as, which keeps its `id`.
+// The end begins where a unit comes for the second time; null without one
+function calendarRangeDefinition(template) {
+  const known = calendarRangeFormatDefinitions.find(function(definition) {
+    return calendarRangeTemplate(definition) === template
+  })
+  if (known) {
+    return known
+  }
+  const units = {}
+  for (const match of template.matchAll(/YYYY|YY|MM|M|DD|D|E/g)) {
+    const unit = match[0][0]
+    if (!units[unit]) {
+      units[unit] = true
+      continue
+    }
+    const start = template.slice(0, match.index)
+    const end = template.slice(match.index)
+    const startWithYear = withYear(start)
+    const endWithYear = withYear(end)
+    return {
+      id: "format:" + template,
+      start: start,
+      end: end,
+      separator: "",
+      withinMonth: !/M/.test(start) || !/M/.test(end),
+      crossYear: startWithYear && endWithYear
+        ? { start: startWithYear, end: endWithYear }
+        : null
+    }
+  }
+  return null
+}
+
+// The year is put before the month, written as the month and day are
+function withYear(part) {
+  if (/YY/.test(part)) {
+    return part
+  }
+  const match = /(?:MM|M)(.?)/.exec(part)
+  if (!match) {
+    return null
+  }
+  let separator = "/"
+  if (match[1] === "月") {
+    separator = "年"
+  } else if (/[-.]/.test(match[1])) {
+    separator = match[1]
+  } else if (/[DE]/.test(match[1])) {
+    separator = ""
+  }
+  return part.slice(0, match.index) + "YYYY" + separator +
+    part.slice(match.index)
+}
+
+// An example of each usable format, for the settings
+function formatPreviews(context) {
+  const kind = (context.parameters || {}).kind
+  const now = new Date(context.timestamp)
+  if (kind === "dateFormats") {
+    return configuredFormats(context, kind, defaultDateFormats)
+      .filter(function(template) { return /YY|M|D|E/.test(template) })
+      .map(function(template) {
+        return { value: format(now, [template])[0], label: template }
+      })
+  }
+  if (kind === "currentTimeFormats") {
+    return configuredFormats(context, kind, defaultCurrentTimeFormats)
+      .filter(function(template) { return /H/.test(template) })
+      .map(function(template) {
+        const minute = [5, 0, 30].find(function(minute) {
+          return isOfferedTimeFormat(template, minute)
+        })
+        now.setHours(9, minute, 0)
+        return { value: format(now, [template])[0], label: template }
+      })
+  }
+  if (kind === "dateRangeFormats") {
+    const start = new Date(now.getFullYear(), 11, 30)
+    const end = new Date(now.getFullYear(), 11, 31)
+    return configuredFormats(
+      context,
+      kind,
+      calendarRangeFormatDefinitions.map(calendarRangeTemplate)
+    ).map(function(template) {
+      const definition = calendarRangeDefinition(template)
+      return definition && {
+        value: formatCalendarRange(definition, start, end),
+        label: template
+      }
+    }).filter(Boolean)
+  }
+  return []
 }
 
 // A `YYYY-MM-DD` day as a local date, so the time zone does not move it

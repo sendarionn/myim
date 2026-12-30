@@ -227,6 +227,9 @@ final class InputController: IMKInputController {
     private static let settingsWindowPresenter = SettingsWindowPresenter(
         model: SettingsModel(
             actions: settingsActions,
+            dateTimeFormats: DateTimeFormatSettingsModel(
+                client: javaScriptExtensionClient
+            ),
             extensions: javaScriptExtensionSettingsController,
             consents: consentManagementController
         )
@@ -10092,7 +10095,7 @@ final class InputController: IMKInputController {
             previewWindow.hide()
             return
         }
-        // Nothing is looked up while the extension is left out of use
+        // Nothing is looked up while no page is used
         let url = Self.diagnosticConfiguration.enables(.externalInformationPanel)
             ? JavaScriptExtensionConfiguration.externalInformationURL(project: "")
                 .flatMap { try? SearchURLTemplate($0).url(for: candidate) }
