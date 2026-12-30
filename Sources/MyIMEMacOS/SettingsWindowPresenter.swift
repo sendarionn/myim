@@ -33,7 +33,7 @@ final class SettingsWindowPresenter {
     ) {
         let window: NSWindow
         if let existing = self.window {
-            replaceContent(of: existing, preservingScrollPosition: true) {
+            replaceContent(of: existing) {
                 makeWindow()
             }
             window = existing
@@ -41,7 +41,6 @@ final class SettingsWindowPresenter {
             let created = makeWindow()
             created.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             self.window = created
-            resetScrollPosition(created)
             placeOnActiveScreen(created, near: inputFrame)
             window = created
         }
@@ -51,7 +50,7 @@ final class SettingsWindowPresenter {
 
     func refreshIfPresented(makeWindow: () -> NSWindow) {
         guard let window else { return }
-        replaceContent(of: window, preservingScrollPosition: true) {
+        replaceContent(of: window) {
             makeWindow()
         }
     }
@@ -82,57 +81,27 @@ final class SettingsWindowPresenter {
         window.setFrameOrigin(origin)
     }
 
-    private func resetScrollPosition(_ window: NSWindow) {
-        guard let scrollView = window.contentView as? NSScrollView else {
-            return
-        }
-        window.layoutIfNeeded()
-        scrollView.contentView.scroll(to: .zero)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
+    /// Puts newly built settings in the window, which keeps its frame, the
+    /// category on display and how far each category is scrolled
     private func replaceContent(
         of window: NSWindow,
-        preservingScrollPosition: Bool,
         makeWindow: () -> NSWindow
     ) {
-        let origin = preservingScrollPosition
-            ? scrollOrigin(in: window)
-            : nil
+        let state = (window.contentView as? SettingsContentView)?.displayState
         let frame = window.frame
         let replacement = makeWindow()
-        guard let contentView = replacement.contentView else { return }
+        guard let content = replacement.contentView as? SettingsContentView else {
+            return
+        }
         replacement.contentView = nil
-        window.contentView = contentView
+        window.contentView = content
         window.minSize = replacement.minSize
         window.layoutIfNeeded()
         window.setFrame(frame, display: window.isVisible)
-        if let origin {
-            restoreScrollOrigin(origin, in: window)
+        if let state {
+            content.restore(state)
         }
-    }
-
-    private func scrollOrigin(in window: NSWindow) -> NSPoint? {
-        (window.contentView as? NSScrollView)?.contentView.bounds.origin
-    }
-
-    private func restoreScrollOrigin(_ origin: NSPoint, in window: NSWindow) {
-        guard let scrollView = window.contentView as? NSScrollView,
-              let documentView = scrollView.documentView else {
-            return
-        }
-        let maximumX = max(
-            documentView.bounds.width - scrollView.contentView.bounds.width,
-            0
-        )
-        let maximumY = max(
-            documentView.bounds.height - scrollView.contentView.bounds.height,
-            0
-        )
-        scrollView.contentView.scroll(to: NSPoint(
-            x: min(max(origin.x, 0), maximumX),
-            y: min(max(origin.y, 0), maximumY)
-        ))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        window.initialFirstResponder = content.initialFocusView
+        window.makeFirstResponder(content.initialFocusView)
     }
 }

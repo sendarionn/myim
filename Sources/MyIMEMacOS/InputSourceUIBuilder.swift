@@ -1,10 +1,6 @@
 @preconcurrency import AppKit
 import MyIMECore
 
-private final class TopAlignedSettingsStackView: NSStackView {
-    override var isFlipped: Bool { true }
-}
-
 enum InputSourceMenuBuilder {
     struct Actions {
         let openSettings: Selector
@@ -101,8 +97,9 @@ enum SettingsWindowBuilder {
         states: FeatureStates,
         actions: Actions
     ) -> NSPanel {
+        let contentRect = NSRect(x: 0, y: 0, width: 640, height: 460)
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
+            contentRect: contentRect,
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -112,163 +109,178 @@ enum SettingsWindowBuilder {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.level = .normal
-        panel.minSize = NSSize(width: 480, height: 420)
+        panel.minSize = NSSize(width: 540, height: 360)
+        panel.autorecalculatesKeyViewLoop = true
 
-        let stack = TopAlignedSettingsStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(
-            top: 18,
-            left: 20,
-            bottom: 18,
-            right: 20
-        )
-
-        addSection("翻訳先言語", to: stack)
-        addUsedItems(
-            TranslationTargetLanguage.available.map {
-                (
-                    $0.identifier,
-                    $0.name,
-                    states.translationLanguageIdentifiers.contains($0.identifier)
-                )
-            },
-            addTitle: "言語を追加",
-            add: actions.addTranslationLanguage,
-            remove: actions.removeTranslationLanguage,
-            target: target,
-            to: stack
-        )
-        if #available(macOS 15.0, *) {
-            addButtons([
-                ("翻訳言語データを準備", actions.prepareTranslationLanguages)
-            ], target: target, to: stack)
+        let content = SettingsContentView(frame: contentRect) {
+            groups(of: $0, target: target, states: states, actions: actions)
         }
-        addSection("履歴・学習", to: stack)
-        addButtons([
-            ("入力履歴を削除", actions.clearInputHistory),
-            ("次入力履歴を削除", actions.clearNextInputHistory)
-        ], target: target, to: stack)
-
-        addSection("権限・同意", to: stack)
-        addButtons([
-            ("権限・同意の管理", actions.manageConsents)
-        ], target: target, to: stack)
-
-        addSection("ブックマーク", to: stack)
-        addButtons([
-            ("Chromeブックマーク同期をセットアップ", actions.setUpChromeBookmarks)
-        ], target: target, to: stack)
-        addSection("辞書管理", to: stack)
-        addButtons([
-            ("使用するmacOS辞書", actions.configureSystemDictionaries),
-            ("SKK辞書をインポート", actions.importSKKDictionary),
-            ("TKGJE基本辞書を更新", actions.updateBasicDictionary)
-        ], target: target, to: stack)
-        addUsedItems(
-            states.importedDictionaries.map {
-                (
-                    $0.filename,
-                    $0.filename.hasSuffix(".tsv")
-                        ? String($0.filename.dropLast(4))
-                        : $0.filename,
-                    $0.isEnabled
-                )
-            },
-            addTitle: "インポート済み辞書を追加",
-            add: actions.addImportedDictionary,
-            remove: actions.removeImportedDictionary,
-            target: target,
-            to: stack
-        )
-        addSection("候補フィルター", to: stack)
-        addButtons([
-            ("CJKVI IDSデータをダウンロード", actions.downloadCandidateFilterIDS),
-            ("データフォルダを開く", actions.openCandidateFilterIDSDirectory)
-        ], target: target, to: stack)
-        addSection("操作", to: stack)
-        addButtons([
-            ("ショートカットキーを変更", actions.configureShortcuts)
-        ], target: target, to: stack)
-
-        let scrollView = NSScrollView()
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        stack.frame = NSRect(x: 0, y: 0, width: 520, height: 1)
-        stack.layoutSubtreeIfNeeded()
-        stack.frame.size = NSSize(
-            width: 520,
-            height: stack.fittingSize.height
-        )
-        stack.autoresizingMask = [.width]
-        scrollView.documentView = stack
-        panel.contentView = scrollView
+        panel.contentView = content
+        panel.initialFirstResponder = content.initialFocusView
         panel.layoutIfNeeded()
-        scrollView.contentView.scroll(to: .zero)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
         return panel
     }
 
-    private static func addSection(_ title: String, to stack: NSStackView) {
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
-        stack.addArrangedSubview(label)
+    private static func groups(
+        of category: SettingsCategory,
+        target: AnyObject,
+        states: FeatureStates,
+        actions: Actions
+    ) -> [NSView] {
+        func row(
+            _ title: String,
+            _ action: String,
+            _ selector: Selector,
+            isDestructive: Bool = false
+        ) -> NSView {
+            SettingsRows.row(title, control: button(
+                action,
+                for: title,
+                selector: selector,
+                target: target,
+                isDestructive: isDestructive
+            ))
+        }
+
+        switch category {
+        case .translation:
+            var groups = usedItems(
+                TranslationTargetLanguage.available.map {
+                    (
+                        $0.identifier,
+                        $0.name,
+                        states.translationLanguageIdentifiers.contains($0.identifier)
+                    )
+                },
+                title: "使用中の言語",
+                othersTitle: "他の言語",
+                add: actions.addTranslationLanguage,
+                remove: actions.removeTranslationLanguage,
+                target: target
+            )
+            if #available(macOS 15.0, *) {
+                groups.append(SettingsRows.group(rows: [
+                    row("翻訳言語データ", "準備", actions.prepareTranslationLanguages)
+                ]))
+            }
+            return groups
+        case .history:
+            return [SettingsRows.group(rows: [
+                row("入力履歴", "削除", actions.clearInputHistory, isDestructive: true),
+                row("次入力履歴", "削除", actions.clearNextInputHistory, isDestructive: true)
+            ])]
+        case .consents:
+            return [SettingsRows.group(rows: [
+                row("権限・同意", "管理", actions.manageConsents)
+            ])]
+        case .bookmarks:
+            return [SettingsRows.group(rows: [
+                row("Chromeブックマーク同期", "セットアップ", actions.setUpChromeBookmarks)
+            ])]
+        case .dictionaries:
+            let sources = SettingsRows.group(rows: [
+                row("macOS辞書", "選択", actions.configureSystemDictionaries),
+                row("TKGJE基本辞書", "更新", actions.updateBasicDictionary),
+                row("SKK辞書", "インポート", actions.importSKKDictionary)
+            ])
+            return [sources] + usedItems(
+                states.importedDictionaries.map {
+                    (
+                        $0.filename,
+                        $0.filename.hasSuffix(".tsv")
+                            ? String($0.filename.dropLast(4))
+                            : $0.filename,
+                        $0.isEnabled
+                    )
+                },
+                title: "使用中の辞書",
+                othersTitle: "他のインポート済み辞書",
+                add: actions.addImportedDictionary,
+                remove: actions.removeImportedDictionary,
+                target: target
+            )
+        case .candidateFilter:
+            return [SettingsRows.group(rows: [
+                row("CJKVI IDSデータ", "ダウンロード", actions.downloadCandidateFilterIDS),
+                row("データフォルダ", "開く", actions.openCandidateFilterIDSDirectory)
+            ])]
+        case .controls:
+            return [SettingsRows.group(rows: [
+                row("ショートカットキー", "変更", actions.configureShortcuts)
+            ])]
+        }
     }
 
-    private static func addButtons(
-        _ definitions: [(String, Selector)],
+    /// The button shows only the action; its row, and its accessibility
+    /// label, say what the action applies to
+    private static func button(
+        _ action: String,
+        for title: String,
+        selector: Selector,
         target: AnyObject,
-        to stack: NSStackView
-    ) {
-        for (title, selector) in definitions {
-            stack.addArrangedSubview(
-                NSButton(title: title, target: target, action: selector)
+        isDestructive: Bool = false
+    ) -> NSButton {
+        let button = NSButton(title: action, target: target, action: selector)
+        button.setAccessibilityLabel("\(title)を\(action)")
+        if isDestructive {
+            button.hasDestructiveAction = true
+            // Outside an alert the above need not change how it looks
+            button.attributedTitle = NSAttributedString(
+                string: action,
+                attributes: [
+                    .foregroundColor: NSColor.systemRed,
+                    .font: button.font ?? .systemFont(ofSize: NSFont.systemFontSize)
+                ]
             )
         }
+        return button
     }
 
     /// The items in use, each with a button that leaves it out, and under
     /// them a menu of the others to add
-    private static func addUsedItems(
+    private static func usedItems(
         _ items: [(identifier: String, title: String, isUsed: Bool)],
-        addTitle: String,
+        title: String,
+        othersTitle: String,
         add: Selector,
         remove: Selector,
-        target: AnyObject,
-        to stack: NSStackView
-    ) {
+        target: AnyObject
+    ) -> [NSView] {
+        guard !items.isEmpty else { return [] }
+        var rows: [NSView] = []
         for item in items where item.isUsed {
-            let label = NSTextField(labelWithString: item.title)
-            label.lineBreakMode = .byTruncatingMiddle
-            label.widthAnchor.constraint(equalToConstant: 240).isActive = true
-            let button = NSButton(title: "除外", target: target, action: remove)
-            button.identifier = NSUserInterfaceItemIdentifier(item.identifier)
-            button.setAccessibilityLabel("\(item.title)を除外")
-            let row = NSStackView(views: [label, button])
-            row.orientation = .horizontal
-            row.spacing = 8
-            stack.addArrangedSubview(row)
+            let removeButton = button(
+                "除外",
+                for: item.title,
+                selector: remove,
+                target: target
+            )
+            removeButton.identifier = NSUserInterfaceItemIdentifier(item.identifier)
+            rows.append(SettingsRows.row(item.title, control: removeButton))
         }
         let others = items.filter { !$0.isUsed }
-        guard !others.isEmpty else { return }
-        let popup = NSPopUpButton(frame: .zero, pullsDown: true)
-        popup.menu?.addItem(NSMenuItem(
-            title: addTitle,
-            action: nil,
-            keyEquivalent: ""
-        ))
-        for other in others {
-            let item = NSMenuItem(
-                title: other.title,
-                action: add,
+        if !others.isEmpty {
+            let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+            popup.setAccessibilityLabel("\(othersTitle)を追加")
+            popup.menu?.addItem(NSMenuItem(
+                title: "追加",
+                action: nil,
                 keyEquivalent: ""
-            )
-            item.target = target
-            item.representedObject = other.identifier
-            popup.menu?.addItem(item)
+            ))
+            for other in others {
+                let item = NSMenuItem(
+                    title: other.title,
+                    action: add,
+                    keyEquivalent: ""
+                )
+                item.target = target
+                item.representedObject = other.identifier
+                popup.menu?.addItem(item)
+            }
+            // As wide as 追加, not as the longest name in the menu
+            popup.widthAnchor.constraint(equalToConstant: 80).isActive = true
+            rows.append(SettingsRows.row(othersTitle, control: popup))
         }
-        stack.addArrangedSubview(popup)
+        return [SettingsRows.group(title: title, rows: rows)]
     }
-
 }
