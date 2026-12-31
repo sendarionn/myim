@@ -32,7 +32,8 @@ final class TimeRangeView: NSView {
         time: TimeSelectionState(hour: 0, minute: 0)!
     )
     /// The time under the pointer, shown instead of `state` without
-    /// changing it; keys and clicks act on what is shown
+    /// changing it; keys and clicks act on what is shown, and leaving a
+    /// zoomed rail selects it
     private var hoverMinutes: Int?
     /// Where the pointer was when the keys or the rail's opening took over;
     /// it takes no part until it moves away from there
@@ -51,9 +52,17 @@ final class TimeRangeView: NSView {
     private var stillSince: TimeInterval = 0
     private var lastDragPoint: NSPoint = .zero
     private var ignoreDraggedEventsThrough: TimeInterval?
+    /// From the pointer to the dragged time's place on the whole day, when
+    /// the pointer could not be brought there as the zoom was released
+    private var dragOffset: CGFloat = 0
+    /// Where the drag went on after the zoom was released; leaving the rail
+    /// upward or downward alone does not change the time
+    private var releasedX: CGFloat?
     private var railTrackingArea: NSTrackingArea?
     private static let stillDuration: TimeInterval = 0.6
     private static let stillTolerance: CGFloat = 3
+    /// How far above or below the rail a drag keeps its zoom
+    private static let zoomReleaseMargin: CGFloat = 8
     private static let step = TimeRangeSelection.dragStep
 
     private let previewElement = NSAccessibilityElement()
@@ -125,6 +134,8 @@ final class TimeRangeView: NSView {
     func endDrag() {
         stopStillnessTracking()
         ignoreDraggedEventsThrough = nil
+        dragOffset = 0
+        releasedX = nil
         dragAnchor = nil
         hoverMinutes = nil
         zoom = nil
@@ -258,8 +269,11 @@ final class TimeRangeView: NSView {
         selectionChanged()
     }
 
+    /// The selection comes back, unless the hour was zoomed: the time chosen
+    /// there stays selected on the whole day
     private func endHover() {
         guard !isButtonDown, hoverMinutes != nil else { return }
+        if zoom != nil { state = shown }
         endDrag()
     }
 
@@ -307,10 +321,18 @@ final class TimeRangeView: NSView {
             hasDragged = true
         }
         if zoom != nil {
+            guard distanceAboveOrBelowRail(point) <= Self.zoomReleaseMargin else {
+                releaseDragZoom(at: point)
+                return
+            }
             dragFocus = zoom?.drag(toX: Double(point.x)) ?? dragFocus
         } else {
-            dragFocus = TimeInputState.rounded(minutes(atX: point.x))
-            noteMovement(to: point)
+            trackDragStillness(at: point)
+            if let releasedX {
+                guard abs(point.x - releasedX) > Self.stillTolerance else { return }
+                self.releasedX = nil
+            }
+            dragFocus = TimeInputState.rounded(minutes(atX: point.x + dragOffset))
         }
         guard state.select(from: anchor, to: dragFocus) else { return }
         selectionChanged()
@@ -347,6 +369,18 @@ final class TimeRangeView: NSView {
             > Self.stillTolerance else { return }
         stillOrigin = point
         stillSince = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// A drag zooms only at the rail's height; the stillness counts anew each
+    /// time the pointer comes back there
+    private func trackDragStillness(at point: NSPoint) {
+        if distanceAboveOrBelowRail(point) > 0 {
+            stopStillnessTracking()
+        } else if stillnessTimer == nil {
+            startStillnessTracking(at: point)
+        } else {
+            noteMovement(to: point)
+        }
     }
 
     private func checkStillness() {
@@ -388,6 +422,8 @@ final class TimeRangeView: NSView {
     /// and brings the pointer to where that time went
     private func zoomDrag() {
         stopStillnessTracking()
+        dragOffset = 0
+        releasedX = nil
         zoom = TimeRangeFineDrag(
             minutes: Double(dragFocus),
             cursorX: Double(lastDragPoint.x),
@@ -404,6 +440,23 @@ final class TimeRangeView: NSView {
             ignoreDraggedEventsThrough = ProcessInfo.processInfo.systemUptime
         }
         hasDragged = true
+        selectionChanged()
+    }
+
+    /// Shows the whole day again without ending the drag or changing either
+    /// end, and brings the pointer to where the dragged time went
+    private func releaseDragZoom(at point: NSPoint) {
+        stopStillnessTracking()
+        zoom = nil
+        let dayPoint = NSPoint(x: x(forMinutes: dragFocus), y: point.y)
+        if warpCursor(to: dayPoint) {
+            dragOffset = 0
+            lastDragPoint = dayPoint
+            ignoreDraggedEventsThrough = ProcessInfo.processInfo.systemUptime
+        } else {
+            dragOffset = dayPoint.x - point.x
+        }
+        releasedX = lastDragPoint.x
         selectionChanged()
     }
 
@@ -424,6 +477,11 @@ final class TimeRangeView: NSView {
     private var railRect: NSRect {
         // The space below holds the time
         NSRect(x: 28, y: 24, width: 414, height: 56)
+    }
+
+    /// 0 at the rail's height, even beyond its left and right ends
+    private func distanceAboveOrBelowRail(_ point: NSPoint) -> CGFloat {
+        max(railRect.minY - point.y, point.y - railRect.maxY, 0)
     }
 
     /// The rail's horizontal center in the view, which the panel aligns with
