@@ -28,15 +28,17 @@ final class TimeRangeView: NSView {
     /// Delete closes the whole panel at once, unlike Esc's steps back
     var closeAction: (() -> Void)?
 
-    private(set) var state = TimeInputState(
-        time: TimeSelectionState(hour: 0, minute: 0)!
-    )
+    /// The time or range chosen, or nil until there is one
+    private var state: TimeInputState?
+    /// Whether `state` is drawn: the keys, a drag and coming back from the
+    /// formats show it, and the end of a hover hides it without dropping it
+    private var isSelectionShown = false
     /// The time under the pointer, shown instead of `state` without
     /// changing it; keys and clicks act on what is shown, and leaving a
-    /// zoomed rail selects it
+    /// zoomed rail keeps it in `state`
     private var hoverMinutes: Int?
-    /// Where the pointer was when the keys or the rail's opening took over;
-    /// it takes no part until it moves away from there
+    /// Where the pointer was when the keys or coming back from the formats
+    /// took over; it takes no part until it moves away from there
     private var ignoredPointer: NSPoint?
     /// Where the drag started, until the button is released
     private var dragAnchor: Int?
@@ -94,22 +96,40 @@ final class TimeRangeView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var isFlipped: Bool { false }
 
+    /// Starts with nothing chosen
+    func begin() {
+        begin(selection: nil)
+        ignoredPointer = nil
+    }
+
     func begin(with time: TimeSelectionState) {
-        state = TimeInputState(time: time)
-        resetInteraction()
+        begin(selection: TimeInputState(time: time))
     }
 
     func begin(with range: TimeRangeSelection) {
-        state = TimeInputState(range: range)
-        resetInteraction()
+        begin(selection: TimeInputState(range: range))
+    }
+
+    private func begin(selection: TimeInputState?) {
+        state = selection
+        isSelectionShown = selection != nil
+        isButtonDown = false
+        ignoredPointer = NSEvent.mouseLocation
+        endDrag()
+    }
+
+    /// No event tells of a pointer that was there before the rail
+    func hoverAtPointer() {
+        if let point = pointerInView { hover(at: point) }
     }
 
     @discardableResult
     func returnToTimeMode() -> Bool {
-        guard state.mode == .range else { return false }
+        guard state?.mode == .range else { return false }
         endDrag()
         ignoredPointer = NSEvent.mouseLocation
-        _ = state.returnToTimeMode()
+        state?.returnToTimeMode()
+        isSelectionShown = true
         selectionChanged()
         return true
     }
@@ -121,13 +141,6 @@ final class TimeRangeView: NSView {
 
     /// The button pressed on the rail is still down
     var isDragging: Bool { isButtonDown }
-
-    private func resetInteraction() {
-        endDrag()
-        isButtonDown = false
-        ignoredPointer = NSEvent.mouseLocation
-        selectionChanged()
-    }
 
     /// Drops the drag, the hover, the zoom and their timer, keeping the
     /// selection; a button released later then chooses nothing
@@ -142,12 +155,30 @@ final class TimeRangeView: NSView {
         selectionChanged()
     }
 
-    /// What the rail shows: the time under the pointer, or the selection
-    private var shown: TimeInputState {
-        guard let hoverMinutes else { return state }
-        var hovered = state
-        hovered.select(from: hoverMinutes, to: hoverMinutes)
-        return hovered
+    /// What the rail shows, if anything: the time under the pointer, or the
+    /// selection
+    private var shown: TimeInputState? {
+        if let hoverMinutes { return Self.selection(at: hoverMinutes) }
+        return isSelectionShown ? state : nil
+    }
+
+    /// What the keys act on: what is shown, or the selection kept out of
+    /// sight after a hover
+    private var target: TimeInputState? { shown ?? state }
+
+    private static func selection(at minutes: Int) -> TimeInputState {
+        var selection = TimeInputState(
+            time: TimeSelectionState(hour: 0, minute: 0)!
+        )
+        selection.select(from: minutes, to: minutes)
+        return selection
+    }
+
+    private static func currentTime() -> TimeInputState {
+        let now = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        return selection(at: TimeInputState.rounded(
+            Double((now.hour ?? 0) * 60 + (now.minute ?? 0))
+        ))
     }
 
     // MARK: Keys
@@ -159,8 +190,8 @@ final class TimeRangeView: NSView {
         case 51:
             closeAction?()
         case 36, 76:
-            guard !isButtonDown else { return }
-            takeOverFromPointer()
+            guard !isButtonDown, let target else { return }
+            takeOverFromPointer(with: target)
             confirm()
         case 123, 124, 125, 126:
             let modifiers = event.modifierFlags
@@ -169,44 +200,48 @@ final class TimeRangeView: NSView {
                 shift: modifiers.contains(.shift),
                 option: modifiers.contains(.option)
             ) else { return }
-            takeOverFromPointer()
+            var selection = target ?? Self.currentTime()
             if move.handle == .lower {
-                state.extendRange(by: move.delta)
+                selection.extendRange(by: move.delta)
             } else {
-                state.moveTime(by: move.delta)
+                selection.moveTime(by: move.delta)
             }
-            selectionChanged()
+            takeOverFromPointer(with: selection)
         default:
             return
         }
     }
 
-    /// The keys go on from the time shown, and the pointer resting on the
-    /// rail does not take it back
-    private func takeOverFromPointer() {
-        state = shown
-        endDrag()
+    /// Shows what the keys chose, and the pointer resting on the rail does
+    /// not take it back
+    private func takeOverFromPointer(with selection: TimeInputState) {
+        state = selection
+        isSelectionShown = true
         ignoredPointer = NSEvent.mouseLocation
+        endDrag()
     }
 
     private func adjust(_ role: TimeInputState.Role, by delta: Int) -> Bool {
         guard !isButtonDown else { return false }
-        takeOverFromPointer()
-        let changed: Bool
-        if state.mode == .time {
-            changed = role == .start
-                ? state.moveTime(by: delta)
-                : state.extendRange(by: delta)
+        let previous = target
+        var selection = previous ?? Self.currentTime()
+        if selection.mode == .time {
+            if role == .start {
+                selection.moveTime(by: delta)
+            } else {
+                selection.extendRange(by: delta)
+            }
         } else if role == .start {
-            changed = state.select(from: state.start + delta, to: state.end)
+            selection.select(from: selection.start + delta, to: selection.end)
         } else {
-            changed = state.select(from: state.start, to: state.end + delta)
+            selection.select(from: selection.start, to: selection.end + delta)
         }
-        if changed { selectionChanged() }
-        return changed
+        takeOverFromPointer(with: selection)
+        return selection != previous
     }
 
     private func confirm() {
+        guard let state else { return }
         switch state.mode {
         case .time:
             guard let time = state.timeSelection else { return }
@@ -239,24 +274,30 @@ final class TimeRangeView: NSView {
     override func mouseExited(with event: NSEvent) { endHover() }
 
     private func hover(with event: NSEvent) {
+        hover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    private func hover(at point: NSPoint) {
         guard !isButtonDown else { return }
-        let point = convert(event.locationInWindow, from: nil)
         guard railRect.contains(point) else {
             endHover()
             return
         }
-        if let ignoredPointer {
-            let pointer = NSEvent.mouseLocation
-            guard hypot(pointer.x - ignoredPointer.x, pointer.y - ignoredPointer.y)
-                > Self.stillTolerance else { return }
-            self.ignoredPointer = nil
-        }
+        guard pointerTakesPart else { return }
+        ignoredPointer = nil
         if hoverMinutes == nil {
             startStillnessTracking(at: point)
         } else {
             noteMovement(to: point)
         }
         showHover(at: point)
+    }
+
+    private var pointerTakesPart: Bool {
+        guard let ignoredPointer else { return true }
+        let pointer = NSEvent.mouseLocation
+        return hypot(pointer.x - ignoredPointer.x, pointer.y - ignoredPointer.y)
+            > Self.stillTolerance
     }
 
     private func showHover(at point: NSPoint) {
@@ -269,11 +310,14 @@ final class TimeRangeView: NSView {
         selectionChanged()
     }
 
-    /// The selection comes back, unless the hour was zoomed: the time chosen
-    /// there stays selected on the whole day
+    /// Nothing is shown once the pointer has left, even without a hover when
+    /// it left at once after the keys. The time shown on a zoomed hour is
+    /// kept for the keys
     private func endHover() {
-        guard !isButtonDown, hoverMinutes != nil else { return }
+        guard !isButtonDown, pointerTakesPart else { return }
         if zoom != nil { state = shown }
+        isSelectionShown = false
+        ignoredPointer = nil
         endDrag()
     }
 
@@ -291,7 +335,8 @@ final class TimeRangeView: NSView {
         let anchor = TimeInputState.rounded(pressed)
         dragAnchor = anchor
         dragFocus = anchor
-        state.select(from: anchor, to: anchor)
+        state = Self.selection(at: anchor)
+        isSelectionShown = true
         if let hoverZoom {
             zoom = TimeRangeFineDrag(
                 minutes: pressed,
@@ -334,7 +379,7 @@ final class TimeRangeView: NSView {
             }
             dragFocus = TimeInputState.rounded(minutes(atX: point.x + dragOffset))
         }
-        guard state.select(from: anchor, to: dragFocus) else { return }
+        guard state?.select(from: anchor, to: dragFocus) == true else { return }
         selectionChanged()
     }
 
@@ -505,12 +550,11 @@ final class TimeRangeView: NSView {
 
     /// The part of the selection within the hours shown; a time has the
     /// same place for both ends
-    private var shownSpan: (start: CGFloat, end: CGFloat) {
+    private func span(of selection: TimeInputState) -> (start: CGFloat, end: CGFloat) {
         let rail = railRect
-        let shown = shown
         return (
-            min(max(x(forMinutes: shown.start), rail.minX), rail.maxX),
-            min(max(x(forMinutes: shown.end), rail.minX), rail.maxX)
+            min(max(x(forMinutes: selection.start), rail.minX), rail.maxX),
+            min(max(x(forMinutes: selection.end), rail.minX), rail.maxX)
         )
     }
 
@@ -565,8 +609,7 @@ final class TimeRangeView: NSView {
     }
 
     /// The time or range shown, as `13:00` or `13:00〜16:00`
-    var previewText: String {
-        let shown = shown
+    private func previewText(of shown: TimeInputState) -> String {
         let start = TimeRangeSelection.text(forMinutes: shown.start)
         guard shown.mode == .range else { return start }
         let end = TimeRangeSelection.text(forMinutes: shown.end)
@@ -575,10 +618,11 @@ final class TimeRangeView: NSView {
 
     /// Right below the line, or the middle of the part of the range shown,
     /// moved only as far as needed to stay within the rail's width
-    private var previewRect: NSRect {
+    private func previewRect(of shown: TimeInputState) -> NSRect {
         let rail = railRect
-        let size = (previewText as NSString).size(withAttributes: [.font: previewFont])
-        let span = shownSpan
+        let size = (previewText(of: shown) as NSString)
+            .size(withAttributes: [.font: previewFont])
+        let span = span(of: shown)
         let x = (span.start + span.end) / 2 - size.width / 2
         return NSRect(
             x: min(max(x, rail.minX), rail.maxX - size.width),
@@ -589,8 +633,9 @@ final class TimeRangeView: NSView {
     }
 
     private func drawPreview() {
-        let text = previewText as NSString
-        let origin = previewRect.origin
+        guard let shown else { return }
+        let text = previewText(of: shown) as NSString
+        let origin = previewRect(of: shown).origin
         // The rail's color around the glyphs keeps them readable on any
         // background, as for the labels at the rail's ends
         let backing = NSColor(calibratedWhite: 0.18, alpha: 0.98)
@@ -620,8 +665,8 @@ final class TimeRangeView: NSView {
         }
         drawRailBackground()
         let shown = shown
-        if shown.mode == .range {
-            let span = shownSpan
+        if let shown, shown.mode == .range {
+            let span = span(of: shown)
             NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
             NSRect(
                 x: span.start,
@@ -645,7 +690,7 @@ final class TimeRangeView: NSView {
             drawTickLine(atX: tickX, label: tick.label)
         }
 
-        if shown.mode == .time {
+        if let shown, shown.mode == .time {
             strokeRail(
                 x: x(forMinutes: shown.start),
                 from: rail.minY,
@@ -787,21 +832,36 @@ final class TimeRangeView: NSView {
     override func isAccessibilityElement() -> Bool { false }
 
     override func accessibilityChildren() -> [Any]? {
-        [previewElement, startElement, endElement]
+        shown == nil
+            ? [startElement, endElement]
+            : [previewElement, startElement, endElement]
     }
 
+    /// The label is there only while it is drawn; the sliders have the value
+    /// the keys act on, and none until a time is chosen
     private func updateAccessibility() {
-        let shown = shown
         let rail = railRect
-        let span = shownSpan
-        let isRange = shown.mode == .range
-        previewElement.setAccessibilityValue(previewText)
-        previewElement.setAccessibilityFrameInParentSpace(previewRect)
-        startElement.setAccessibilityLabel(isRange ? "開始時刻" : "時刻")
+        let shown = shown
+        previewElement.setAccessibilityValue(shown.map { previewText(of: $0) })
+        previewElement.setAccessibilityFrameInParentSpace(
+            shown.map { previewRect(of: $0) } ?? .zero
+        )
+        let target = target
+        startElement.setAccessibilityLabel(
+            target?.mode == .range ? "開始時刻" : "時刻"
+        )
         endElement.setAccessibilityLabel("終了時刻")
+        guard let target else {
+            for element in [startElement, endElement] {
+                element.setAccessibilityValue(nil)
+                element.setAccessibilityFrameInParentSpace(rail)
+            }
+            return
+        }
+        let span = span(of: target)
         for (element, minutes, x) in [
-            (startElement, shown.start, span.start),
-            (endElement, shown.end, span.end)
+            (startElement, target.start, span.start),
+            (endElement, target.end, span.end)
         ] {
             element.setAccessibilityValue(TimeRangeSelection.text(forMinutes: minutes))
             element.setAccessibilityFrameInParentSpace(NSRect(

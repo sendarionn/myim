@@ -97,21 +97,14 @@ final class TimeWindowController: NSObject {
         return true
     }
 
-    /// Opens the rail at the time now
+    /// Opens the rail with no time chosen; a pointer already on it hovers
     func begin(near anchorFrame: NSRect, actions: Actions) {
         hide()
         self.actions = actions
         startWatching()
-        let components = Calendar.current.dateComponents(
-            [.hour, .minute],
-            from: Date()
-        )
-        let time = TimeSelectionState(
-            hour: components.hour ?? 0,
-            minute: components.minute ?? 0
-        ) ?? TimeSelectionState(hour: 0, minute: 0)!
-        rangeView.begin(with: time)
+        rangeView.begin()
         show(near: anchorFrame)
+        rangeView.hoverAtPointer()
     }
 
     /// Shows the rail again at the time or range chosen before
