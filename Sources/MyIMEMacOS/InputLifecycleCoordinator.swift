@@ -40,7 +40,17 @@ final class InputLifecycleCoordinator {
 
     @discardableResult
     func updateClient(bundleIdentifier: String?) -> InputClientRole {
-        session.updateClient(bundleIdentifier: bundleIdentifier)
+        session.updateClient(
+            bundleIdentifier: bundleIdentifier,
+            isEditingSettings: SettingsWindow.isKey
+        )
+    }
+
+    /// The input is in a field of myim's own settings
+    var servesSettings: Bool {
+        participatesInInputSessionLifecycle
+            && clientBundleIdentifier
+                == InputClientRole.inputMethodBundleIdentifier
     }
 
     func activate(

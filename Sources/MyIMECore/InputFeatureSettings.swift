@@ -73,7 +73,7 @@ public struct InputFeatureSettings {
             ) {
                 return [legacy]
             }
-            return ["en"]
+            return ["en", "zh-Hans"]
         }
         nonmutating set {
             defaults.set(

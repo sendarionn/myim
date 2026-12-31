@@ -228,7 +228,8 @@ final class InputController: IMKInputController {
             ),
             extensions: javaScriptExtensionSettingsController,
             consents: consentManagementController
-        )
+        ),
+        finishInput: { finishSettingsInput() }
     )
     /// The session the settings were last opened from, which follows what is
     /// changed in them. Kept even once it has ended, so that the settings
@@ -366,7 +367,8 @@ final class InputController: IMKInputController {
               let client = controller.activeInputClient,
               let textClient = client as? IMKTextInput,
               InputClientRole.resolve(
-                bundleIdentifier: textClient.bundleIdentifier()
+                bundleIdentifier: textClient.bundleIdentifier(),
+                isEditingSettings: SettingsWindow.isKey
               ).participatesInInputSessionLifecycle,
               !SecureInputDetector.isEnabled else {
             CandidateDeletionGlobalHotKey.shared.deactivate()
@@ -577,13 +579,18 @@ final class InputController: IMKInputController {
         let senderBundleIdentifier = (sender as? IMKTextInput)?
             .bundleIdentifier()
         guard InputClientRole.resolve(
-            bundleIdentifier: senderBundleIdentifier
+            bundleIdentifier: senderBundleIdentifier,
+            isEditingSettings: SettingsWindow.isKey
         ).participatesInInputSessionLifecycle else {
             return false
         }
 
         guard event.type == .keyDown else {
             return false
+        }
+        // A field of the settings activated before their window was key
+        if !lifecycleCoordinator.participatesInInputSessionLifecycle {
+            activateServer(sender)
         }
         lastKeyDownTime = ProcessInfo.processInfo.systemUptime
         // A key typed while the selection is copied for brackets ends it;
@@ -1628,8 +1635,30 @@ final class InputController: IMKInputController {
     private func openSettingsWindow(_ sender: Any?) {
         let inputFrame = activeInputClient.map { inputLocation(for: $0) }
             ?? .zero
-        Self.settingsController = self
+        // Opened again while typing in the settings, they stay with the
+        // session of the application they were opened from
+        if !lifecycleCoordinator.servesSettings
+            || Self.settingsController == nil {
+            Self.settingsController = self
+        }
         Self.settingsWindowPresenter.show(near: inputFrame)
+    }
+
+    /// Commits what is typed in a field of the settings while the field is
+    /// still there. The fields of a window share one text view, so a later
+    /// commit would go into the next field
+    private static func finishSettingsInput() {
+        guard let controller = activeController,
+              controller.lifecycleCoordinator.servesSettings,
+              let client = controller.activeInputClient else { return }
+        controller.clearTimeSelection()
+        controller.clearBookmarkSearch(client: client)
+        controller.clearMapSearch(client: client)
+        controller.finishControllerSession(
+            client: client,
+            commitsComposition: true,
+            closesController: false
+        )
     }
 
     private static var settingsActions: SettingsModel.Actions {
@@ -2080,6 +2109,12 @@ final class InputController: IMKInputController {
         )
     }
 
+    /// With the settings, myim in front does not mean that one of its
+    /// information panels is being used
+    private var isMovingWithinSettings: Bool {
+        lifecycleCoordinator.servesSettings || SettingsWindow.isKey
+    }
+
     override func deactivateServer(_ sender: Any!) {
         guard lifecycleCoordinator.participatesInInputSessionLifecycle else {
             Self.lifecycleLogger.notice(
@@ -2107,7 +2142,8 @@ final class InputController: IMKInputController {
             .frontmostApplication?.bundleIdentifier
         let preservesExternalInformation = previewWindow
             .shouldPreserveForExternalInteraction(
-                frontmostBundleIdentifier: frontmostBundleIdentifier
+                frontmostBundleIdentifier: isMovingWithinSettings
+                    ? nil : frontmostBundleIdentifier
             )
         let panelPolicy = InputPanelDismissalPolicy.deactivation(
             isExternalInformationInteractionActive: preservesExternalInformation,
@@ -2184,8 +2220,9 @@ final class InputController: IMKInputController {
             return
         }
         if previewWindow.shouldPreserveForExternalInteraction(
-            frontmostBundleIdentifier: NSWorkspace.shared
-                .frontmostApplication?.bundleIdentifier
+            frontmostBundleIdentifier: isMovingWithinSettings
+                ? nil
+                : NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         ) {
             dismissInputSessionPanels(using: .deactivation(
                 isExternalInformationInteractionActive: true,

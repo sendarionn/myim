@@ -2,14 +2,48 @@
 import MyIMECore
 import SwiftUI
 
+/// The settings are typed in as the windows of any application, unlike
+/// myim's panels
+final class SettingsWindow: NSPanel {
+    /// Commits what is being typed with myim
+    var finishInput: () -> Void = {}
+
+    static var isKey: Bool { NSApp.keyWindow is SettingsWindow }
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        if responder !== firstResponder,
+           (firstResponder as? NSTextView)?.hasMarkedText() == true {
+            finishInput()
+        }
+        return super.makeFirstResponder(responder)
+    }
+
+    /// A shortcut being recorded is not taken by the edit menu
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let recorder = firstResponder as? ShortcutRecorderButton,
+           recorder.isRecording {
+            recorder.keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// The settings window, made once and kept, so that its place, its size, the
 /// item on display and how far each item is scrolled stay while myim runs
 final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
     let model: SettingsModel
     private var window: NSWindow?
+    private let finishInput: () -> Void
+    private let editMenu = SettingsEditMenu.make()
+    /// The application last in front other than myim, returned to when the
+    /// settings close
+    private var returnApplication: NSRunningApplication?
+    private var applicationObserver: NSObjectProtocol?
 
-    init(model: SettingsModel) {
+    init(model: SettingsModel, finishInput: @escaping () -> Void) {
         self.model = model
+        self.finishInput = finishInput
         super.init()
         model.prepareLanguage = { [weak self] in self?.prepare($0) }
         model.showExtensions = { [weak self] in self?.offerExtensionUpdates() }
@@ -24,6 +58,7 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
         let isNewPresentation = window?.isVisible != true
         let window = self.window ?? makeWindow(near: inputFrame)
         self.window = window
+        rememberReturnApplication(NSWorkspace.shared.frontmostApplication)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if isNewPresentation {
@@ -48,12 +83,40 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
     /// drawn again, so the click that brought the window forward still
     /// reaches its button
     func windowDidBecomeKey(_ notification: Notification) {
+        NSApp.mainMenu = editMenu
         refreshDisplayedItem(offersUpdates: false)
+    }
+
+    /// The panels of myim keep getting their keys without a menu
+    func windowDidResignKey(_ notification: Notification) {
+        if NSApp.mainMenu === editMenu { NSApp.mainMenu = nil }
     }
 
     /// Ends the editing of a URL, which is saved when it can be used
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
+        let application = returnApplication
+        returnApplication = nil
+        guard NSApp.isActive, let application else { return }
+        // Once the window is gone, unless another one of myim takes over
+        DispatchQueue.main.async {
+            guard NSApp.isActive, NSApp.keyWindow == nil,
+                  !application.isTerminated else { return }
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: application)
+                application.activate()
+            } else {
+                application.activate(options: [])
+            }
+        }
+    }
+
+    private func rememberReturnApplication(_ application: NSRunningApplication?) {
+        guard let application,
+              InputClientRole.resolve(
+                bundleIdentifier: application.bundleIdentifier
+              ) == .sourceApplication else { return }
+        returnApplication = application
     }
 
     private func refreshDisplayedItem(offersUpdates: Bool) {
@@ -81,7 +144,7 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow(near inputFrame: NSRect) -> NSWindow {
-        let window = NSPanel(
+        let window = SettingsWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 500),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
@@ -97,6 +160,17 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
         window.contentMinSize = SettingsSplitViewController.minimumSize
         window.setContentSize(NSSize(width: 700, height: 500))
         window.delegate = self
+        window.finishInput = finishInput
+        applicationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self, self.window?.isVisible == true else { return }
+            self.rememberReturnApplication(notification.userInfo?[
+                NSWorkspace.applicationUserInfoKey
+            ] as? NSRunningApplication)
+        }
         window.layoutIfNeeded()
         placeOnActiveScreen(window, near: inputFrame)
         return window

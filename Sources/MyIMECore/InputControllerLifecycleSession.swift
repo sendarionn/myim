@@ -61,10 +61,14 @@ public struct InputControllerLifecycleSession: Equatable, Sendable {
 
     @discardableResult
     public mutating func updateClient(
-        bundleIdentifier: String?
+        bundleIdentifier: String?,
+        isEditingSettings: Bool = false
     ) -> InputClientRole {
         clientBundleIdentifier = bundleIdentifier
-        clientRole = InputClientRole.resolve(bundleIdentifier: bundleIdentifier)
+        clientRole = InputClientRole.resolve(
+            bundleIdentifier: bundleIdentifier,
+            isEditingSettings: isEditingSettings
+        )
         return clientRole
     }
 

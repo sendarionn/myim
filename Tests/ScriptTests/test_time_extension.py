@@ -70,13 +70,21 @@ process.stdout.write(JSON.stringify(timeRangeFormats({{
             "9時5分から10時15分", "09:05から10:15",
         ])
 
-    def test_half_is_offered_only_when_both_ends_have_it(self):
+    def test_half_is_offered_at_each_end_that_has_it(self):
         both = self.range_text(13 * 60 + 30, 14 * 60 + 30)
-        one = self.range_text(13 * 60 + 30, 15 * 60)
+        start_only = self.range_text(13 * 60 + 30, 14 * 60 + 45)
+        end_only = self.range_text(13 * 60 + 15, 14 * 60 + 30)
 
         self.assertIn("13時半〜14時半", both)
-        self.assertEqual(len(both), 3 * 3)
-        self.assertFalse(any("半" in text for text in one))
+        self.assertEqual(len(both), 5)
+        self.assertEqual(
+            [text for text in start_only if "半" in text],
+            ["13時半〜14時45分"],
+        )
+        self.assertEqual(
+            [text for text in end_only if "半" in text],
+            ["13時15分〜14時半"],
+        )
 
     def test_clock_formats_are_unchanged(self):
         self.assertEqual(self.candidates(9, 30), ["9時30分", "09:30", "9時半"])

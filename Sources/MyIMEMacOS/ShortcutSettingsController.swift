@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-private final class ShortcutRecorderButton: NSButton {
+final class ShortcutRecorderButton: NSButton {
     let feature: MyIMFeatureShortcut
-    private var isRecording = false
+    private(set) var isRecording = false
 
     init(feature: MyIMFeatureShortcut) {
         self.feature = feature
