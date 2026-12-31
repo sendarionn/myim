@@ -290,14 +290,14 @@ public struct StandardConversionCandidateSource: Sendable {
         let (
             generatedVerbInflections,
             adjectiveInflections,
-            supplementaryInflections
+            knownSupplementaryInflections,
+            extendedInflections
         ) = generatedInflections(
             for: context.conversionReading,
             lookupReadings: lookupReadings
         )
         let generatedVerbInflectionTexts = generatedVerbInflections.map(\.text)
         let adjectiveInflectionTexts = adjectiveInflections.map(\.text)
-        let supplementaryInflectionTexts = supplementaryInflections.map(\.text)
         let numericPrefixes = numericPrefixCandidates(
             for: context.conversionReading,
             history: context.selectionHistory,
@@ -310,6 +310,14 @@ public struct StandardConversionCandidateSource: Sendable {
             + moraicNExact
             + imported.reading.exact
             + imported.spelling.exact
+        // An extended inflection such as 書け that another source gives
+        // already leaves that candidate and its origin as they are
+        let givenTexts = Set(
+            exactDictionaryCandidates + particles + numericPrefixes
+        )
+        let supplementaryInflections = knownSupplementaryInflections
+            + extendedInflections.filter { !givenTexts.contains($0.text) }
+        let supplementaryInflectionTexts = supplementaryInflections.map(\.text)
         let generatedParticles = JapaneseParticleCandidateGenerator
             .generatedOnlyCandidates(
                 generated: particles,
@@ -400,13 +408,13 @@ public struct StandardConversionCandidateSource: Sendable {
     /// of nouns, such as 便利になった, which tell a reconversion whether a
     /// reading restored for a text gives the text back
     public func generatedInflectionTexts(for reading: String) -> [String] {
-        let (verbs, adjectives, supplementary) = generatedInflections(
+        let (verbs, adjectives, supplementary, extended) = generatedInflections(
             for: reading,
             lookupReadings: RomajiCanonicalizer.dictionaryLookupInputs(
                 from: reading
             )
         )
-        return (verbs + adjectives + supplementary).map(\.text)
+        return (verbs + adjectives + supplementary + extended).map(\.text)
             + particleCompositions(for: reading)
                 .filter(\.isSupplementary).map(\.text)
     }
@@ -417,7 +425,8 @@ public struct StandardConversionCandidateSource: Sendable {
     ) -> (
         verbs: [GeneratedInflectionCandidate],
         adjectives: [GeneratedInflectionCandidate],
-        supplementary: [GeneratedInflectionCandidate]
+        supplementary: [GeneratedInflectionCandidate],
+        extended: [GeneratedInflectionCandidate]
     ) {
         let conjugations = verbConjugationGenerator.candidateGroups(
             for: reading
@@ -444,12 +453,19 @@ public struct StandardConversionCandidateSource: Sendable {
         )
         // A text generated already keeps its own base form
         let generated = Set((verbs + adjectives).map(\.text))
+        let supplementary = Self.mergingGeneratedInflections(
+            conjugations.supplementary + adjectiveInflections.supplementary
+        ).filter { !generated.contains($0.text) }
+        let generatedWithSupplementary = generated.union(
+            supplementary.map(\.text)
+        )
         return (
             verbs,
             adjectives,
+            supplementary,
             Self.mergingGeneratedInflections(
-                conjugations.supplementary + adjectiveInflections.supplementary
-            ).filter { !generated.contains($0.text) }
+                conjugations.extended + adjectiveInflections.extended
+            ).filter { !generatedWithSupplementary.contains($0.text) }
         )
     }
 

@@ -230,6 +230,31 @@ public enum JapaneseParticleCandidateGenerator {
         )
     }
 
+    /// Two particles that follow a noun in a row, as in 東京への. Only the
+    /// pairs listed are joined, after every expression above. Pairs that
+    /// many words end like, such as でも and とも, follow stems of three
+    /// letters or more
+    private static let particlePairs: [Particle] = [
+        ("heno", "への", 2), ("karano", "からの", 2), ("madeno", "までの", 2),
+        ("deno", "での", 3), ("tono", "との", 3),
+        ("niha", "には", 3), ("nimo", "にも", 3),
+        ("deha", "では", 3), ("demo", "でも", 3),
+        ("toha", "とは", 3), ("tomo", "とも", 3),
+        ("heha", "へは", 3), ("hemo", "へも", 3),
+        ("karaha", "からは", 3), ("karamo", "からも", 3),
+        ("madeha", "までは", 3), ("mademo", "までも", 3),
+        ("yoriha", "よりは", 3), ("yorimo", "よりも", 3),
+        ("dakeno", "だけの", 3), ("dakede", "だけで", 3),
+        ("dakeha", "だけは", 3), ("dakega", "だけが", 3),
+        ("dakewo", "だけを", 3), ("dakeni", "だけに", 3)
+    ].map { reading, text, minimumStemLength in
+        Particle(
+            reading: reading, text: text,
+            trailingConnection: .nounPhraseByScript,
+            minimumStemLength: minimumStemLength
+        )
+    }.sorted { $0.reading.count > $1.reading.count }
+
     private static let nounSuffixes: [Particle] = [
         ("mae", "前"), ("go", "後"), ("you", "用"), ("muke", "向け"),
         ("betsu", "別"), ("goto", "ごと")
@@ -268,7 +293,7 @@ public enum JapaneseParticleCandidateGenerator {
     /// Every supplementary expression with its reading, for restoring the
     /// reading of a selected text
     static let supplementaryEndings: [(reading: String, text: String)] =
-        supplementaryExpressions.map { ($0.reading, $0.text) }
+        (supplementaryExpressions + particlePairs).map { ($0.reading, $0.text) }
 
     /// What every form of each rule that follows a noun begins with, such
     /// as に of になる and にする
@@ -414,34 +439,45 @@ public enum JapaneseParticleCandidateGenerator {
                 )
             }
         }
-        for particle in supplementaryExpressions {
-            guard results.count < limit else { return results }
-            guard input.hasSuffix(particle.reading) else { continue }
-            var stem = input.dropLast(particle.reading.count)
-            // The mark that keeps ん apart from 以外 and 用
-            if stem.last == "'" { stem = stem.dropLast() }
-            append(
-                stem: String(stem),
-                particle: particle,
-                isSupplementary: true
-            )
+        func appendSupplementary(_ particles: [Particle]) {
+            for particle in particles {
+                guard results.count < limit else { return }
+                guard input.hasSuffix(particle.reading) else { continue }
+                var stem = input.dropLast(particle.reading.count)
+                // The mark that keeps ん apart from 以外 and 用
+                if stem.last == "'" { stem = stem.dropLast() }
+                append(
+                    stem: String(stem),
+                    particle: particle,
+                    isSupplementary: true
+                )
+            }
         }
+        appendSupplementary(supplementaryExpressions)
         guard results.count < limit else { return results }
-        for (expression, word) in nominalMatches(
+        let nominals = nominalMatches(
             for: input,
             adjectiveDictionary: adjectiveDictionary,
             exactCandidates: exactCandidates
-        ) {
-            let text = word.surface + expression.surfaceSuffix
-            guard seen.insert(text).inserted else { continue }
-            results.append(ParticleComposition(
-                text: text,
-                base: word.base.surface,
-                baseReading: word.base.reading,
-                isSupplementary: true
-            ))
-            if results.count >= limit { break }
+        )
+        func appendNominals(extended: Bool) {
+            for (expression, word) in nominals
+            where (expression.tier(after: word) == .extended) == extended {
+                guard results.count < limit else { return }
+                let text = word.surface + expression.surfaceSuffix
+                guard seen.insert(text).inserted else { continue }
+                results.append(ParticleComposition(
+                    text: text,
+                    base: word.base.surface,
+                    baseReading: word.base.reading,
+                    isSupplementary: true
+                ))
+            }
         }
+        // The extended ones take only the places the others leave
+        appendNominals(extended: false)
+        appendNominals(extended: true)
+        appendSupplementary(particlePairs)
         return results
     }
 
@@ -485,7 +521,7 @@ public enum JapaneseParticleCandidateGenerator {
                         steps: [isNaAdjective ? .naAdjective : .noun],
                         isDictionaryVerb: false,
                         stage: 0,
-                        isSupplementary: false
+                        tier: .basic
                     )
                     if isNaAdjective {
                         naAdjectives.append(word)

@@ -31,20 +31,22 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
         limit: Int = 16
     ) -> [GeneratedInflectionCandidate] {
         let groups = candidateGroups(for: input, limit: limit)
-        return groups.inflections + groups.supplementary
+        return groups.inflections + groups.supplementary + groups.extended
     }
 
     /// The candidates of supplementary rules and expressions, such as
     /// 高くする and 高そう, are `supplementary`, which follow every other
-    /// candidate; the limit covers both groups
+    /// candidate, and those of extended ones, such as 高くありません, are
+    /// `extended`, which follow these too; the limit covers every group
     func candidateGroups(
         for input: String,
         limit: Int = 16
     ) -> (
         inflections: [GeneratedInflectionCandidate],
-        supplementary: [GeneratedInflectionCandidate]
+        supplementary: [GeneratedInflectionCandidate],
+        extended: [GeneratedInflectionCandidate]
     ) {
-        guard limit > 0 else { return ([], []) }
+        guard limit > 0 else { return ([], [], []) }
         let input = RomajiCanonicalizer.canonicalInput(from: input)
         var search = ConnectionSearch(roots: adjectiveForms)
         // The plain inflections come first, then those joined to more
@@ -59,13 +61,10 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
                     $0.element.word,
                     before: $0.element.expression
                 ),
-                isSupplementary: $0.element.expression
-                    .isSupplementary(after: $0.element.word)
+                tier: $0.element.expression.tier(after: $0.element.word)
             )
         }.sorted {
-            if $0.isSupplementary != $1.isSupplementary {
-                return !$0.isSupplementary
-            }
+            if $0.tier != $1.tier { return $0.tier < $1.tier }
             if $0.isPlain != $1.isPlain { return $0.isPlain }
             let lengths = ($0.base.reading.count, $1.base.reading.count)
             if lengths.0 != lengths.1 { return lengths.0 < lengths.1 }
@@ -73,30 +72,29 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
         }
         var order: [String] = []
         var basesByText: [String: [InflectionBaseIdentity]] = [:]
-        var supplementary = Set<String>()
+        var tiersByText: [String: CandidateTier] = [:]
         for match in matches {
-            if basesByText[match.text] == nil {
+            if let tier = tiersByText[match.text] {
+                guard match.tier == tier else { continue }
+            } else {
                 guard order.count < limit else { continue }
                 order.append(match.text)
-                if match.isSupplementary { supplementary.insert(match.text) }
-            } else if match.isSupplementary,
-                      !supplementary.contains(match.text) {
-                continue
+                tiersByText[match.text] = match.tier
             }
             if basesByText[match.text]?.contains(match.base) != true {
                 basesByText[match.text, default: []].append(match.base)
             }
         }
-        func candidates(_ texts: [String]) -> [GeneratedInflectionCandidate] {
-            texts.map {
+        func candidates(_ tier: CandidateTier) -> [GeneratedInflectionCandidate] {
+            order.filter { tiersByText[$0] == tier }.map {
                 GeneratedInflectionCandidate(
                     text: $0, bases: basesByText[$0] ?? []
                 )
             }
         }
         return (
-            candidates(order.filter { !supplementary.contains($0) }),
-            candidates(order.filter { supplementary.contains($0) })
+            candidates(.basic), candidates(.supplementary),
+            candidates(.extended)
         )
     }
 
@@ -160,7 +158,7 @@ public struct JapaneseAdjectiveInflectionCandidateGenerator: Sendable {
                 steps: [.adjective],
                 isDictionaryVerb: false,
                 stage: 0,
-                isSupplementary: false
+                tier: .basic
             )
         }
     }

@@ -91,6 +91,24 @@ enum ConnectedWordClass: Hashable, Sendable {
     case nominal
 }
 
+/// Where a candidate stands among those of the same reading; a later tier
+/// never moves an earlier one or replaces the word it was made from
+enum CandidateTier: Int, Comparable, CaseIterable, Sendable {
+    case basic
+    /// Follows every other rule, adjective, and particle candidate
+    case supplementary
+    /// Follows the supplementary candidates too
+    case extended
+
+    static func < (lhs: CandidateTier, rhs: CandidateTier) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    init(isSupplementary: Bool, isExtended: Bool) {
+        self = isExtended ? .extended : isSupplementary ? .supplementary : .basic
+    }
+}
+
 /// One step of a generated word: the dictionary word it starts from, or a
 /// rule applied to it
 enum ConnectionStep: Hashable, Sendable {
@@ -138,6 +156,24 @@ enum ConnectionStep: Hashable, Sendable {
     case ability
     /// 過ぎる after an adjective
     case excess
+    /// 受身, 使役, and 使役受身 of a compound verb or an auxiliary, such as
+    /// 書き続けさせる
+    case voice
+    /// The potential of a compound verb or an auxiliary, such as
+    /// 読み直せる and 読んでもらえる
+    case voicePotential
+
+    /// The step of a dictionary verb in the same voice, whose connections
+    /// this one takes
+    var dictionaryEquivalent: ConnectionStep {
+        switch self {
+        case .voice: .verb
+        case .voicePotential: .potentialVerb
+        default: self
+        }
+    }
+
+    var isVoice: Bool { dictionaryEquivalent != self }
 }
 
 /// A word joined after one form of the word before it, conjugating as its
@@ -151,9 +187,13 @@ struct ConnectionRule: Sendable {
     /// The steps the rule may directly follow; a pair missing here is
     /// never generated
     let follows: Set<ConnectionStep>
-    /// Candidates made with the rule come after those the other rules,
-    /// adjectives, and particles give for the same reading
-    let isSupplementary: Bool
+    /// Where the candidates made with the rule stand
+    let tier: CandidateTier
+    /// The classes of the word before that take the rule; nil takes every
+    /// class
+    private let precedingClasses: Set<VerbConjugationClass>?
+    /// An ending of the word before that does not take the rule
+    private let excludedEnding: String?
     /// The joined word in each of its forms
     let forms: [ConnectableForm: (reading: String, surface: String)]
 
@@ -165,12 +205,22 @@ struct ConnectionRule: Sendable {
         requiring requiredForm: ConnectableForm,
         after follows: Set<ConnectionStep>,
         without missingForms: Set<VerbConjugationForm> = [],
-        isSupplementary: Bool = false
+        irregular irregularForms: [
+            VerbConjugationForm: (reading: String, surface: String)
+        ] = [:],
+        classes precedingClasses: Set<VerbConjugationClass>? = nil,
+        excluding excludedEnding: String? = nil,
+        isSupplementary: Bool = false,
+        isExtended: Bool = false
     ) {
         self.step = step
         self.reading = reading
         self.surface = surface
-        self.isSupplementary = isSupplementary
+        tier = CandidateTier(
+            isSupplementary: isSupplementary, isExtended: isExtended
+        )
+        self.precedingClasses = precedingClasses
+        self.excludedEnding = excludedEnding
         self.requiredForm = requiredForm
         self.wordClass = wordClass
         self.follows = follows
@@ -179,7 +229,8 @@ struct ConnectionRule: Sendable {
             switch (wordClass, form) {
             case let (.verb(conjugationClass), .verb(verbForm))
                 where !missingForms.contains(verbForm):
-                forms[form] = VerbConjugationCandidateGenerator.conjugate(
+                forms[form] = irregularForms[verbForm]
+                    ?? VerbConjugationCandidateGenerator.conjugate(
                     VerbConjugationDictionary.Entry(
                         reading: reading,
                         surface: surface,
@@ -203,11 +254,34 @@ struct ConnectionRule: Sendable {
         self.forms = forms
     }
 
+    /// Whether the rule may join `word`, already in the form it requires
+    func allows<Base>(_ word: ConnectedForm<Base>) -> Bool {
+        guard let last = word.steps.last, !word.steps.contains(step),
+              excludedEnding.map({ !word.surface.hasSuffix($0) }) ?? true
+        else { return false }
+        if let precedingClasses {
+            guard case let .verb(value) = word.wordClass,
+                  precedingClasses.contains(value) else { return false }
+        }
+        if step.isVoice {
+            // One voice is added at most, and never to a dictionary verb,
+            // whose voices the verb table gives
+            return follows.contains(last)
+                && !word.steps.contains(where: \.isVoice)
+                && (last != .verb || word.takesVoice)
+        }
+        guard last.isVoice else { return follows.contains(last) }
+        // A voice does not open a connection closed to the verb it is made
+        // from, so 試してみられている is left out as 試してみている is
+        return follows.contains(last.dictionaryEquivalent)
+            && (word.steps.dropLast().last.map(follows.contains) ?? false)
+    }
+
     /// The most rules one candidate may take, enough for
     /// 残ってしまっていたくならない
     static let maximumSteps = 5
 
-    static let all = basicRules + supplementaryRules
+    static let all = basicRules + supplementaryRules + extendedRules
 
     private static let basicRules: [ConnectionRule] = [
         ConnectionRule(
@@ -275,7 +349,7 @@ struct ConnectionRule: Sendable {
         ConnectionRule(
             .aru, "aru", "ある", .verb(.godan), requiring: .verb(.te),
             after: [.verb, .oku],
-            without: [.negative, .beforeZu, .volitional]
+            without: [.negative, .beforeZu, .volitional, .imperative]
         ),
         ConnectionRule(
             .negation, "nai", "ない", .iAdjective,
@@ -319,6 +393,7 @@ struct ConnectionRule: Sendable {
             after: [
                 .verb, .iru, .shimau, .oku, .miru, .become, .make, .come
             ],
+            irregular: [.imperative: ("kure", "くれ")],
             isSupplementary: true
         ),
         ConnectionRule(
@@ -399,6 +474,105 @@ struct ConnectionRule: Sendable {
             isSupplementary: true
         )
     ]
+
+    private static let extendedRules = politeRules + voiceRules
+
+    /// いただく and くださる take the places of もらう and くれる
+    private static let politeRules: [ConnectionRule] = [
+        ConnectionRule(
+            .receive, "itadaku", "いただく", .verb(.godan),
+            requiring: .verb(.te),
+            after: [.verb, .iru, .oku, .miru, .become, .make, .come],
+            without: [.imperative], isExtended: true
+        ),
+        // くださいます, but くださって and くださらない as other godan
+        // verbs; its imperative is the expression ください
+        ConnectionRule(
+            .favor, "kudasaru", "くださる", .verb(.godan),
+            requiring: .verb(.te),
+            after: [
+                .verb, .iru, .shimau, .oku, .miru, .become, .make, .come
+            ],
+            without: [.volitional, .imperative],
+            irregular: [.beforeMasu: ("kudasai", "ください")],
+            isExtended: true
+        )
+    ]
+
+    /// The voices of a compound verb and of the auxiliaries that take them
+    /// naturally, each an ichidan verb; `.verb` stands for a compound here
+    private static let voiceRules: [ConnectionRule] = {
+        func rule(
+            _ step: ConnectionStep,
+            _ reading: String,
+            _ surface: String,
+            requiring form: VerbConjugationForm,
+            of classes: Set<VerbConjugationClass>,
+            after follows: Set<ConnectionStep>,
+            excluding excludedEnding: String? = nil
+        ) -> ConnectionRule {
+            ConnectionRule(
+                step, reading, surface, .verb(.ichidan),
+                requiring: .verb(form), after: follows, classes: classes,
+                excluding: excludedEnding, isExtended: true
+            )
+        }
+        let godan: Set<VerbConjugationClass> = [.godan, .godanIku]
+        let godanSteps: Set<ConnectionStep> = [.verb, .oku, .shimau, .go]
+        let ichidanSteps: Set<ConnectionStep> = [.verb, .iru, .miru]
+        return [
+            rule(
+                .voicePotential, "ru", "る", requiring: .conditional,
+                of: godan, after: godanSteps.union([.receive])
+            ),
+            rule(
+                .voicePotential, "rareru", "られる", requiring: .continuative,
+                of: [.ichidan], after: [.iru, .miru, .give]
+            ),
+            rule(
+                .voicePotential, "rareru", "られる", requiring: .negative,
+                of: [.kuru], after: [.come]
+            ),
+            rule(
+                .voice, "reru", "れる", requiring: .negative,
+                of: godan, after: godanSteps
+            ),
+            // Also the potential of the ichidan compounds
+            rule(
+                .voice, "rareru", "られる", requiring: .continuative,
+                of: [.ichidan], after: [.verb]
+            ),
+            rule(
+                .voice, "seru", "せる", requiring: .negative,
+                of: godan, after: godanSteps
+            ),
+            rule(
+                .voice, "saseru", "させる", requiring: .continuative,
+                of: [.ichidan], after: ichidanSteps
+            ),
+            rule(
+                .voice, "saseru", "させる", requiring: .negative,
+                of: [.kuru], after: [.come]
+            ),
+            rule(
+                .voice, "serareru", "せられる", requiring: .negative,
+                of: godan, after: godanSteps
+            ),
+            // す verbs have no short form: 直させられる, not 直さされる
+            rule(
+                .voice, "sareru", "される", requiring: .negative,
+                of: godan, after: godanSteps, excluding: "さ"
+            ),
+            rule(
+                .voice, "saserareru", "させられる", requiring: .continuative,
+                of: [.ichidan], after: ichidanSteps
+            ),
+            rule(
+                .voice, "saserareru", "させられる", requiring: .negative,
+                of: [.kuru], after: [.come]
+            )
+        ]
+    }()
 }
 
 /// An expression that closes a candidate after one form of its
@@ -413,16 +587,19 @@ struct FollowingExpression: Sendable {
     /// Readings such as `-sou` and `-you` are also common nouns, so
     /// these forms are offered for common verbs only
     let maximumCost: Int?
-    /// The verb classes the expression joins; nil joins every class
+    /// The verb classes the expression joins, with the 受身 and 使役 made
+    /// from them; nil joins every class
     let classes: Set<VerbConjugationClass>?
+    /// Joins `classes` by the last word alone, so 呼ばれる counts as ichidan
+    /// rather than as the godan 呼ぶ
+    private let matchesLastWordOnly: Bool
     /// The steps the expression may follow; nil follows every step
     let steps: Set<ConnectionStep>?
     /// The words, in the form asked for, that take the expression; nil
     /// takes every word
     let surfaces: Set<String>?
-    /// Candidates closed by the expression come after those the other
-    /// expressions and particles give for the same reading
-    private let isSupplementary: Bool
+    /// Where the candidates closed by the expression stand
+    private let tier: CandidateTier
 
     private init(
         _ readingSuffix: String,
@@ -433,7 +610,9 @@ struct FollowingExpression: Sendable {
         classes: Set<VerbConjugationClass>? = nil,
         steps: Set<ConnectionStep>? = nil,
         surfaces: Set<String>? = nil,
-        isSupplementary: Bool = false
+        matchesLastWordOnly: Bool = false,
+        isSupplementary: Bool = false,
+        isExtended: Bool = false
     ) {
         self.requiredForm = requiredForm
         self.readingSuffix = readingSuffix
@@ -443,7 +622,10 @@ struct FollowingExpression: Sendable {
         self.classes = classes
         self.steps = steps
         self.surfaces = surfaces
-        self.isSupplementary = isSupplementary
+        self.matchesLastWordOnly = matchesLastWordOnly
+        tier = CandidateTier(
+            isSupplementary: isSupplementary, isExtended: isExtended
+        )
     }
 
     private init(
@@ -461,10 +643,12 @@ struct FollowingExpression: Sendable {
         )
     }
 
+    /// The label differs from that for verbs, as `.te` and `.past` name a
+    /// form of either and would otherwise be read as an adjective's
     private init(
         _ readingSuffix: String,
         _ surfaceSuffix: String,
-        requiring form: AdjectiveForm,
+        requiringAdjective form: AdjectiveForm,
         after steps: Set<ConnectionStep>? = nil
     ) {
         self.init(
@@ -476,10 +660,13 @@ struct FollowingExpression: Sendable {
         (maximumCost.map { word.classCost < $0 } ?? true)
             && (classes.map { allowed in
                 guard case let .verb(value) = word.wordClass else { return false }
-                return allowed.contains(value)
+                return allowed.contains(value) || (!matchesLastWordOnly
+                    && (word.voicedClass.map(allowed.contains) ?? false))
             } ?? true)
             && (steps.map { allowed in
-                word.steps.last.map(allowed.contains) ?? false
+                word.steps.last.map {
+                    allowed.contains($0.dictionaryEquivalent)
+                } ?? false
             } ?? true)
             && (surfaces?.contains(word.surface) ?? true)
             && !(derivedOnly && word.isDictionaryVerb)
@@ -487,13 +674,14 @@ struct FollowingExpression: Sendable {
             && !(isBareContinuative && word.steps.last == .come)
     }
 
-    /// Whether the candidate gives way to every other one of the reading,
-    /// so the order of those does not change
-    func isSupplementary<Base>(after word: ConnectedForm<Base>) -> Bool {
-        if word.isSupplementary || isSupplementary { return true }
+    /// Where the candidate made of `word` and the expression stands
+    func tier<Base>(after word: ConnectedForm<Base>) -> CandidateTier {
         // 書いてある itself keeps the place of the plain verb forms
-        return word.steps.last == .aru
+        let isConjugatedAru = word.steps.last == .aru
             && !(readingSuffix.isEmpty && requiredForm == .verb(.terminal))
+        return max(
+            word.tier, tier, isConjugatedAru ? .supplementary : .basic
+        )
     }
 
     var isBareContinuative: Bool {
@@ -501,7 +689,7 @@ struct FollowingExpression: Sendable {
     }
 
     static let all = verbExpressions + adjectiveExpressions
-        + supplementaryExpressions
+        + supplementaryExpressions + extendedExpressions
 
     private static let commonVerbCost =
         VerbConjugationCandidateGenerator.commonVerbCost
@@ -519,13 +707,13 @@ struct FollowingExpression: Sendable {
         FollowingExpression("", "", requiring: .terminal, derivedOnly: true),
         FollowingExpression("", "", requiring: .te),
         FollowingExpression("", "", requiring: .past),
-        FollowingExpression("masendeshita", "ませんでした", requiring: .continuative),
-        FollowingExpression("masu", "ます", requiring: .continuative),
-        FollowingExpression("mashita", "ました", requiring: .continuative),
-        FollowingExpression("masen", "ません", requiring: .continuative),
+        FollowingExpression("masendeshita", "ませんでした", requiring: .beforeMasu),
+        FollowingExpression("masu", "ます", requiring: .beforeMasu),
+        FollowingExpression("mashita", "ました", requiring: .beforeMasu),
+        FollowingExpression("masen", "ません", requiring: .beforeMasu),
         FollowingExpression("nagara", "ながら", requiring: .continuative),
-        FollowingExpression("mashou", "ましょう", requiring: .continuative),
-        FollowingExpression("masuka", "ますか", requiring: .continuative),
+        FollowingExpression("mashou", "ましょう", requiring: .beforeMasu),
+        FollowingExpression("masuka", "ますか", requiring: .beforeMasu),
         FollowingExpression(
             "", "", requiring: .volitional, maximumCost: commonVerbCost
         ),
@@ -559,35 +747,54 @@ struct FollowingExpression: Sendable {
     private static let adjectiveExpressions: [FollowingExpression] = [
         // The basic form of an adjective is a dictionary word
         FollowingExpression(
-            "", "", requiring: .terminal,
+            "", "", requiringAdjective: .terminal,
             after: [.desire, .negation, .ease, .request]
         ),
         // A bare 買いたく reads like the noun 開拓, so たく and なく are left
         // out
         FollowingExpression(
-            "", "", requiring: .adverbial, after: [.adjective, .ease, .request]
+            "", "", requiringAdjective: .adverbial,
+            after: [.adjective, .ease, .request]
         ),
-        FollowingExpression("", "", requiring: .te),
-        FollowingExpression("", "", requiring: .past),
-        FollowingExpression("ba", "ば", requiring: .conditional),
-        FollowingExpression("mo", "も", requiring: .te),
-        FollowingExpression("ra", "ら", requiring: .past),
-        FollowingExpression("moii", "もいい", requiring: .te, after: [.negation]),
+        FollowingExpression("", "", requiringAdjective: .te),
+        FollowingExpression("", "", requiringAdjective: .past),
+        FollowingExpression("ba", "ば", requiringAdjective: .conditional),
+        FollowingExpression("mo", "も", requiringAdjective: .te),
+        FollowingExpression("ra", "ら", requiringAdjective: .past),
         FollowingExpression(
-            "banaranai", "ばならない", requiring: .conditional, after: [.negation]
-        ),
-        FollowingExpression(
-            "desu", "です", requiring: .terminal, after: closedAdjectives
+            "moii", "もいい", requiringAdjective: .te, after: [.negation]
         ),
         FollowingExpression(
-            "kamoshirenai", "かもしれない", requiring: .terminal,
+            "banaranai", "ばならない", requiringAdjective: .conditional,
+            after: [.negation]
+        ),
+        FollowingExpression(
+            "desu", "です", requiringAdjective: .terminal,
             after: closedAdjectives
         ),
-        FollowingExpression("na", "な", requiring: .terminal, after: closedAdjectives),
-        FollowingExpression("node", "ので", requiring: .terminal, after: closedAdjectives),
-        FollowingExpression("kara", "から", requiring: .terminal, after: closedAdjectives),
-        FollowingExpression("kedo", "けど", requiring: .terminal, after: closedAdjectives),
-        FollowingExpression("keredo", "けれど", requiring: .terminal, after: closedAdjectives)
+        FollowingExpression(
+            "kamoshirenai", "かもしれない", requiringAdjective: .terminal,
+            after: closedAdjectives
+        ),
+        FollowingExpression(
+            "na", "な", requiringAdjective: .terminal, after: closedAdjectives
+        ),
+        FollowingExpression(
+            "node", "ので", requiringAdjective: .terminal,
+            after: closedAdjectives
+        ),
+        FollowingExpression(
+            "kara", "から", requiringAdjective: .terminal,
+            after: closedAdjectives
+        ),
+        FollowingExpression(
+            "kedo", "けど", requiringAdjective: .terminal,
+            after: closedAdjectives
+        ),
+        FollowingExpression(
+            "keredo", "けれど", requiringAdjective: .terminal,
+            after: closedAdjectives
+        )
     ]
 
     /// A form of a predicate that expressions follow, with the words that
@@ -768,6 +975,102 @@ struct FollowingExpression: Sendable {
         )
     ]
 
+    private static let extendedExpressions: [FollowingExpression] =
+        politeEndings + politeNegatives + imperatives + obligations
+
+    /// Questions and sentence-final particles after ます and its forms; a
+    /// combination missing here is not generated
+    private static let politeEndings: [FollowingExpression] = [
+        ("masenka", "ませんか"), ("mashitaka", "ましたか"),
+        ("masendeshitaka", "ませんでしたか"), ("mashouka", "ましょうか"),
+        ("masune", "ますね"), ("masuyo", "ますよ"), ("masuyone", "ますよね"),
+        ("mashitane", "ましたね"), ("mashitayo", "ましたよ"),
+        ("mashitayone", "ましたよね"),
+        ("masenne", "ませんね"), ("masen'yo", "ませんよ"),
+        ("masen'yone", "ませんよね"),
+        ("mashoune", "ましょうね"), ("mashouyo", "ましょうよ")
+    ].map { reading, surface in
+        FollowingExpression(
+            reading, surface, form: .verb(.beforeMasu), isExtended: true
+        )
+    }
+
+    /// 読まないです, 高くありません, and 読みたくありません
+    private static let politeNegatives: [FollowingExpression] = {
+        let nai: [(AdjectiveForm, String, String)] = [
+            (.terminal, "desu", "です"), (.terminal, "desuka", "ですか"),
+            (.past, "desu", "です"), (.past, "desuka", "ですか")
+        ]
+        let arimasen = [
+            ("arimasen", "ありません"), ("arimasenka", "ありませんか"),
+            ("arimasendeshita", "ありませんでした")
+        ]
+        return nai.map { form, reading, surface in
+            FollowingExpression(
+                reading, surface, form: .adjective(form), steps: [.negation],
+                isExtended: true
+            )
+        } + arimasen.map { reading, surface in
+            FollowingExpression(
+                reading, surface, form: .adjective(.adverbial),
+                steps: [.adjective, .desire, .ease, .request],
+                isExtended: true
+            )
+        }
+    }()
+
+    /// 命令形 of the classes other than する. Many readings such as `kake`
+    /// are also nouns, so the forms are offered for common verbs only
+    private static let imperatives: [FollowingExpression] = [
+        FollowingExpression(
+            "", "", form: .verb(.imperative), maximumCost: commonVerbCost,
+            classes: [.godan, .godanIku, .ichidan, .zuru, .kuru],
+            steps: [
+                .verb, .iru, .shimau, .oku, .miru, .go, .come, .give,
+                .receive, .favor, .become
+            ],
+            matchesLastWordOnly: true, isExtended: true
+        ),
+        // The literary 食べよ and 任ぜよ
+        FollowingExpression(
+            "yo", "よ", form: .verb(.beforeZu), maximumCost: commonVerbCost,
+            classes: [.ichidan, .zuru], steps: [.verb],
+            matchesLastWordOnly: true, isExtended: true
+        )
+    ]
+
+    /// 読んではいけない, 読まなくてはならない, and 読まなければいけない; those
+    /// in the tables above are not repeated here
+    private static let obligations: [FollowingExpression] = {
+        let prohibitions = [
+            ("haikenai", "はいけない"), ("haikemasen", "はいけません"),
+            ("hanarimasen", "はなりません")
+        ]
+        let duties: [(AdjectiveForm, String, String)] = [
+            (.te, "hanaranai", "はならない"),
+            (.te, "haikemasen", "はいけません"),
+            (.te, "hanarimasen", "はなりません"),
+            (.conditional, "baikenai", "ばいけない"),
+            (.conditional, "baikemasen", "ばいけません"),
+            (.conditional, "banarimasen", "ばなりません")
+        ]
+        return prohibitions.map { reading, surface in
+            FollowingExpression(
+                reading, surface, form: .verb(.te),
+                steps: [
+                    .verb, .iru, .shimau, .oku, .miru, .become, .make, .go,
+                    .come, .give, .receive
+                ],
+                isExtended: true
+            )
+        } + duties.map { form, reading, surface in
+            FollowingExpression(
+                reading, surface, form: .adjective(form), steps: [.negation],
+                isExtended: true
+            )
+        }
+    }()
+
     /// そう and そうだ for how something looks
     private static let appearance: [FollowingExpression] = [
         ("sou", "そう"), ("souda", "そうだ")
@@ -810,8 +1113,13 @@ struct ConnectedForm<Base: Sendable>: Sendable {
     let isDictionaryVerb: Bool
     /// Orders candidates of the same cost by how they are made
     let stage: Int
-    /// Made with a supplementary rule
-    let isSupplementary: Bool
+    /// The latest tier of the word and the rules it was made with
+    let tier: CandidateTier
+    /// The class of the dictionary verb a 受身 or 使役 was made from, while
+    /// `wordClass` is how the derived verb conjugates
+    var voicedClass: VerbConjugationClass? = nil
+    /// A compound verb whose last verb takes the voices, as 書き続ける does
+    var takesVoice = false
 }
 
 /// Finds the words that take one form for a reading, by reading the rules
@@ -887,9 +1195,7 @@ struct ConnectionSearch<Base: Sendable> {
                     as: rule.requiredForm,
                     remainingSteps: remainingSteps - 1
                 ) {
-                    guard let last = preceding.steps.last,
-                          rule.follows.contains(last),
-                          !preceding.steps.contains(rule.step) else { continue }
+                    guard rule.allows(preceding) else { continue }
                     result.append(ConnectedForm(
                         surface: preceding.surface + joined.surface,
                         wordClass: rule.wordClass,
@@ -902,8 +1208,7 @@ struct ConnectionSearch<Base: Sendable> {
                             && rule.step != .aru
                             ? VerbConjugationCandidateGenerator.auxiliaryStage
                             : preceding.stage,
-                        isSupplementary: preceding.isSupplementary
-                            || rule.isSupplementary
+                        tier: max(preceding.tier, rule.tier)
                     ))
                 }
             }

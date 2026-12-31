@@ -27,6 +27,10 @@ public enum VerbConjugationForm: Sendable, CaseIterable, Hashable {
     case beforeBeki
     /// 未然形 before ず, where する takes せ as in せず rather than しない
     case beforeZu
+    /// 連用形 before ます, which differs only in くださいます
+    case beforeMasu
+    /// 命令形 such as 書け, 食べろ, 検討しろ, and 来い
+    case imperative
 }
 
 public struct VerbConjugationDictionary: Sendable {
@@ -117,7 +121,16 @@ public struct VerbConjugationCandidateGenerator: Sendable {
     private struct CompoundVerb: Sendable {
         let entry: VerbConjugationDictionary.Entry
         let base: InflectionBaseIdentity
-        let isSupplementary: Bool
+        let tier: CandidateTier
+        let takesVoice: Bool
+    }
+
+    /// The ichidan verb such as 呼ばれる with the dictionary verb it is made
+    /// from
+    private struct DerivedVerb {
+        let source: VerbConjugationDictionary.Entry
+        let entry: VerbConjugationDictionary.Entry
+        let voice: DerivedVoice
     }
 
     private typealias Form = ConnectedForm<InflectionBaseIdentity>
@@ -205,6 +218,7 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             VoiceReverseRule(.causativePassive, "saserareru", "suru", .suru),
             VoiceReverseRule(.causative, "saseru", "suru", .suru),
             VoiceReverseRule(.passive, "sareru", "suru", .suru),
+            VoiceReverseRule(.potential, "dekiru", "suru", .suru),
             VoiceReverseRule(.causativePassive, "jisaserareru", "zuru", .zuru),
             VoiceReverseRule(.causative, "jisaseru", "zuru", .zuru),
             VoiceReverseRule(.passive, "jirareru", "zuru", .zuru),
@@ -230,20 +244,23 @@ public struct VerbConjugationCandidateGenerator: Sendable {
     ) -> [GeneratedInflectionCandidate] {
         let groups = candidateGroups(for: input)
         return groups.verbs + groups.adjectives + groups.supplementary
+            + groups.extended
     }
 
     /// The candidates as `verbs`, and those that conjugate as an i-adjective
     /// after the verb, such as 読みやすい and 読んでほしい, as `adjectives`,
     /// which follow the dictionary adjectives of the same reading; those of
     /// supplementary rules and expressions are `supplementary`, which follow
-    /// every other candidate. A text already among the others is not
-    /// repeated there, so its base verb stays the only one
+    /// every other candidate, and those of extended ones are `extended`,
+    /// which follow these too. A text already in an earlier group is not
+    /// repeated in a later one, so its base verb stays the only one
     func candidateGroups(
         for input: String
     ) -> (
         verbs: [GeneratedInflectionCandidate],
         adjectives: [GeneratedInflectionCandidate],
-        supplementary: [GeneratedInflectionCandidate]
+        supplementary: [GeneratedInflectionCandidate],
+        extended: [GeneratedInflectionCandidate]
     ) {
         struct Record {
             var cost: Int
@@ -275,34 +292,22 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             existing.isAdjectival = existing.isAdjectival && isAdjectival
             records[text] = existing
         }
-        var records: [String: Record] = [:]
-        var supplementaryRecords: [String: Record] = [:]
-        var bareContinuatives: [Form] = []
-        var supplementaryBareContinuatives: [Form] = []
+        var records: [CandidateTier: [String: Record]] = [:]
+        var bareContinuatives: [CandidateTier: [Form]] = [:]
         var search = ConnectionSearch(roots: verbForms)
         for (expression, word) in search.matches(for: reading) {
-            let isSupplementary = expression.isSupplementary(after: word)
+            let tier = expression.tier(after: word)
             if expression.isBareContinuative && !word.isDictionaryVerb {
-                if isSupplementary {
-                    supplementaryBareContinuatives.append(word)
-                } else {
-                    bareContinuatives.append(word)
-                }
+                bareContinuatives[tier, default: []].append(word)
                 continue
             }
-            let text = word.surface + expression.surfaceSuffix
-            if isSupplementary {
-                record(
-                    text, word, isAdjectival: false, in: &supplementaryRecords
-                )
-            } else {
-                record(
-                    text,
-                    word,
-                    isAdjectival: Self.isAdjectival(word, before: expression),
-                    in: &records
-                )
-            }
+            record(
+                word.surface + expression.surfaceSuffix,
+                word,
+                isAdjectival: tier == .basic
+                    && Self.isAdjectival(word, before: expression),
+                in: &records[tier, default: [:]]
+            )
         }
         // A bare stem such as つかれ fits many verbs, so only the most
         // common ones are offered
@@ -311,19 +316,23 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 .sorted { ($0.cost, $0.stage) < ($1.cost, $1.stage) }
                 .prefix(Self.maximumBareContinuativeCandidates)
         }
-        for word in mostCommon(bareContinuatives) {
-            record(
-                word.surface,
-                word,
-                isAdjectival: !Self.adjectivalSteps.isDisjoint(with: word.steps),
-                in: &records
-            )
+        for tier in CandidateTier.allCases {
+            for word in mostCommon(bareContinuatives[tier] ?? []) {
+                record(
+                    word.surface,
+                    word,
+                    isAdjectival: tier == .basic
+                        && !Self.adjectivalSteps.isDisjoint(with: word.steps),
+                    in: &records[tier, default: [:]]
+                )
+            }
         }
-        for word in mostCommon(supplementaryBareContinuatives) {
-            record(
-                word.surface, word, isAdjectival: false,
-                in: &supplementaryRecords
-            )
+        let basic = records[.basic] ?? [:]
+        let supplementary = (records[.supplementary] ?? [:]).filter {
+            basic[$0.key] == nil
+        }
+        let extended = (records[.extended] ?? [:]).filter {
+            basic[$0.key] == nil && supplementary[$0.key] == nil
         }
         func candidates(
             _ records: [String: Record]
@@ -341,9 +350,10 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             }
         }
         return (
-            candidates(records.filter { !$0.value.isAdjectival }),
-            candidates(records.filter { $0.value.isAdjectival }),
-            candidates(supplementaryRecords.filter { records[$0.key] == nil })
+            candidates(basic.filter { !$0.value.isAdjectival }),
+            candidates(basic.filter { $0.value.isAdjectival }),
+            candidates(supplementary),
+            candidates(extended)
         )
     }
 
@@ -381,12 +391,17 @@ public struct VerbConjugationCandidateGenerator: Sendable {
 
     /// Potential forms are made from common godan verbs written with
     /// kanji only; rare variants such as 歸る and kana verbs such as いう are
-    /// left out, as the automatic kana covers the latter
+    /// left out, as the automatic kana covers the latter. A word taking する
+    /// becomes 検討できる whatever its cost; the bare する and verbs of one
+    /// letter such as 愛する, whose potential is 愛せる, do not
     private static func allowsDerivation(
         _ entry: VerbConjugationDictionary.Entry,
         rule: VoiceReverseRule
     ) -> Bool {
         guard rule.voice == .potential else { return true }
+        if entry.conjugationClass == .suru {
+            return entry.surface.count > 3
+        }
         return entry.cost < commonVerbCost && !isWrittenInKana(entry)
     }
 
@@ -460,12 +475,81 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                             cost: head.entry.cost + rule.costPenalty
                         ),
                         base: Self.baseIdentity(for: head.entry),
-                        isSupplementary: rule.isSupplementary
+                        tier: rule.isSupplementary ? .supplementary : .basic,
+                        takesVoice: rule.takesVoice
                     ))
                 }
+                compounds += compoundsOfDerivedVerbs(
+                    forming: headContinuative, rule: rule
+                )
             }
         }
         return compounds
+    }
+
+    /// Compounds such as 読ませ続ける, whose first verb is a 受身 or 使役
+    /// that the rule takes
+    private func compoundsOfDerivedVerbs(
+        forming headContinuative: String,
+        rule: CompoundVerbRule
+    ) -> [CompoundVerb] {
+        guard rule.derivedHeads != .none else { return [] }
+        let heads = derivedVerbs(
+            forming: headContinuative,
+            as: CompoundVerbRule.requiredForm
+        ).filter {
+            $0.voice.allowsCompound(rule.derivedHeads)
+                && Self.allowsCompound($0.source, rule: rule)
+        }
+        let cheapest = heads.map(\.source.cost).min() ?? 0
+        return heads.compactMap { head in
+            guard head.source.cost <= cheapest + Self.compoundHeadCostRange,
+                  let continuative = Self.conjugate(
+                      head.entry, to: CompoundVerbRule.requiredForm
+                  ) else { return nil }
+            return CompoundVerb(
+                entry: VerbConjugationDictionary.Entry(
+                    reading: continuative.reading + rule.reading,
+                    surface: continuative.surface + rule.surface,
+                    conjugationClass: rule.conjugationClass,
+                    cost: head.source.cost + rule.costPenalty
+                ),
+                base: Self.baseIdentity(for: head.source),
+                tier: .extended,
+                takesVoice: false
+            )
+        }
+    }
+
+    /// The 受身, 使役, and 可能 of dictionary verbs whose given form has the
+    /// given reading; each is an ichidan verb, so it takes the same
+    /// expressions after the same ichidan forms
+    private func derivedVerbs(
+        forming formReading: String,
+        as form: VerbConjugationForm
+    ) -> [DerivedVerb] {
+        let formEnding = Self.nonGodanEnding(.ichidan, form).reading
+        guard formReading.hasSuffix(formEnding) else { return [] }
+        let derivedReading = String(
+            formReading.dropLast(formEnding.count)
+        ) + "ru"
+        var result: [DerivedVerb] = []
+        for rule in Self.voiceReverseRules
+        where derivedReading.hasSuffix(rule.derivedEnding) {
+            let baseReading = String(
+                derivedReading.dropLast(rule.derivedEnding.count)
+            ) + rule.baseEnding
+            for source in dictionary.entries(for: baseReading)
+            where source.conjugationClass == rule.conjugationClass
+                && Self.allowsDerivation(source, rule: rule) {
+                guard let entry = Self.derive(source, as: rule.voice),
+                      entry.reading == derivedReading else { continue }
+                result.append(DerivedVerb(
+                    source: source, entry: entry, voice: rule.voice
+                ))
+            }
+        }
+        return result
     }
 
     /// Direct, derived, and continuative-compound verbs that produce one
@@ -492,48 +576,34 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                     steps: [.verb],
                     isDictionaryVerb: true,
                     stage: 0,
-                    isSupplementary: false
+                    tier: .basic
                 ))
             }
         }
 
-        // A passive or causative verb is an ichidan verb, so it takes the
-        // same expressions after the same ichidan forms
-        let formEnding = Self.nonGodanEnding(.ichidan, form).reading
-        if formReading.hasSuffix(formEnding) {
-            let derivedReading = String(
-                formReading.dropLast(formEnding.count)
-            ) + "ru"
-            for rule in Self.voiceReverseRules
-            where derivedReading.hasSuffix(rule.derivedEnding) {
-                let baseReading = String(
-                    derivedReading.dropLast(rule.derivedEnding.count)
-                ) + rule.baseEnding
-                for entry in dictionary.entries(for: baseReading)
-                where entry.conjugationClass == rule.conjugationClass
-                    && Self.allowsDerivation(entry, rule: rule) {
-                    guard let derived = Self.derive(entry, as: rule.voice),
-                          let conjugated = Self.conjugate(derived, to: form),
-                          conjugated.reading == formReading else { continue }
-                    // A potential form such as 買える reads like the ichidan
-                    // verb 変える, whose own forms stay ahead of it; the
-                    // conditions of an expression look at the base verb
-                    let isPotential = rule.voice == .potential
-                    forms.append(ConnectedForm(
-                        surface: conjugated.surface,
-                        wordClass: .verb(entry.conjugationClass),
-                        cost: isPotential
-                            ? entry.cost + Self.commonVerbCost
-                            : entry.cost,
-                        classCost: entry.cost,
-                        base: Self.baseIdentity(for: entry),
-                        steps: [isPotential ? .potentialVerb : .verb],
-                        isDictionaryVerb: false,
-                        stage: 1,
-                        isSupplementary: false
-                    ))
-                }
-            }
+        for derived in derivedVerbs(forming: formReading, as: form) {
+            guard let conjugated = Self.conjugate(derived.entry, to: form),
+                  conjugated.reading == formReading else { continue }
+            // A potential form such as 買える reads like the ichidan verb
+            // 変える, whose own forms stay ahead of it; the conditions of an
+            // expression look at the base verb
+            let source = derived.source
+            let isPotential = derived.voice == .potential
+            forms.append(ConnectedForm(
+                surface: conjugated.surface,
+                wordClass: .verb(derived.entry.conjugationClass),
+                cost: isPotential
+                    ? source.cost + Self.commonVerbCost
+                    : source.cost,
+                classCost: source.cost,
+                base: Self.baseIdentity(for: source),
+                steps: [isPotential ? .potentialVerb : .verb],
+                isDictionaryVerb: false,
+                stage: 1,
+                tier: isPotential && source.conjugationClass == .suru
+                    ? .extended : .basic,
+                voicedClass: isPotential ? nil : source.conjugationClass
+            ))
         }
 
         // Compounds such as し終わる conjugate as the verb joined last
@@ -549,7 +619,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 steps: [.verb],
                 isDictionaryVerb: false,
                 stage: 3,
-                isSupplementary: compound.isSupplementary
+                tier: compound.tier,
+                takesVoice: compound.takesVoice
             ))
         }
         return forms
@@ -602,7 +673,7 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 of: entry,
                 reading: "suru",
                 kana: "する",
-                with: ("sa", "さ")
+                with: voice == .potential ? ("", "") : ("sa", "さ")
             ) else { return nil }
             stem = value
             suffix = voice.suruSuffix
@@ -722,7 +793,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 .te: ("te", "て"), .past: ("ta", "た"),
                 .conditional: ("re", "れ"), .terminal: ("ru", "る"),
                 .volitional: ("you", "よう"), .beforeBeki: ("ru", "る"),
-                .beforeZu: ("", "")
+                .beforeZu: ("", ""), .beforeMasu: ("", ""),
+                .imperative: ("ro", "ろ")
             ]
         case .suru:
             endings = [
@@ -730,7 +802,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 .te: ("shite", "して"), .past: ("shita", "した"),
                 .conditional: ("sure", "すれ"), .terminal: ("suru", "する"),
                 .volitional: ("shiyou", "しよう"), .beforeBeki: ("su", "す"),
-                .beforeZu: ("se", "せ")
+                .beforeZu: ("se", "せ"), .beforeMasu: ("shi", "し"),
+                .imperative: ("shiro", "しろ")
             ]
         case .zuru:
             endings = [
@@ -738,7 +811,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 .te: ("jite", "じて"), .past: ("jita", "じた"),
                 .conditional: ("zure", "ずれ"), .terminal: ("zuru", "ずる"),
                 .volitional: ("jiyou", "じよう"), .beforeBeki: ("zuru", "ずる"),
-                .beforeZu: ("ze", "ぜ")
+                .beforeZu: ("ze", "ぜ"), .beforeMasu: ("ji", "じ"),
+                .imperative: ("jiro", "じろ")
             ]
         case .kuru:
             endings = [
@@ -746,7 +820,8 @@ public struct VerbConjugationCandidateGenerator: Sendable {
                 .te: ("kite", "きて"), .past: ("kita", "きた"),
                 .conditional: ("kure", "くれ"), .terminal: ("kuru", "くる"),
                 .volitional: ("koyou", "こよう"), .beforeBeki: ("kuru", "くる"),
-                .beforeZu: ("ko", "こ")
+                .beforeZu: ("ko", "こ"), .beforeMasu: ("ki", "き"),
+                .imperative: ("koi", "こい")
             ]
         }
         return endings[form]!
@@ -799,9 +874,19 @@ public struct VerbConjugationCandidateGenerator: Sendable {
             }
         }
 
+        func allowsCompound(_ heads: CompoundVerbRule.DerivedHeads) -> Bool {
+            switch self {
+            case .potential: false
+            case .passive: heads == .all
+            case .causative, .causativePassive, .shortCausativePassive:
+                heads != .none
+            }
+        }
+
+        /// 検討できる drops する, while the others follow the さ of する
         var suruSuffix: (reading: String, surface: String)? {
             switch self {
-            case .potential: nil
+            case .potential: ("dekiru", "できる")
             case .passive: ("reru", "れる")
             case .causative: ("seru", "せる")
             case .causativePassive: ("serareru", "せられる")
@@ -873,11 +958,11 @@ private struct GodanRow: Sendable {
         for form: VerbConjugationForm
     ) -> (reading: String, kana: String) {
         switch form {
-        case .continuative: continuative
+        case .continuative, .beforeMasu: continuative
         case .negative, .beforeZu: negative
         case .te: te
         case .past: past
-        case .conditional: conditional
+        case .conditional, .imperative: conditional
         case .terminal, .beforeBeki: (reading, kana)
         case .volitional: volitional
         }

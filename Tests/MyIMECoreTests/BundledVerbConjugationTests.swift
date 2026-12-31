@@ -384,6 +384,42 @@ struct BundledVerbConjugationTests {
         #expect(session.candidateTexts.prefix(4).contains(expected))
     }
 
+    /// From the typed romaji to a candidate that can be selected, by way of
+    /// the reading, the special conversions, and the filters of the panel
+    @Test(arguments: [
+        ("erareta", "得られた"), ("modosarete", "戻されて")
+    ])
+    func offersConjugatedPassivesAsTyped(
+        input: String,
+        expected: String
+    ) throws {
+        let source = try #require(Self.source)
+        #expect(SequentialConversionSplit.split(input) == nil)
+        #expect(SpecialConversionCandidateSource()
+            .result(for: .init(input: input)) == nil)
+        let reading = ConversionReadingResolver.resolve(input)
+        var session = CandidateSession()
+
+        session.replace(
+            with: EmojiSearchCandidateFilter.withoutEmoji(
+                source.candidates(for: .init(
+                    input: input,
+                    conversionReading: reading
+                ))
+            ),
+            input: input,
+            reading: reading
+        )
+
+        let index = try #require(
+            session.candidateTexts.firstIndex(of: expected)
+        )
+        #expect(index < 4)
+        session.selectedIndex = index
+        #expect(session.selectedCandidate?.storageText == expected)
+        #expect(session.selectedCandidate?.hasSource(.verbInflection) == true)
+    }
+
     /// Suru verbs listed in the basic dictionary and the volitional,
     /// obligation, and permission endings of every verb
     @Test(arguments: [
