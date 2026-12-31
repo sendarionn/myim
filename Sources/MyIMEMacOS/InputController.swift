@@ -125,7 +125,26 @@ final class InputController: IMKInputController {
 
     private var inputBuffer: String { inputSession.input }
     private var inputCursor: Int { inputSession.cursorPosition }
-    private var reconversionOriginal: String?
+    private var reconversionOriginal: String? {
+        didSet {
+            if reconversionOriginal == nil {
+                reopenedCommit = nil
+            }
+        }
+    }
+    /// The commit whose candidates are open again, while
+    /// `reconversionOriginal` is its text
+    private var reopenedCommit: RecentCommit?
+    /// Its text is being selected, or marked again but not yet known to be
+    /// in its place
+    private var pendingReopening: PendingReopening?
+    /// A reopening ended with the text selected and nothing marked, until
+    /// the cursor is back where it was
+    private var cursorRestoration: PendingReopening?
+    private var isMarkingRecentCommit = false
+    /// The conversion just committed, which the reconversion shortcut opens
+    /// again; only the last one, until anything else is done in the input
+    private var recentCommit: RecentCommit?
     /// The SKK conversion being typed, begun with a capital typed with Shift
     private var skkComposition: SKKComposition?
     private var translationCandidateSession = TranslationCandidateSession()
@@ -484,6 +503,10 @@ final class InputController: IMKInputController {
             followActivePageChange()
         }
         let handled = handleUnmeasured(event, client: sender)
+        // A key left to the application edits the text or moves the cursor
+        if !handled, let event, event.type == .keyDown {
+            recentCommit = nil
+        }
         updateCandidateDeletionShortcutCapture()
         // Once the key is handled, so the list, the keys the panel takes,
         // and its place beside the candidates follow it
@@ -594,6 +617,25 @@ final class InputController: IMKInputController {
             activateServer(sender)
         }
         lastKeyDownTime = ProcessInfo.processInfo.systemUptime
+        let isReconversionKey = MyIMFeatureShortcut.reconversion.shortcut
+            .matches(event)
+        if holdsKeyWhileTextIsSelected(
+            event,
+            isReconversionKey: isReconversionKey,
+            client: sender
+        ) {
+            return true
+        }
+        // Held down, the shortcut repeats; it asks for what is under way
+        if pendingReopening != nil, isReconversionKey,
+           !SecureInputDetector.isEnabled {
+            return true
+        }
+        // Any other key acts on the candidates opened again, or on the
+        // document with its text put back
+        if let pendingReopening {
+            settleReopening(pendingReopening, waits: false)
+        }
         // A key typed while the selection is copied for brackets ends it;
         // the ⌘C and ⌘V sent for it are left to the application
         if isCopyingSelectionForBrackets,
@@ -1977,6 +2019,17 @@ final class InputController: IMKInputController {
         guard let sender else {
             return
         }
+        if let pendingReopening {
+            // While the text is only selected there is nothing to commit
+            guard pendingReopening.isMarked else { return }
+            if isMarkingRecentCommit {
+                // Followed once the application has taken the marked text
+                pendingReopening.isCommitRequested = true
+            } else {
+                endPendingReopening(.systemCommit)
+            }
+            return
+        }
         if bookmarkSearchSession.isActive {
             clearBookmarkSearch(client: sender)
             return
@@ -2007,6 +2060,9 @@ final class InputController: IMKInputController {
             return
         }
         if reconversionOriginal != nil {
+            if reopenedCommit != nil {
+                Self.lifecycleLogger.notice("reopened candidates ended reason=systemCommit")
+            }
             restoreReconversionOriginal(client: sender)
             return
         }
@@ -2087,7 +2143,9 @@ final class InputController: IMKInputController {
             inputSessionCount &+= 1
         }
         activeInputClient = sender
+        recentCommit = nil
         inputSession.activate(sessionGeneration: activation.globalGeneration)
+        followReactivationWhileReopening(client: sender)
         endInformationPanelWorkOnReturn()
         Self.activeController = self
         // The keys taken for a time input elsewhere are not taken here
@@ -2158,6 +2216,8 @@ final class InputController: IMKInputController {
             return
         }
         trace("deactivateServer", sender: sender)
+        recentCommit = nil
+        endPendingReopening(.deactivated)
         clearTimeSelection()
         clearBookmarkSearch()
         clearMapSearch()
@@ -2238,6 +2298,7 @@ final class InputController: IMKInputController {
             return
         }
         trace("InputController.willClose", sender: client())
+        endPendingReopening(.closed)
         let closure = lifecycleCoordinator.close()
         if Self.activeController === self {
             CandidateDeletionGlobalHotKey.shared.deactivate()
@@ -2773,8 +2834,20 @@ final class InputController: IMKInputController {
     /// clipboard, which asks for its use and permissions when they are
     /// missing. Without the accessibility permission a given selection is
     /// reconverted as given
+    ///
+    /// With nothing selected, the candidates of the conversion just
+    /// committed are opened again instead
     private func beginReconversionIfPossible(client sender: Any) -> Bool {
+        // The text selected to open its candidates again is not a selection
+        // of the user
+        guard pendingReopening == nil, cursorRestoration == nil else { return true }
         finishClipboardReconversion()
+        // A next input previewed in the text is not part of what was
+        // committed; it goes before the text is compared
+        if recentCommit != nil,
+           nextInputCandidateCoordinator.selectedIndex != nil {
+            dismissNextInputCandidates(clearMarkedTextIn: sender)
+        }
         let inputMethodText = selectedText(from: sender)
         guard let application = NSWorkspace.shared.frontmostApplication,
               application.processIdentifier
@@ -2815,12 +2888,507 @@ final class InputController: IMKInputController {
                 )
                 self.beginClipboardReconversion(client: client)
             case .noSelection:
+                guard !self.reopenRecentCommit(client: client) else { return }
                 Self.lifecycleLogger.notice("reconversion not started reason=noSelection")
             case nil:
                 Self.lifecycleLogger.notice("reconversion not started reason=secureText")
             }
         }
         return true
+    }
+
+    // MARK: Reconversion of the text just committed
+
+    /// What a commit of `value` can be opened again from: the candidate
+    /// selected in either panel, committed as it is for the whole input.
+    /// Anything added to it, such as a space, a translation, or a
+    /// calculation, whose formula is learned from results no longer kept,
+    /// is left out
+    private func reopenableConversion(
+        committing value: String,
+        remainder: String
+    ) -> RecentCommit.Conversion? {
+        guard remainder.isEmpty, !value.isEmpty, !inputBuffer.isEmpty,
+              conversionInput == inputBuffer,
+              dictionaryRegistrationSession == nil,
+              !emojiWindow.isVisible,
+              !isCalculationExpressionDraft,
+              translationCandidateSession.selectedCandidate == nil,
+              !SecureInputDetector.isEnabled else { return nil }
+        var candidates = candidateSession
+        if let fuzzyCandidate = fuzzyCandidateSession.selectedCandidate {
+            guard value == fuzzyCandidate.storageText + fuzzySuffix else { return nil }
+        } else {
+            guard candidates.selectedCandidate != nil,
+                  value == selectedCandidateValue else { return nil }
+        }
+        // The candidates before they were filtered, as the filter ends with
+        // the commit
+        let selected = candidates.selectedCandidate
+        if candidates.restoreUnfilteredCandidates() {
+            let index = selected.flatMap { candidates.candidates.firstIndex(of: $0) }
+            candidates.selectedIndex = index
+            candidates.clearFilterBackup()
+            guard index != nil || fuzzyCandidateSession.selectedCandidate != nil else {
+                return nil
+            }
+        }
+        return RecentCommit.Conversion(
+            input: inputBuffer,
+            skkComposition: skkComposition,
+            candidates: candidates,
+            fuzzyCandidates: fuzzyCandidateSession
+        )
+    }
+
+    /// The text of a commit, from asking for its selection until it is
+    /// known to be marked in its place, or the cursor is back after it
+    private final class PendingReopening {
+        let commit: RecentCommit
+        let client: any IMKTextInput
+        let isFollowedBySameText: Bool
+        /// Follows an activation of the same target again
+        var snapshot: InputSessionSnapshot
+        let request = AccessibilitySelectionRequest()
+        /// Set once the selection was asked of the application
+        var selection: AccessibilityTextSelection?
+        /// Set once nothing is known to have been selected
+        var refusal: AccessibilitySelectionRequest.Refusal?
+        /// What each side read of the selection when last asked, for the log
+        var accessibilityCheck: AccessibilityTextSelection.Check?
+        var isSelectedInInputMethod: Bool?
+        /// The document was asked to mark the text
+        private(set) var isMarked = false
+        /// The system asked for a commit while the text was being marked
+        var isCommitRequested = false
+        var isCursorRestored = false
+        let start: TimeInterval
+        /// Of the step under way
+        private(set) var deadline: TimeInterval
+        var checkCount = 0
+
+        private static let duration: TimeInterval = 0.5
+
+        var elapsedMilliseconds: Int {
+            Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+        }
+
+        var hasTimeLeft: Bool {
+            ProcessInfo.processInfo.systemUptime < deadline
+        }
+
+        var selectionState: String {
+            if let refusal { return refusal.rawValue }
+            return selection == nil ? "waiting" : "made"
+        }
+
+        var checkState: String {
+            let inputMethod = isSelectedInInputMethod.map { $0 ? "same" : "different" }
+            return "axCheck=\(accessibilityCheck?.rawValue ?? "none") imeCheck=\(inputMethod ?? "none")"
+        }
+
+        func beginMarking() {
+            isMarked = true
+            beginStep()
+        }
+
+        func beginStep() {
+            deadline = ProcessInfo.processInfo.systemUptime + Self.duration
+        }
+
+        init(
+            commit: RecentCommit,
+            client: any IMKTextInput,
+            isFollowedBySameText: Bool,
+            snapshot: InputSessionSnapshot
+        ) {
+            self.commit = commit
+            self.client = client
+            self.isFollowedBySameText = isFollowedBySameText
+            self.snapshot = snapshot
+            start = ProcessInfo.processInfo.systemUptime
+            deadline = start + Self.duration
+        }
+    }
+
+    /// Why the candidates were not opened again, for the log
+    private enum ReopeningEnd: String {
+        case key, systemCommit, secureInput, inputChanged, sessionChanged,
+             deactivated, closed, reset, notSelected, selectionUnconfirmed,
+             rangeNotReplaced, timeout
+    }
+
+    private static let reopeningCheckInterval: TimeInterval = 0.03
+
+    private var canReopenRecentCommit: Bool {
+        Self.activeController === self && lifecycleCoordinator.isActive
+            && inputBuffer.isEmpty && reconversionOriginal == nil
+            && dictionaryRegistrationSession == nil
+            && !isOperationPanelOpen && !SecureInputDetector.isEnabled
+    }
+
+    /// Selects the text just committed and marks it in place of the
+    /// selection, as a reconversion of selected text does, to show the
+    /// candidates it was chosen from with nothing looked up or generated
+    /// anew. An application need not follow a range given with the marked
+    /// text, so none is given. The document is left alone unless the text
+    /// is known to be where it was committed, and to be what is selected
+    private func reopenRecentCommit(client sender: Any) -> Bool {
+        guard let commit = recentCommit,
+              let textClient = sender as? IMKTextInput,
+              commit.inputRevision == inputRevision,
+              canReopenRecentCommit else { return false }
+        // The next input ends first, with its timers and late results, so
+        // that none of them clears the text marked below
+        dismissNextInputCandidates(clearMarkedTextIn: sender)
+        // The application can send the next key while it is asked about the
+        // text, so the state of the input is looked at after it
+        guard commit.isUnchanged(in: textClient) else {
+            let state = commit.diagnosticState(in: textClient)
+            Self.lifecycleLogger.notice(
+                "reopening not started target=\(commit.isSameInput(textClient), privacy: .public) \(state, privacy: .public)"
+            )
+            return false
+        }
+        let isFollowedBySameText = commit.isFollowedBySameText(in: textClient)
+        guard recentCommit === commit,
+              commit.inputRevision == inputRevision,
+              canReopenRecentCommit,
+              !nextInputCandidateCoordinator.hasCandidates,
+              let processIdentifier = commit.processIdentifier,
+              processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              let snapshot = currentInputSessionSnapshot() else { return false }
+        let pending = PendingReopening(
+            commit: commit,
+            client: textClient,
+            isFollowedBySameText: isFollowedBySameText,
+            snapshot: snapshot
+        )
+        pendingReopening = pending
+        // The controller is kept until the cursor is back, if it has to be
+        SelectionBracketClipboardRoute.focusMonitor.selectText(
+            commit.text,
+            beforeCursorIn: processIdentifier,
+            request: pending.request
+        ) { outcome in
+            self.followSelection(outcome, of: pending)
+        }
+        return true
+    }
+
+    private func followSelection(
+        _ outcome: AccessibilitySelectionRequest.Outcome,
+        of pending: PendingReopening
+    ) {
+        switch outcome {
+        case let .notMade(refusal):
+            pending.refusal = refusal
+            if cursorRestoration === pending { cursorRestoration = nil }
+            if pendingReopening === pending { endPendingReopening(.notSelected) }
+        case let .made(selection):
+            pending.selection = selection
+            if pendingReopening === pending {
+                confirmSelection(of: pending)
+            } else {
+                restoreCursor(of: pending)
+            }
+        }
+    }
+
+    /// Marks the text once both accessibility and the input method read
+    /// exactly it selected in the same input. Either can still tell the
+    /// state from before, so they are asked again for a while
+    private func confirmSelection(of pending: PendingReopening) {
+        guard pendingReopening === pending, let selection = pending.selection else {
+            return
+        }
+        pending.checkCount += 1
+        SelectionBracketClipboardRoute.focusMonitor.checkSelection(selection) { check in
+            guard self.pendingReopening === pending else { return }
+            pending.accessibilityCheck = check
+            guard pending.commit.isSameInput(pending.client) else {
+                self.endPendingReopening(.inputChanged)
+                return
+            }
+            let isSelectedInInputMethod = pending.commit.isSelected(in: pending.client)
+            pending.isSelectedInInputMethod = isSelectedInInputMethod
+            let isConfirmed = check == .same && isSelectedInInputMethod
+            // A key can be handled while the application is asked
+            guard self.continuesReopening(pending) else { return }
+            if isConfirmed {
+                self.markRecentCommit(of: pending)
+            } else if pending.hasTimeLeft {
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + Self.reopeningCheckInterval
+                ) {
+                    self.confirmSelection(of: pending)
+                }
+            } else {
+                self.endPendingReopening(.selectionUnconfirmed)
+            }
+        }
+    }
+
+    private func markRecentCommit(of pending: PendingReopening) {
+        recentCommit = nil
+        pending.beginMarking()
+        isMarkingRecentCommit = true
+        setMarkedText(pending.commit.text, in: pending.client)
+        isMarkingRecentCommit = false
+        guard !pending.isCommitRequested else {
+            if pendingReopening === pending { endPendingReopening(.systemCommit) }
+            return
+        }
+        settleReopening(pending, waits: true)
+    }
+
+    /// Whether the reopening is still under way with the input as it was
+    /// when it began; ended here when the input is not
+    private func continuesReopening(_ pending: PendingReopening) -> Bool {
+        guard pendingReopening === pending else { return false }
+        guard canReopenRecentCommit else {
+            endPendingReopening(.inputChanged)
+            return false
+        }
+        guard inputSession.accepts(
+            pending.snapshot,
+            controllerID: controllerID,
+            isActive: lifecycleCoordinator.isActive
+        ) else {
+            endPendingReopening(.sessionChanged)
+            return false
+        }
+        return true
+    }
+
+    /// While the text is selected and not marked, a key typed would replace
+    /// it, so the key is taken and goes nowhere; Esc also ends the
+    /// reopening. A key that comes before anything was selected ends it and
+    /// is handled as usual
+    private func holdsKeyWhileTextIsSelected(
+        _ event: NSEvent,
+        isReconversionKey: Bool,
+        client sender: Any
+    ) -> Bool {
+        if SecureInputDetector.isEnabled {
+            if pendingReopening?.isMarked == false {
+                endPendingReopening(.secureInput)
+            }
+            return false
+        }
+        if let cursorRestoration {
+            return sender as AnyObject === cursorRestoration.client as AnyObject
+        }
+        guard let pending = pendingReopening, !pending.isMarked else { return false }
+        if isReconversionKey { return true }
+        if pending.request.cancel() {
+            endPendingReopening(.key)
+            return false
+        }
+        if event.keyCode == 53 { endPendingReopening(.key) }
+        return true
+    }
+
+    /// Puts the cursor back after text that was selected but not marked,
+    /// only in the same input with nothing clicked since and exactly that
+    /// text still selected. The selection can show late, so it is tried
+    /// again for a while
+    private func restoreCursor(of pending: PendingReopening) {
+        guard cursorRestoration === pending, let selection = pending.selection else {
+            return
+        }
+        guard pending.commit.isSameInput(pending.client) else {
+            finishCursorRestoration(of: pending)
+            return
+        }
+        SelectionBracketClipboardRoute.focusMonitor.restoreCursor(of: selection) { isRestored in
+            guard self.cursorRestoration === pending else { return }
+            if isRestored { pending.isCursorRestored = true }
+            let isStillSelected = pending.client.selectedRange() == pending.commit.range
+            if pending.hasTimeLeft, !pending.isCursorRestored || isStillSelected {
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + Self.reopeningCheckInterval
+                ) {
+                    self.restoreCursor(of: pending)
+                }
+            } else {
+                self.finishCursorRestoration(of: pending)
+            }
+        }
+    }
+
+    private func finishCursorRestoration(of pending: PendingReopening) {
+        guard cursorRestoration === pending else { return }
+        cursorRestoration = nil
+        Self.lifecycleLogger.notice(
+            "reopening cursor restored=\(pending.isCursorRestored, privacy: .public) elapsedMs=\(pending.elapsedMilliseconds, privacy: .public)"
+        )
+    }
+
+    /// Opens the candidates once the text is marked in its place, and puts
+    /// it back when it is not. An application that takes the text later
+    /// tells its place later, or one from before, so it is asked again for
+    /// a while unless `waits` is false
+    private func settleReopening(_ pending: PendingReopening, waits: Bool) {
+        guard pendingReopening === pending else { return }
+        pending.checkCount += 1
+        let marking = pending.commit.marking(
+            in: pending.client,
+            isFollowedBySameText: pending.isFollowedBySameText
+        )
+        guard continuesReopening(pending) else { return }
+        switch marking {
+        case .inPlace:
+            pendingReopening = nil
+            openCandidates(of: pending.commit, client: pending.client)
+            let isOpen = reopenedCommit === pending.commit
+            let isPanelVisible = primaryCandidatePanel.isVisible
+            Self.lifecycleLogger.notice(
+                "reopening settled open=\(isOpen, privacy: .public) panel=\(isPanelVisible, privacy: .public) elapsedMs=\(pending.elapsedMilliseconds, privacy: .public) checks=\(pending.checkCount, privacy: .public)"
+            )
+        case .unsettled where waits && pending.hasTimeLeft:
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + Self.reopeningCheckInterval
+            ) { [weak self] in
+                self?.settleReopening(pending, waits: true)
+            }
+        case .added:
+            endPendingReopening(.rangeNotReplaced)
+        case .unsettled:
+            endPendingReopening(waits ? .timeout : .key)
+        }
+    }
+
+    /// The same target activated again without a deactivation is a new
+    /// session in number only; the text is still checked
+    private func followReactivationWhileReopening(client sender: Any?) {
+        guard let pendingReopening, let sender,
+              sender as AnyObject === pendingReopening.client as AnyObject,
+              pendingReopening.snapshot.inputRevision == inputRevision,
+              pendingReopening.commit.isSameInput(pendingReopening.client),
+              let snapshot = currentInputSessionSnapshot() else { return }
+        pendingReopening.snapshot = snapshot
+    }
+
+    /// Leaves the committed text in the document once: a second one the
+    /// application added is removed, and otherwise the text goes over
+    /// itself, which ends its marking. Neither is learned or recorded.
+    /// Before it was marked nothing was written, and only the cursor goes
+    /// back
+    private func endPendingReopening(_ reason: ReopeningEnd) {
+        guard let pending = pendingReopening else { return }
+        pendingReopening = nil
+        let commit = pending.commit
+        // Keys are held from here until the cursor is back
+        let restoresCursor = !pending.isMarked && pending.refusal == nil
+            && !pending.request.cancel()
+        if restoresCursor { cursorRestoration = pending }
+        let state = commit.diagnosticState(in: pending.client)
+        Self.lifecycleLogger.notice(
+            "reopening ended reason=\(reason.rawValue, privacy: .public) selection=\(pending.selectionState, privacy: .public) \(pending.checkState, privacy: .public) wroteMark=\(pending.isMarked, privacy: .public) \(state, privacy: .public) elapsedMs=\(pending.elapsedMilliseconds, privacy: .public) checks=\(pending.checkCount, privacy: .public)"
+        )
+        guard pending.isMarked else {
+            if restoresCursor {
+                pending.beginStep()
+                restoreCursor(of: pending)
+            }
+            return
+        }
+        if case .added = commit.marking(
+            in: pending.client,
+            isFollowedBySameText: pending.isFollowedBySameText
+        ) {
+            // Goes over the text marked now, which is the one added
+            setMarkedText("", in: pending.client)
+            return
+        }
+        if let range = commit.rangeToPutBack(in: pending.client) {
+            putBack(commit, over: range, in: pending.client)
+        }
+    }
+
+    private func putBack(
+        _ commit: RecentCommit,
+        over range: NSRange,
+        in textClient: any IMKTextInput
+    ) {
+        isInsertingCommittedText = true
+        textClient.insertText(commit.text, replacementRange: range)
+        isInsertingCommittedText = false
+    }
+
+    /// From here it is a reconversion: a candidate replaces the text, and
+    /// Esc, focus moving away and the end of the session put it back
+    private func openCandidates(of commit: RecentCommit, client sender: Any) {
+        let conversion = commit.conversion
+        reconversionOriginal = commit.text
+        reopenedCommit = commit
+        replaceInputBuffer(conversion.input, cursorPosition: conversion.input.count)
+        skkComposition = conversion.skkComposition
+        candidateSession = conversion.candidates
+        fuzzyCandidateSession = conversion.fuzzyCandidates
+        updateCandidateDeletionShortcutCapture()
+        showReopenedCandidates(client: sender)
+    }
+
+    /// The range a candidate, or the text put back, replaces while the
+    /// candidates of a commit are open again: the marked text, or the place
+    /// it was emptied from, as by a dictionary registration. Nil when the
+    /// application has ended the marking itself, as the text would then be
+    /// added to the one in the document
+    private func replacementRange(
+        of commit: RecentCommit,
+        in textClient: any IMKTextInput
+    ) -> NSRange? {
+        RecentCommit.markedRange(in: textClient)
+            ?? (commit.isRemoved(in: textClient)
+                ? NSRange(location: commit.range.location, length: 0) : nil)
+    }
+
+    /// Ends the candidates opened again without touching the document
+    private func abandonReopenedCommit() {
+        Self.lifecycleLogger.notice("reopened candidates ended reason=notMarked")
+        cancelInputCandidateSearches()
+        cancelCandidateTranslation()
+        clearInputBuffer()
+        reconversionOriginal = nil
+        dictionaryRegistrationSession = nil
+        clearCandidateState(includingFuzzy: true)
+        hideConversionPanels()
+        previewWindow.hide()
+        nextInputCandidateCoordinator.breakSequence()
+    }
+
+    /// The panels as they are for the candidate selected; the text is
+    /// marked already
+    private func showReopenedCandidates(client sender: Any) {
+        // The next key can be handled while the place of the panel is asked
+        let snapshot = currentInputSessionSnapshot()
+        let selectedIndex = selectedCandidateIndex
+        let selectedFuzzyIndex = selectedFuzzyCandidateIndex
+        showPrimaryCandidatePanel(client: sender)
+        guard snapshot == currentInputSessionSnapshot(), reopenedCommit != nil,
+              selectedIndex == selectedCandidateIndex,
+              selectedFuzzyIndex == selectedFuzzyCandidateIndex else { return }
+        if let index = selectedFuzzyCandidateIndex,
+           let candidate = fuzzyCandidateSession.selectedCandidate {
+            primaryCandidatePanel.clearSelection()
+            showFuzzyCandidatePage(selectedIndex: index, client: sender)
+            showPreview(for: candidate.storageText)
+            updateTranslationCandidates(
+                for: candidate.storageText,
+                sources: [.fuzzyCandidate],
+                destination: .fuzzy(reading: candidate.reading)
+            )
+        } else if let candidate = candidateSession.selectedCandidate {
+            showPreview(for: candidate.storageText)
+            updateTranslationCandidates(
+                for: candidate.commitText,
+                sources: candidate.sources,
+                languageIdentifier: candidate.languageIdentifier,
+                destination: .standard
+            )
+        }
     }
 
     private func beginReconversion(of candidate: String, client sender: Any) -> Bool {
@@ -2880,6 +3448,7 @@ final class InputController: IMKInputController {
     /// text while its input is chosen
     private var hasMarkedComposition: Bool {
         !inputBuffer.isEmpty || reconversionReadingChoice != nil
+            || pendingReopening?.isMarked == true
     }
 
     /// The selected text is marked as it is, so Esc, focus moving away and
@@ -3940,6 +4509,8 @@ final class InputController: IMKInputController {
     private func restoreReconversionOriginal(client sender: Any) {
         guard let original = reconversionOriginal else { return }
         commit(original, to: sender, replacingMarkedText: true, recordsInputHistory: false)
+        // Put back, it is not a conversion committed anew
+        recentCommit = nil
     }
 
     private func beginDictionaryRegistration(client sender: Any) -> Bool {
@@ -8781,11 +9352,18 @@ final class InputController: IMKInputController {
         guard let textClient = sender as? IMKTextInput else {
             return
         }
-        textClient.setMarkedText(
-            "",
-            selectionRange: NSRange(location: 0, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
-        )
+        // Text of the document opened again is put back, not cleared
+        if let reopenedCommit {
+            if let range = replacementRange(of: reopenedCommit, in: textClient) {
+                putBack(reopenedCommit, over: range, in: textClient)
+            }
+        } else {
+            textClient.setMarkedText(
+                "",
+                selectionRange: NSRange(location: 0, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+            )
+        }
         clearInputBuffer()
         reconversionOriginal = nil
         finishReconversionReadingChoice()
@@ -9440,6 +10018,8 @@ final class InputController: IMKInputController {
         guard let textClient = sender as? IMKTextInput else {
             return
         }
+        // Only the last commit is opened again, whether or not this one can
+        recentCommit = nil
         // While searching bookmarks, committed text goes to the search
         // text in the input position, not into the document
         if bookmarkSearchSession.isSearching {
@@ -9448,6 +10028,11 @@ final class InputController: IMKInputController {
         }
         if mapSearchSession.isActive {
             commitToMapSearch(value, client: sender)
+            return
+        }
+        if let reopenedCommit,
+           replacementRange(of: reopenedCommit, in: textClient) == nil {
+            abandonReopenedCommit()
             return
         }
         trace("insertText.request", sender: sender, detail: "value=\(value)")
@@ -9484,6 +10069,13 @@ final class InputController: IMKInputController {
             markedRange: markedRange,
             hasActiveComposition: replacingMarkedText || !inputBuffer.isEmpty
         )
+        let reopenable = reopenableConversion(
+            committing: value,
+            remainder: remainder
+        ).flatMap { conversion in
+            RecentCommit.Place(client: textClient, markedRange: markedRange)
+                .map { (conversion: conversion, place: $0) }
+        }
         isInsertingCommittedText = true
         textClient.insertText(
             value,
@@ -9506,6 +10098,14 @@ final class InputController: IMKInputController {
         cancelInputCandidateSearches()
         cancelCandidateTranslation()
         clearInputBuffer()
+        recentCommit = reopenable.map {
+            RecentCommit(
+                text: value,
+                at: $0.place,
+                conversion: $0.conversion,
+                inputRevision: inputRevision
+            )
+        }
         // Text reconverted, or put back on cancel, replaces text already in
         // the document rather than continuing what was typed, so it neither
         // offers nor learns a next input. A reconverted word is still
@@ -9584,6 +10184,8 @@ final class InputController: IMKInputController {
     /// empty composition, such as the bookmark search, and then every
     /// input panel as an emptied composition does
     private func resetTransientInteractionState() {
+        recentCommit = nil
+        endPendingReopening(.reset)
         finishReconversionReadingChoice()
         finishSelectionBracketChoice()
         finishClipboardReconversion()

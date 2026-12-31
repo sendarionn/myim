@@ -202,6 +202,171 @@ final class AccessibilityFocusMonitor: @unchecked Sendable {
         )
     }
 
+    // MARK: Selecting the text before the cursor
+
+    /// Selects `text` when it is right before the cursor of the element
+    /// focused in the application. The place is counted back from the
+    /// cursor accessibility reads, not taken from the input method, whose
+    /// positions can start elsewhere, and the text there is compared first.
+    /// Nothing is set unless all of it can be read and `request` still stands
+    func selectText(
+        _ text: String,
+        beforeCursorIn processIdentifier: pid_t,
+        request: AccessibilitySelectionRequest,
+        completion: @escaping @Sendable (AccessibilitySelectionRequest.Outcome) -> Void
+    ) {
+        perform {
+            let outcome = Self.selectText(
+                text,
+                beforeCursorIn: processIdentifier,
+                request: request
+            )
+            DispatchQueue.main.async { completion(outcome) }
+        }
+    }
+
+    /// How the selection made compares with what accessibility reads now,
+    /// in the element still focused
+    func checkSelection(
+        _ selection: AccessibilityTextSelection,
+        completion: @escaping @Sendable (AccessibilityTextSelection.Check) -> Void
+    ) {
+        perform {
+            let check = Self.check(selection)
+            DispatchQueue.main.async { completion(check) }
+        }
+    }
+
+    /// Puts the cursor back where it was before the selection was made,
+    /// only while exactly that is selected in the element still focused
+    func restoreCursor(
+        of selection: AccessibilityTextSelection,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        perform {
+            let isRestored = Self.check(selection) == .same && Self.setSelectedRange(
+                CFRange(
+                    location: selection.range.location + selection.range.length,
+                    length: 0
+                ),
+                of: selection.element
+            ) == .success
+            DispatchQueue.main.async { completion(isRestored) }
+        }
+    }
+
+    private static func selectText(
+        _ text: String,
+        beforeCursorIn processIdentifier: pid_t,
+        request: AccessibilitySelectionRequest
+    ) -> AccessibilitySelectionRequest.Outcome {
+        guard let element = readFocusedElement(of: processIdentifier) else {
+            return .notMade(.focusUnreadable)
+        }
+        let kind = PasswordInputFocusClassifier.classify(
+            role: stringAttribute(kAXRoleAttribute as CFString, from: element),
+            subrole: stringAttribute(kAXSubroleAttribute as CFString, from: element)
+        )
+        guard kind != .unavailable else { return .notMade(.focusUnreadable) }
+        guard kind != .secureText else { return .notMade(.secureText) }
+        var isSettable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &isSettable
+        ) == .success, isSettable.boolValue else {
+            return .notMade(.notSettable)
+        }
+        guard let cursor = selectedRange(of: element) else {
+            return .notMade(.cursorUnreadable)
+        }
+        let length = text.utf16.count
+        guard length > 0 else { return .notMade(.emptyCommit) }
+        guard cursor.length == 0 else { return .notMade(.selectionNotEmpty) }
+        guard cursor.location >= length else { return .notMade(.cursorBeforeTextEnd) }
+        let range = CFRange(location: cursor.location - length, length: length)
+        guard let current = parameterizedString(
+            kAXStringForRangeParameterizedAttribute as CFString,
+            range: range,
+            from: element
+        ) else {
+            return .notMade(.textUnreadable)
+        }
+        guard current.utf16.elementsEqual(text.utf16) else {
+            return .notMade(.textDiffers)
+        }
+        let selection = AccessibilityTextSelection(
+            processIdentifier: processIdentifier,
+            element: element,
+            range: range,
+            text: text
+        )
+        guard request.beginSetting() else { return .notMade(.cancelled) }
+        switch setSelectedRange(range, of: element) {
+        case .success, .cannotComplete:
+            // Without an answer in time the application may still select it
+            return .made(selection)
+        default:
+            return .notMade(.rejected)
+        }
+    }
+
+    private static func check(
+        _ selection: AccessibilityTextSelection
+    ) -> AccessibilityTextSelection.Check {
+        guard let element = readFocusedElement(of: selection.processIdentifier) else {
+            return .focusUnreadable
+        }
+        guard CFEqual(element, selection.element) else { return .focusMoved }
+        guard let range = selectedRange(of: element) else { return .rangeUnreadable }
+        guard range.length > 0 else { return .notSelected }
+        guard range.location == selection.range.location,
+              range.length == selection.range.length else { return .rangeDiffers }
+        guard let text = stringAttribute(
+            kAXSelectedTextAttribute as CFString,
+            from: element
+        ) else { return .textUnreadable }
+        return text.utf16.elementsEqual(selection.text.utf16) ? .same : .textDiffers
+    }
+
+    private static func readFocusedElement(of processIdentifier: pid_t) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            AXUIElementCreateApplication(processIdentifier),
+            kAXFocusedUIElementAttribute as CFString,
+            &value
+        ) == .success, let value,
+        CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return (value as! AXUIElement)
+    }
+
+    private static func selectedRange(of element: AXUIElement) -> CFRange? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &value
+        ) == .success else {
+            return nil
+        }
+        return value.flatMap(cfRange(from:))
+    }
+
+    private static func setSelectedRange(
+        _ range: CFRange,
+        of element: AXUIElement
+    ) -> AXError {
+        var range = range
+        guard let value = AXValueCreate(.cfRange, &range) else { return .failure }
+        return AXUIElementSetAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            value
+        )
+    }
+
     private static func cfRange(from value: CFTypeRef) -> CFRange? {
         guard CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         let axValue = value as! AXValue
@@ -437,6 +602,71 @@ struct AccessibilitySelectionGeometry: Equatable, Sendable {
     let bounds: CGRect
     let firstCharacterBounds: CGRect
     let lastCharacterBounds: CGRect
+}
+
+/// Text selected through accessibility, right before where the cursor was.
+/// Kept only in memory
+final class AccessibilityTextSelection: @unchecked Sendable {
+    /// What accessibility reads of it later; the names go to the log
+    enum Check: String, Sendable {
+        case same, focusUnreadable, focusMoved, rangeUnreadable, notSelected,
+             rangeDiffers, textUnreadable, textDiffers
+    }
+
+    let processIdentifier: pid_t
+    let element: AXUIElement
+    /// As accessibility counts in the element
+    let range: CFRange
+    let text: String
+
+    init(processIdentifier: pid_t, element: AXUIElement, range: CFRange, text: String) {
+        self.processIdentifier = processIdentifier
+        self.element = element
+        self.range = range
+        self.text = text
+    }
+}
+
+/// A selection asked for from the main thread, which can be taken back
+/// until the worker thread is about to set it
+final class AccessibilitySelectionRequest: @unchecked Sendable {
+    enum Outcome: Sendable {
+        /// Set, or possibly set where the application did not answer
+        case made(AccessibilityTextSelection)
+        case notMade(Refusal)
+    }
+
+    /// Why nothing was selected, for the log
+    enum Refusal: String, Sendable {
+        case focusUnreadable, secureText, notSettable, cursorUnreadable,
+             emptyCommit, selectionNotEmpty, cursorBeforeTextEnd,
+             textUnreadable, textDiffers, cancelled, rejected
+    }
+
+    private enum State {
+        case waiting, setting, cancelled
+    }
+
+    private let lock = NSLock()
+    private var state = State.waiting
+
+    /// False once cancelled; from here on it cannot be
+    func beginSetting() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state == .waiting else { return false }
+        state = .setting
+        return true
+    }
+
+    /// True when nothing is or will be selected
+    func cancel() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state != .setting else { return false }
+        state = .cancelled
+        return true
+    }
 }
 
 /// A focused element read by the monitor, kept to tell whether the focus
