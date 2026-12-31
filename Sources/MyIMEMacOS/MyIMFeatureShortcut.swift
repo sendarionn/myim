@@ -215,23 +215,31 @@ struct MyIMShortcut {
         return Self.keyName(for: event) == key
     }
 
+    private static let specialKeys: [UInt16: String] = [
+        36: "return", 76: "return", 48: "tab", 49: "space",
+        51: "delete", 53: "escape", 123: "left", 124: "right",
+        125: "down", 126: "up", 122: "f1", 120: "f2",
+        99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7",
+        100: "f8", 101: "f9", 109: "f10", 103: "f11", 111: "f12"
+    ]
+    private static let ansiKeys: [UInt16: String] = [
+        0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g",
+        6: "z", 7: "x", 8: "c", 9: "v", 11: "b", 12: "q",
+        13: "w", 14: "e", 15: "r", 16: "y", 17: "t", 18: "1",
+        19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 25: "9",
+        26: "7", 28: "8", 29: "0", 31: "o", 32: "u", 34: "i",
+        35: "p", 37: "l", 38: "j", 40: "k", 45: "n", 46: "m"
+    ]
+
+    /// The keys of this name on the keyboard, empty for one told only by
+    /// its character
+    var keyCodes: [UInt16] {
+        (Self.specialKeys.filter { $0.value == key }.map(\.key)
+            + Self.ansiKeys.filter { $0.value == key }.map(\.key)).sorted()
+    }
+
     private static func keyName(for event: NSEvent) -> String? {
-        let specialKeys: [UInt16: String] = [
-            36: "return", 76: "return", 48: "tab", 49: "space",
-            51: "delete", 53: "escape", 123: "left", 124: "right",
-            125: "down", 126: "up", 122: "f1", 120: "f2",
-            99: "f3", 118: "f4", 96: "f5", 97: "f6", 98: "f7",
-            100: "f8", 101: "f9", 109: "f10", 103: "f11", 111: "f12"
-        ]
         if let special = specialKeys[event.keyCode] { return special }
-        let ansiKeys: [UInt16: String] = [
-            0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g",
-            6: "z", 7: "x", 8: "c", 9: "v", 11: "b", 12: "q",
-            13: "w", 14: "e", 15: "r", 16: "y", 17: "t", 18: "1",
-            19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 25: "9",
-            26: "7", 28: "8", 29: "0", 31: "o", 32: "u", 34: "i",
-            35: "p", 37: "l", 38: "j", 40: "k", 45: "n", 46: "m"
-        ]
         if let ansiKey = ansiKeys[event.keyCode] { return ansiKey }
         guard let characters = event.charactersIgnoringModifiers?.lowercased(),
               characters.count == 1 else {

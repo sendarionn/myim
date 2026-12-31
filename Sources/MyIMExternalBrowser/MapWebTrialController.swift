@@ -4,9 +4,10 @@ import MyIMECore
 
 /// Unlike the external information panel, it takes the keys once clicked, as
 /// the search box of the page is typed in
-private final class MapWebTrialPanel: NSPanel {
+private final class GoogleMapsWindow: NSPanel {
     var onClose: (() -> Void)?
     var onPageInput: (() -> Void)?
+    var shortcut: GoogleMapsPanel.Shortcut?
     weak var page: NSView?
 
     override var canBecomeKey: Bool { true }
@@ -15,6 +16,10 @@ private final class MapWebTrialPanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .keyDown:
+            if matchesShortcut(event) {
+                onClose?()
+                return
+            }
             onPageInput?()
         case .leftMouseDown, .leftMouseDragged, .leftMouseUp,
              .rightMouseDown, .scrollWheel, .magnify:
@@ -25,6 +30,18 @@ private final class MapWebTrialPanel: NSPanel {
             break
         }
         super.sendEvent(event)
+    }
+
+    /// The map shortcut closes the panel wherever the focus is in the page
+    private func matchesShortcut(_ event: NSEvent) -> Bool {
+        guard let shortcut else { return false }
+        let modifiers = event.modifierFlags
+            .intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad])
+        guard modifiers.rawValue == shortcut.modifiers else { return false }
+        return shortcut.keyCodes.isEmpty
+            ? event.charactersIgnoringModifiers?.lowercased() == shortcut.character
+            : shortcut.keyCodes.contains(event.keyCode)
     }
 
     /// Esc comes here only when neither the conversion nor the page used it
@@ -41,7 +58,7 @@ private final class MapWebTrialPanel: NSPanel {
     }
 }
 
-private final class MapWebTrialWebView: WKWebView {
+private final class GoogleMapsWebView: WKWebView {
     /// The click that brings the panel forward also reaches the map
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -55,82 +72,116 @@ private final class MapWebTrialWebView: WKWebView {
     }
 }
 
-/// The trial of the ordinary Google Maps page, shrunk as a whole, in a panel
-/// of 400×400 points (Issue #110). The page is only shown and operated by the
-/// user: nothing is read from it, put into it or hidden in it. The data of
-/// the page is kept in memory and goes with the process, which ends when the
-/// panel closes
-final class MapWebTrialController: NSObject, NSApplicationDelegate,
+/// The pipes to myim, which started this process: the opening comes in by
+/// the standard input, whose end tells to close, and the one result goes out
+/// by the standard output
+private final class GoogleMapsPanelChannel: @unchecked Sendable {
+    private let output: FileHandle
+    private let queue = DispatchQueue(label: "myim.googleMapsPanel.input")
+    private var reader = GoogleMapsPanel.LineReader()
+    private var hasOpened = false
+
+    init() {
+        signal(SIGPIPE, SIG_IGN)
+        // Anything else a framework prints does not reach myim
+        let descriptor = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3)
+        output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        let null = open("/dev/null", O_WRONLY)
+        if null >= 0 {
+            dup2(null, STDOUT_FILENO)
+            close(null)
+        }
+    }
+
+    func start(
+        onOpening: @escaping (GoogleMapsPanel.Opening) -> Void,
+        onEnd: @escaping () -> Void
+    ) {
+        queue.async {
+            while true {
+                let data = FileHandle.standardInput.availableData
+                guard !data.isEmpty else { break }
+                guard !self.hasOpened, let line = self.reader.append(data) else {
+                    if self.reader.isOverflowing { break }
+                    continue
+                }
+                guard let opening = try? JSONDecoder().decode(
+                    GoogleMapsPanel.Opening.self,
+                    from: line
+                ) else { break }
+                self.hasOpened = true
+                DispatchQueue.main.async { onOpening(opening) }
+            }
+            DispatchQueue.main.async { onEnd() }
+        }
+    }
+
+    func send(_ result: GoogleMapsPanel.Result) -> Bool {
+        guard let line = GoogleMapsPanel.line(result) else { return false }
+        return (try? output.write(contentsOf: line)) != nil
+    }
+}
+
+/// The ordinary Google Maps page, shrunk as a whole, in a panel of 400×400
+/// points. The page is only shown and operated by the user: nothing is read
+/// from it but its URL, and nothing is put into it or hidden in it. The data
+/// of the page is kept in memory and goes with the process, which ends when
+/// the panel closes
+final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
     WKNavigationDelegate, WKUIDelegate {
     private static let size = NSSize(width: 400, height: 400)
     private static let barHeight: CGFloat = 28
-    private static let zooms: [CGFloat] = [1, 0.85, 0.7, 0.6]
-    private static let initialZoom: CGFloat = 0.7
+    private static let pageZoom: CGFloat = 0.7
     /// Maps changes its URL some time after an operation, without loading a
     /// page. Until then the URL is that of the earlier place
     private static let operationSettleTime: TimeInterval = 2
     private static let urlSettleTime: TimeInterval = 1
-    private static let copyTitle = "URLをコピー"
 
-    private var panel: MapWebTrialPanel!
-    private var webView: MapWebTrialWebView!
-    private let copyButton = NSButton()
-    private let zoomControl = NSSegmentedControl()
-    private let failureLabel = NSTextField(labelWithString: "読み込み失敗")
+    private let channel = GoogleMapsPanelChannel()
+    private var opening: GoogleMapsPanel.Opening?
+    private var panel: GoogleMapsWindow?
+    private var webView: GoogleMapsWebView!
+    private let insertButton = NSButton()
+    private let failureView = NSStackView()
     private var observations: [NSKeyValueObservation] = []
     private var settlesAt: TimeInterval = 0
     private var settleTimer: Timer?
     private var hasFailed = false
     private var isClosing = false
-    /// The application last in front, returned to when the panel closes
-    private var returnApplication: NSRunningApplication?
 
     // MARK: Opening
 
+    /// Opened by anything but myim, the process is told nothing and ends
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.makeEditMenu()
-        rememberReturnApplication(NSWorkspace.shared.frontmostApplication)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(applicationActivated(_:)),
-            name: NSWorkspace.didActivateApplicationNotification,
-            object: nil
+        channel.start(
+            onOpening: { [weak self] in self?.open($0) },
+            onEnd: { [weak self] in self?.close() }
         )
-        makeWebView()
-        makePanel()
-        webView.load(URLRequest(url: MapWebTrial.startURL))
-        panel.orderFrontRegardless()
     }
 
-    /// Chosen in the input menu again while open
-    func applicationShouldHandleReopen(
-        _ sender: NSApplication,
-        hasVisibleWindows flag: Bool
-    ) -> Bool {
-        guard !isClosing else { return false }
-        if hasFailed {
-            hasFailed = false
-            failureLabel.isHidden = true
-            webView.isHidden = false
-            panel.makeFirstResponder(webView)
-            webView.load(URLRequest(url: MapWebTrial.startURL))
-        }
+    private func open(_ opening: GoogleMapsPanel.Opening) {
+        guard !isClosing, panel == nil else { return }
+        self.opening = opening
+        makeWebView()
+        let panel = makePanel(opening)
+        self.panel = panel
+        webView.load(URLRequest(url: GoogleMapsPanel.startURL))
         panel.orderFrontRegardless()
-        return false
     }
 
     private func makeWebView() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        webView = MapWebTrialWebView(frame: .zero, configuration: configuration)
+        webView = GoogleMapsWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         // A pinch zooms the map, never the page
         webView.allowsMagnification = false
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = false
-        webView.pageZoom = Self.initialZoom
+        webView.pageZoom = Self.pageZoom
         observations = [
             webView.observe(\.url) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.waitForURL(Self.urlSettleTime) }
@@ -141,15 +192,15 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
         ]
     }
 
-    private func makePanel() {
-        panel = MapWebTrialPanel(
+    private func makePanel(_ opening: GoogleMapsPanel.Opening) -> GoogleMapsWindow {
+        let panel = GoogleMapsWindow(
             contentRect: NSRect(origin: .zero, size: Self.size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         panel.animationBehavior = .none
-        panel.title = "Googleマップ（検証）"
+        panel.title = "地図"
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
@@ -157,6 +208,7 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
         panel.isReleasedWhenClosed = false
         panel.isRestorable = false
         panel.hasShadow = true
+        panel.shortcut = opening.shortcut
         panel.onClose = { [weak self] in self?.close() }
         panel.onPageInput = { [weak self] in
             self?.waitForURL(Self.operationSettleTime)
@@ -172,41 +224,41 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
         )
         closeButton.isBordered = false
         closeButton.toolTip = "閉じる"
+        closeButton.refusesFirstResponder = true
 
-        zoomControl.segmentCount = Self.zooms.count
-        zoomControl.trackingMode = .selectOne
-        zoomControl.controlSize = .small
-        zoomControl.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        for (index, zoom) in Self.zooms.enumerated() {
-            zoomControl.setLabel("\(Int((zoom * 100).rounded()))%", forSegment: index)
-        }
-        zoomControl.selectedSegment = Self.zooms.firstIndex(of: Self.initialZoom) ?? 0
-        zoomControl.target = self
-        zoomControl.action = #selector(changeZoom(_:))
-        zoomControl.toolTip = "ページの表示倍率"
-        zoomControl.setAccessibilityLabel("ページの表示倍率")
-
-        copyButton.title = Self.copyTitle
-        copyButton.bezelStyle = .rounded
-        copyButton.controlSize = .small
-        copyButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        copyButton.target = self
-        copyButton.action = #selector(copyURL(_:))
-        copyButton.isEnabled = false
+        insertButton.title = "URLを挿入"
+        insertButton.bezelStyle = .rounded
+        insertButton.controlSize = .small
+        insertButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        insertButton.target = self
+        insertButton.action = #selector(insertURL(_:))
+        insertButton.isEnabled = false
+        // Return and Space stay with the page
+        insertButton.refusesFirstResponder = true
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [closeButton, spacer, zoomControl, copyButton])
+        let bar = NSStackView(views: [closeButton, spacer, insertButton])
         bar.orientation = .horizontal
         bar.alignment = .centerY
         bar.spacing = 8
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
 
+        let failureLabel = NSTextField(labelWithString: "読み込み失敗")
         failureLabel.textColor = .secondaryLabelColor
-        failureLabel.isHidden = true
+        let mapKitButton = NSButton(
+            title: "地図（MapKit）",
+            target: self,
+            action: #selector(openMapKit(_:))
+        )
+        failureView.orientation = .vertical
+        failureView.spacing = 8
+        failureView.addArrangedSubview(failureLabel)
+        failureView.addArrangedSubview(mapKitButton)
+        failureView.isHidden = true
 
         let root = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        for view in [bar, webView, failureLabel] as [NSView] {
+        for view in [bar, webView, failureView] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -215,26 +267,19 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
             bar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             bar.heightAnchor.constraint(equalToConstant: Self.barHeight),
-            // Stays as wide while it tells the result
-            copyButton.widthAnchor.constraint(
-                equalToConstant: ceil(copyButton.intrinsicContentSize.width)
-            ),
             webView.topAnchor.constraint(equalTo: bar.bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            failureLabel.centerXAnchor.constraint(equalTo: webView.centerXAnchor),
-            failureLabel.centerYAnchor.constraint(equalTo: webView.centerYAnchor)
+            failureView.centerXAnchor.constraint(equalTo: webView.centerXAnchor),
+            failureView.centerYAnchor.constraint(equalTo: webView.centerYAnchor)
         ])
         panel.contentView = root
         panel.page = webView
         panel.initialFirstResponder = webView
         panel.setContentSize(Self.size)
-        if let origin = MapWebTrial.origin(fromArguments: CommandLine.arguments) {
-            panel.setFrameOrigin(origin)
-        } else {
-            panel.center()
-        }
+        panel.setFrameOrigin(NSPoint(x: opening.originX, y: opening.originY))
+        return panel
     }
 
     /// The editing commands of the search box, while the panel is in use
@@ -255,21 +300,13 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
         return menu
     }
 
-    // MARK: Zoom of the page
-
-    @objc private func changeZoom(_ sender: Any?) {
-        guard Self.zooms.indices.contains(zoomControl.selectedSegment) else { return }
-        webView.pageZoom = Self.zooms[zoomControl.selectedSegment]
-        // The map is laid out again, which may change its URL
-        waitForURL(Self.operationSettleTime)
-    }
-
     // MARK: URL
 
     /// The URL is not taken as that of the place chosen until the time has
     /// passed. Nothing tells when Maps has finished, so a slow answer can
     /// still come later than this
     private func waitForURL(_ interval: TimeInterval) {
+        guard !isClosing else { return }
         let now = ProcessInfo.processInfo.systemUptime
         settlesAt = max(settlesAt, now + interval)
         settleTimer?.invalidate()
@@ -277,35 +314,44 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
             withTimeInterval: settlesAt - now + 0.05,
             repeats: false
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateCopyButton() }
+            MainActor.assumeIsolated { self?.updateInsertButton() }
         }
-        updateCopyButton()
+        updateInsertButton()
     }
 
-    private var copyableURL: URL? {
-        guard !hasFailed, !webView.isLoading,
+    private var insertableURL: URL? {
+        guard !isClosing, !hasFailed, !webView.isLoading,
               ProcessInfo.processInfo.systemUptime >= settlesAt,
-              let url = webView.url, MapWebTrial.isMapsPage(url) else { return nil }
+              let url = webView.url, GoogleMapsPanel.isMapsPage(url) else { return nil }
         return url
     }
 
-    private func updateCopyButton() {
-        copyButton.title = Self.copyTitle
-        copyButton.isEnabled = copyableURL != nil
+    private func updateInsertButton() {
+        insertButton.isEnabled = insertableURL != nil
     }
 
-    @objc private func copyURL(_ sender: Any?) {
-        guard let url = copyableURL else {
-            updateCopyButton()
+    /// The URL leaves the process only here
+    @objc private func insertURL(_ sender: Any?) {
+        guard let opening, let url = insertableURL else {
+            updateInsertButton()
             return
         }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        guard pasteboard.setString(url.absoluteString, forType: .string) else {
-            copyButton.title = "コピー失敗"
-            return
-        }
-        copyButton.title = "コピー済み"
+        finish(GoogleMapsPanel.Result(
+            session: opening.session,
+            action: .insertURL,
+            url: url.absoluteString
+        ))
+    }
+
+    @objc private func openMapKit(_ sender: Any?) {
+        guard let opening else { return }
+        finish(GoogleMapsPanel.Result(session: opening.session, action: .openMapKit))
+    }
+
+    private func finish(_ result: GoogleMapsPanel.Result) {
+        guard !isClosing else { return }
+        if !channel.send(result) { NSSound.beep() }
+        close()
     }
 
     // MARK: Navigation
@@ -322,7 +368,7 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
         let isAllowed: Bool
         if let frame = navigationAction.targetFrame {
             isAllowed = frame.isMainFrame
-                ? MapWebTrial.isMapsPage(url)
+                ? GoogleMapsPanel.isMapsPage(url)
                 : ["https", "about", "blob"].contains(url.scheme?.lowercased() ?? "")
         } else {
             isAllowed = false
@@ -339,7 +385,7 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
     ) async -> WKNavigationResponsePolicy {
         guard navigationResponse.canShowMIMEType else { return .cancel }
         guard navigationResponse.isForMainFrame else { return .allow }
-        return navigationResponse.response.url.map(MapWebTrial.isMapsPage) == true
+        return navigationResponse.response.url.map(GoogleMapsPanel.isMapsPage) == true
             ? .allow : .cancel
     }
 
@@ -380,45 +426,35 @@ final class MapWebTrialController: NSObject, NSApplicationDelegate,
     }
 
     private func showFailure() {
+        guard !isClosing else { return }
         hasFailed = true
         webView.isHidden = true
-        failureLabel.isHidden = false
+        failureView.isHidden = false
         // Esc no longer goes through the page
-        panel.makeFirstResponder(nil)
-        updateCopyButton()
+        panel?.makeFirstResponder(nil)
+        updateInsertButton()
     }
 
     // MARK: Closing
-
-    @objc private func applicationActivated(_ notification: Notification) {
-        rememberReturnApplication(
-            notification.userInfo?[NSWorkspace.applicationUserInfoKey]
-                as? NSRunningApplication
-        )
-    }
-
-    private func rememberReturnApplication(_ application: NSRunningApplication?) {
-        guard let application,
-              application.processIdentifier
-                != ProcessInfo.processInfo.processIdentifier else { return }
-        returnApplication = application
-    }
 
     @objc private func closeFromButton(_ sender: Any?) {
         close()
     }
 
-    /// Goes back to the application used before, unless another one is in
-    /// use already, and ends the process with everything of the page
+    /// Goes back to the application the panel was opened from, unless
+    /// another one is in use already, and ends the process with everything
+    /// of the page
     private func close() {
         guard !isClosing else { return }
         isClosing = true
         settleTimer?.invalidate()
         observations = []
-        webView.stopLoading()
-        panel.orderOut(nil)
-        if NSApp.isActive, let application = returnApplication,
-           !application.isTerminated {
+        webView?.stopLoading()
+        panel?.orderOut(nil)
+        if NSApp.isActive, let opening,
+           let application = NSRunningApplication(
+            processIdentifier: opening.returnProcess
+           ), !application.isTerminated {
             if #available(macOS 14.0, *) {
                 NSApp.yieldActivation(to: application)
                 application.activate()

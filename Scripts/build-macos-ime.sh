@@ -12,10 +12,10 @@ helpers_directory="$contents_directory/Helpers"
 browser_bundle="$helpers_directory/myim-external-browser.app"
 browser_contents="$browser_bundle/Contents"
 browser_executable_directory="$browser_contents/MacOS"
-# The trial of the Google Maps page runs the executable of the external
+# The panel of the Google Maps page runs the executable of the external
 # browser under an identifier of its own
-map_trial_bundle="$helpers_directory/myim-map-web-trial.app"
-map_trial_contents="$map_trial_bundle/Contents"
+google_maps_bundle="$helpers_directory/myim-google-maps.app"
+google_maps_contents="$google_maps_bundle/Contents"
 selection_service_bundle="$repository_root/.build/myim-selection.service"
 selection_service_contents="$selection_service_bundle/Contents"
 selection_service_executable_directory="$selection_service_contents/MacOS"
@@ -139,10 +139,10 @@ for developer_rpath in "${browser_developer_rpaths[@]}"; do
     install_name_tool -delete_rpath "$developer_rpath" "$browser_executable"
 done
 
-mkdir -p "$map_trial_contents/MacOS"
-cp "$browser_executable" "$map_trial_contents/MacOS/myim-external-browser"
-chmod +x "$map_trial_contents/MacOS/myim-external-browser"
-cp "macOS/MapWebTrial-Info.plist" "$map_trial_contents/Info.plist"
+mkdir -p "$google_maps_contents/MacOS"
+cp "$browser_executable" "$google_maps_contents/MacOS/myim-external-browser"
+chmod +x "$google_maps_contents/MacOS/myim-external-browser"
+cp "macOS/MapWebTrial-Info.plist" "$google_maps_contents/Info.plist"
 
 cp "macOS/Info.plist" "$contents_directory/Info.plist"
 set_plist_value \
@@ -163,7 +163,7 @@ if [[ -n "$version" ]]; then
         "$browser_contents/Info.plist"
     /usr/libexec/PlistBuddy \
         -c "Set :CFBundleShortVersionString $version" \
-        "$map_trial_contents/Info.plist"
+        "$google_maps_contents/Info.plist"
     /usr/libexec/PlistBuddy \
         -c "Set :CFBundleShortVersionString $version" \
         "$selection_service_contents/Info.plist"
@@ -177,7 +177,7 @@ if [[ -n "$build_number" ]]; then
         "$browser_contents/Info.plist"
     /usr/libexec/PlistBuddy \
         -c "Set :CFBundleVersion $build_number" \
-        "$map_trial_contents/Info.plist"
+        "$google_maps_contents/Info.plist"
     /usr/libexec/PlistBuddy \
         -c "Set :CFBundleVersion $build_number" \
         "$selection_service_contents/Info.plist"
@@ -312,7 +312,7 @@ xattr -cr "$selection_service_bundle"
 
 plutil -lint "$contents_directory/Info.plist"
 plutil -lint "$browser_contents/Info.plist"
-plutil -lint "$map_trial_contents/Info.plist"
+plutil -lint "$google_maps_contents/Info.plist"
 plutil -lint "$selection_service_contents/Info.plist"
 if [[ "$code_sign_mode" != release ]]; then
     # A failure to sign with the development identity stops the build
@@ -321,7 +321,7 @@ if [[ "$code_sign_mode" != release ]]; then
     codesign --force --sign "$code_sign_identity" "$extension_host"
     codesign --force --sign "$code_sign_identity" "$bookmark_host"
     codesign --force --sign "$code_sign_identity" "$browser_bundle"
-    codesign --force --sign "$code_sign_identity" "$map_trial_bundle"
+    codesign --force --sign "$code_sign_identity" "$google_maps_bundle"
     codesign \
         --force \
         --sign "$code_sign_identity" \
@@ -360,7 +360,7 @@ else
         --sign "$code_sign_identity" \
         --options runtime \
         --timestamp \
-        "$map_trial_bundle"
+        "$google_maps_bundle"
     codesign \
         --force \
         --sign "$code_sign_identity" \

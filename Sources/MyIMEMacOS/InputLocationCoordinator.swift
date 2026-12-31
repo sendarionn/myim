@@ -130,9 +130,9 @@ final class InputLocationCoordinator {
                 lineHeightRectangle: &lineRect
             )
             lastQueriedRect = lineRect
-            let isValidRectangle = isValid(lineRect)
+            let isValidRectangle = Self.isValid(lineRect)
             let isPlaceholder = isValidRectangle
-                && isScreenCornerPlaceholder(lineRect)
+                && Self.isScreenCornerPlaceholder(lineRect)
             if isPlaceholder {
                 rejectedPlaceholder = true
                 logger.notice(
@@ -155,9 +155,9 @@ final class InputLocationCoordinator {
                 forCharacterRange: fallbackRange,
                 actualRange: &actualRange
             )
-            let isValidRectangle = isValid(firstRect)
+            let isValidRectangle = Self.isValid(firstRect)
             let isPlaceholder = isValidRectangle
-                && isScreenCornerPlaceholder(firstRect)
+                && Self.isScreenCornerPlaceholder(firstRect)
             if isPlaceholder {
                 rejectedPlaceholder = true
                 logger.notice(
@@ -177,7 +177,12 @@ final class InputLocationCoordinator {
         return rejectedPlaceholder ? .rejectedPlaceholder : .unavailable
     }
 
-    private func isValid(_ rect: NSRect) -> Bool {
+    /// A place on the screen, not the corner told in its stead
+    static func isUsableLocation(_ rect: NSRect) -> Bool {
+        isValid(rect) && !isScreenCornerPlaceholder(rect)
+    }
+
+    private static func isValid(_ rect: NSRect) -> Bool {
         InputLocationQueryPolicy.isValidRectangle(
             x: rect.minX,
             y: rect.minY,
@@ -186,7 +191,7 @@ final class InputLocationCoordinator {
         )
     }
 
-    private func isScreenCornerPlaceholder(_ rect: NSRect) -> Bool {
+    private static func isScreenCornerPlaceholder(_ rect: NSRect) -> Bool {
         NSScreen.screens.contains { screen in
             let matchesFullScreen = InputLocationQueryPolicy.isTopLeftScreenPlaceholder(
                 x: rect.minX,

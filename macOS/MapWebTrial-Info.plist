@@ -7,17 +7,15 @@
     <key>CFBundleExecutable</key>
     <string>myim-external-browser</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.sendarionn.myim.map-web-trial</string>
+    <string>io.github.sendarionn.myim.google-maps</string>
     <key>CFBundleName</key>
-    <string>myim map web trial</string>
+    <string>myim Google Maps</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
-    <key>LSMultipleInstancesProhibited</key>
-    <true/>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>

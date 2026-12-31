@@ -307,6 +307,7 @@ final class InputController: IMKInputController {
             "global hot key routed to active controller"
         )
         controller.lastKeyDownTime = ProcessInfo.processInfo.systemUptime
+        if !controller.isTypingInGoogleMaps { googleMapsSession?.invalidate() }
         controller.toggleEmojiWindow(client: client)
     }
 
@@ -611,10 +612,12 @@ final class InputController: IMKInputController {
 
         if SecureInputDetector.isEnabled {
             if timeSelectionSession.isActive { clearTimeSelection() }
+            Self.googleMapsSession?.invalidate()
             beginSecureInputPassthroughIfNeeded(client: sender)
             return false
         }
         secureInputPassthroughActive = false
+        if followGoogleMapsSession(on: event) { return true }
 
         if inputBuffer.isEmpty {
             logPanelSnapshot(event: "keyDown.emptyBuffer.beforeAnchor", sender: sender)
@@ -729,7 +732,7 @@ final class InputController: IMKInputController {
         }
 
         if MyIMFeatureShortcut.map.shortcut.matches(event) {
-            return beginMapSearch(client: sender)
+            return openGoogleMaps(client: sender)
         }
 
         if isCalendarShortcut(event) {
@@ -1488,7 +1491,7 @@ final class InputController: IMKInputController {
                 (.inputHistory, #selector(openInputHistoryFromMenu(_:))),
                 (.map, #selector(openMapFromMenu(_:)))
             ],
-            openMapWebTrial: #selector(openMapWebTrialFromMenu(_:)),
+            openMapKit: #selector(openMapKitFromMenu(_:)),
             openSettings: #selector(openSettingsWindow(_:))
         )
     }
@@ -1543,8 +1546,8 @@ final class InputController: IMKInputController {
         launchPanelFromMenu(.map)
     }
 
-    @objc private func openMapWebTrialFromMenu(_ sender: Any?) {
-        launchFromMenu { $0.openMapWebTrial(client: $1) }
+    @objc private func openMapKitFromMenu(_ sender: Any?) {
+        launchFromMenu { $0.launchPanel(.map, usesMapKit: true, client: $1) }
     }
 
     private func launchPanelFromMenu(_ feature: MyIMFeatureShortcut) {
@@ -1583,8 +1586,25 @@ final class InputController: IMKInputController {
     /// same order of the panels already open
     private func launchPanel(
         _ feature: MyIMFeatureShortcut,
+        usesMapKit: Bool = false,
         client sender: Any
     ) {
+        if let session = Self.googleMapsSession {
+            if feature == .map {
+                if usesMapKit, isTypingInGoogleMaps {
+                    session.returnForMapKit()
+                    return
+                }
+                session.cancel()
+                guard usesMapKit else { return }
+            } else if !isTypingInGoogleMaps {
+                session.invalidate()
+            }
+        }
+        if feature == .map, isTypingInGoogleMaps {
+            NSSound.beep()
+            return
+        }
         if isCopyingSelectionForBrackets { finishSelectionBracketChoice() }
         if isReadingSelectionForReconversion { finishClipboardReconversion() }
         if inputBuffer.isEmpty {
@@ -1630,7 +1650,10 @@ final class InputController: IMKInputController {
         }
         switch feature {
         case .bookmarks: _ = beginBookmarkSearch(client: sender)
-        case .map: _ = beginMapSearch(client: sender)
+        case .map:
+            _ = usesMapKit
+                ? beginMapSearch(client: sender)
+                : openGoogleMaps(client: sender)
         case .calendar: openCalendar(client: sender)
         case .time: openTime(client: sender)
         case .inputHistory:
@@ -3316,7 +3339,7 @@ final class InputController: IMKInputController {
         let learn = { [weak self] in
             guard let self else { return }
             self.recordCandidateSelectionForCurrentInput(candidate, reading: reading)
-            if !SecureInputDetector.isEnabled, !self.isTypingInMapWebTrial {
+            if !SecureInputDetector.isEnabled, !self.isTypingInGoogleMaps {
                 Self.inputHistory.record(text: value)
             }
             // A reconversion replaces text already in the document, so no
@@ -6216,22 +6239,35 @@ final class InputController: IMKInputController {
         bookmarkSearchSession.isSearching || mapSearchSession.isActive
     }
 
-    /// The input is in the page of the Google Maps trial. What is typed
+    /// The input is in the page of the Google Maps panel. What is typed
     /// there is converted as in any application, but is not learned, kept in
     /// the input history, looked up on the web or logged
-    private var isTypingInMapWebTrial: Bool {
+    private var isTypingInGoogleMaps: Bool {
         lifecycleCoordinator.clientBundleIdentifier
-            == MapWebTrial.bundleIdentifier
+            == GoogleMapsPanel.bundleIdentifier
     }
 
-    /// Opens the trial beside the input, whose text, cursor and selection
-    /// are left as they are; the other panels close first
-    private func openMapWebTrial(client sender: Any) {
+    /// The Google Maps panel open, one for every input session
+    private static var googleMapsSession: GoogleMapsSession?
+    private static let mapLinkCopyPanel = MapLinkCopyPanel()
+
+    /// ⌥M opens Google Maps beside the input, whose text, cursor and
+    /// selection are left as they are and are not told to the panel; again,
+    /// it closes it. Nothing is opened under Secure Input
+    private func openGoogleMaps(client sender: Any) -> Bool {
+        if let session = Self.googleMapsSession {
+            session.cancel()
+            return true
+        }
         guard inputBuffer.isEmpty,
               reconversionReadingChoice == nil,
-              dictionaryRegistrationSession == nil else {
+              dictionaryRegistrationSession == nil,
+              !SecureInputDetector.isEnabled,
+              !isTypingInGoogleMaps,
+              let application = NSWorkspace.shared.frontmostApplication,
+              application.bundleIdentifier != GoogleMapsPanel.bundleIdentifier else {
             NSSound.beep()
-            return
+            return true
         }
         endNextInputBeforeSeparatePanel(client: sender)
         let anchorFrame = inputLocation(for: sender)
@@ -6246,7 +6282,119 @@ final class InputController: IMKInputController {
         finishInputHistory()
         clearBookmarkSearch(client: sender)
         clearMapSearch(client: sender)
-        MapWebTrialLauncher.open(near: anchorFrame)
+        Self.mapLinkCopyPanel.hide()
+        let process = application.processIdentifier
+        var target: MapInsertionTarget?
+        if let textClient = client() {
+            target = MapInsertionTarget(
+                controller: self,
+                client: textClient,
+                anchorFrame: anchorFrame,
+                applicationProcess: process
+            )
+        }
+        let session = GoogleMapsSession(
+            controller: self,
+            target: target,
+            applicationProcess: process,
+            anchorFrame: anchorFrame,
+            actions: GoogleMapsSession.Actions(
+                attempt: { Self.attemptGoogleMapsReturn(of: $0, for: $1) },
+                isUnchanged: { Self.isGoogleMapsTargetUnchanged($0) },
+                ended: { Self.googleMapsSessionEnded($0, failedURL: $1) }
+            )
+        )
+        Self.googleMapsSession = session
+        session.start(shortcut: MyIMFeatureShortcut.map.shortcut)
+        return true
+    }
+
+    /// Before a key is handled: the shortcut closes the panel, and any other
+    /// key outside the panel may change the input it was opened from.
+    /// Returns whether the key was the shortcut
+    private func followGoogleMapsSession(on event: NSEvent) -> Bool {
+        guard let session = Self.googleMapsSession else { return false }
+        if MyIMFeatureShortcut.map.shortcut.matches(event) {
+            session.cancel()
+            return true
+        }
+        if !isTypingInGoogleMaps { session.invalidate() }
+        return false
+    }
+
+    private static func googleMapsSessionEnded(
+        _ session: GoogleMapsSession,
+        failedURL: String?
+    ) {
+        if googleMapsSession === session { googleMapsSession = nil }
+        if let failedURL {
+            mapLinkCopyPanel.show(url: failedURL, near: session.anchorFrame)
+        }
+    }
+
+    private static func isGoogleMapsTargetUnchanged(_ session: GoogleMapsSession) -> Bool {
+        // Nothing is inserted without a target, so nothing can go astray
+        guard let target = session.target else { return true }
+        // Back in the panel already; compared when the URL is inserted
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier
+                == session.applicationProcess else { return true }
+        guard !SecureInputDetector.isEnabled,
+              target.isKnownByText,
+              let controller = activeController,
+              let client = controller.client() else { return false }
+        return target.isUnchanged(in: controller, client: client)
+    }
+
+    /// Whether the input the panel was opened from is back, being typed in
+    /// by nothing else, and for a URL still as it was
+    private static func attemptGoogleMapsReturn(
+        of session: GoogleMapsSession,
+        for purpose: GoogleMapsSession.Purpose
+    ) -> GoogleMapsSession.Attempt {
+        guard !SecureInputDetector.isEnabled else { return .refused }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier
+                == session.applicationProcess,
+              let controller = activeController,
+              controller === session.controller,
+              controller.lifecycleCoordinator.isActive,
+              let client = controller.client() else { return .waiting }
+        guard controller.inputBuffer.isEmpty,
+              !controller.isOperationPanelOpen,
+              controller.reconversionReadingChoice == nil,
+              controller.dictionaryRegistrationSession == nil else { return .refused }
+        switch purpose {
+        case let .insertURL(url):
+            guard let target = session.target else { return .refused }
+            guard target.isUnchanged(in: controller, client: client) else {
+                return .waiting
+            }
+            return .ready {
+                controller.insertGoogleMapsURL(url, at: target.context, client: client)
+            }
+        case .openMapKit:
+            return .ready {
+                _ = controller.beginMapSearch(
+                    client: controller.activeInputClient ?? client
+                )
+            }
+        }
+    }
+
+    /// The URL as the page has it, at the cursor or over the selection just
+    /// compared; it is not learned or kept
+    private func insertGoogleMapsURL(
+        _ url: String,
+        at context: BookmarkInsertionContext,
+        client: any IMKTextInput
+    ) {
+        isInsertingCommittedText = true
+        client.insertText(
+            url,
+            replacementRange: context.replacesSelection
+                ? context.selectedRange
+                : NSRange(location: NSNotFound, length: 0)
+        )
+        isInsertingCommittedText = false
     }
 
     private var mapPanel: MapPanelController { panelCoordinator.map }
@@ -6254,8 +6402,9 @@ final class InputController: IMKInputController {
     /// The controller whose map panel the captured keys operate
     private static weak var mapPanelController: InputController?
 
-    /// ⌥M opens the map; selected text becomes the search text and the
-    /// link replaces it. Nothing is opened under Secure Input
+    /// The MapKit panel, kept beside Google Maps while that is tried in
+    /// daily use; selected text becomes the search text and the link
+    /// replaces it. Nothing is opened under Secure Input
     private func beginMapSearch(client sender: Any) -> Bool {
         guard inputBuffer.isEmpty,
               dictionaryRegistrationSession == nil,
@@ -7643,7 +7792,7 @@ final class InputController: IMKInputController {
     }
 
     private func learnFuzzyCandidate(_ fuzzyCandidate: FuzzyCandidate) {
-        guard !isTypingInMapWebTrial else { return }
+        guard !isTypingInGoogleMaps else { return }
         if let entry = fuzzyCandidate.userDictionaryEntry {
             do {
                 try saveUserDictionaryEntry(
@@ -8920,7 +9069,7 @@ final class InputController: IMKInputController {
     ) {
         guard let entry,
               Self.diagnosticConfiguration.enables(.learning),
-              !isTypingPanelSearch, !isTypingInMapWebTrial else { return }
+              !isTypingPanelSearch, !isTypingInGoogleMaps else { return }
         candidateSelectionHistoryStore.record(
             entry.candidate,
             readings: CandidateSelectionReading.historyReadings(for: reading)
@@ -8931,7 +9080,7 @@ final class InputController: IMKInputController {
         _ entry: UnselectedInputLearningEntry?
     ) {
         guard Self.diagnosticConfiguration.enables(.learning),
-              !isTypingPanelSearch, !isTypingInMapWebTrial,
+              !isTypingPanelSearch, !isTypingInGoogleMaps,
               let entry else {
             return
         }
@@ -8982,7 +9131,7 @@ final class InputController: IMKInputController {
         reading: String? = nil
     ) {
         guard !candidate.hasSource(.translation),
-              !isTypingInMapWebTrial else { return }
+              !isTypingInGoogleMaps else { return }
         guard let selectionHistoryValue = candidate.selectionHistoryValue else {
             return
         }
@@ -9028,7 +9177,7 @@ final class InputController: IMKInputController {
         inflectionBase: InflectionBaseIdentity? = nil
     ) {
         guard Self.diagnosticConfiguration.enables(.learning),
-              !isTypingPanelSearch, !isTypingInMapWebTrial else { return }
+              !isTypingPanelSearch, !isTypingInGoogleMaps else { return }
         let learnedReading = reading ?? candidateSelectionReading
         if isLearnable, !learnedReading.isEmpty,
            UnselectedInputLearningPolicy.requiresRepeatedSelection(candidate) {
@@ -9344,7 +9493,7 @@ final class InputController: IMKInputController {
         trace("insertText.complete", sender: sender, detail: "value=\(value)")
         // Text typed into a protected field is not kept
         if recordsInputHistory, !SecureInputDetector.isEnabled,
-           !isTypingInMapWebTrial {
+           !isTypingInGoogleMaps {
             Self.inputHistory.record(text: value)
         }
         if beginsAfterLineBreak {
@@ -9586,7 +9735,7 @@ final class InputController: IMKInputController {
         client sender: Any
     ) {
         guard Self.diagnosticConfiguration.enables(.nextInput),
-              !isTypingInMapWebTrial else {
+              !isTypingInGoogleMaps else {
             nextInputCandidateCoordinator.breakSequence()
             return
         }
@@ -10164,7 +10313,7 @@ final class InputController: IMKInputController {
         detail: String = ""
     ) {
         guard Self.diagnosticConfiguration.traceEnabled,
-              !isTypingInMapWebTrial else { return }
+              !isTypingInGoogleMaps else { return }
         let textClient = sender as? IMKTextInput
         if InputTraceClientRangePolicy.shouldCapture(for: event),
            let textClient {
@@ -10463,7 +10612,7 @@ final class InputController: IMKInputController {
         }
         // Nothing is looked up while no page is used
         let url = Self.diagnosticConfiguration.enables(.externalInformationPanel)
-            && !isTypingInMapWebTrial
+            && !isTypingInGoogleMaps
             ? JavaScriptExtensionConfiguration.externalInformationURL(project: "")
                 .flatMap { try? SearchURLTemplate($0).url(for: candidate) }
             : nil
