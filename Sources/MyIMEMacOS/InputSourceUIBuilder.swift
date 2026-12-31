@@ -1,17 +1,22 @@
 @preconcurrency import AppKit
 
 enum InputSourceMenuBuilder {
-    /// The panels with their shortcuts as they are set now, then the
-    /// settings. Each panel has a selector of its own, since the input menu
-    /// is shown by another process and only the selector is sent back
+    /// The settings, then the panels under a heading with their shortcuts as
+    /// they are set now. Each panel has a selector of its own, since the
+    /// input menu is shown by another process and only the selector is sent
+    /// back
     static func make(
         panels: [(feature: MyIMFeatureShortcut, selector: Selector)],
         openSettings: Selector
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.addItem(item(title: "設定", selector: openSettings))
+        menu.addItem(.separator())
+        menu.addItem(heading(title: "特殊入力"))
         for panel in panels {
             let item = item(title: panel.feature.title, selector: panel.selector)
+            item.indentationLevel = 1
             // Shows the shortcut beside the name; the menu is not in the
             // menu bar of the application, so the key itself still goes to
             // the input method
@@ -21,9 +26,18 @@ enum InputSourceMenuBuilder {
             item.keyEquivalentModifierMask = shortcut.modifiers
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        menu.addItem(item(title: "設定", selector: openSettings))
         return menu
+    }
+
+    /// An item that cannot be chosen, as the section header of the system
+    /// where there is one
+    private static func heading(title: String) -> NSMenuItem {
+        if #available(macOS 14.0, *) {
+            return .sectionHeader(title: title)
+        }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
     }
 
     private static func item(title: String, selector: Selector) -> NSMenuItem {
