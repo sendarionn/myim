@@ -13,6 +13,8 @@ final class BookmarkPanelController {
         var selectedIndex: Int?
         var reservesEmptyRow: Bool
         var onRowClick: (Int) -> Void
+        var onRowDoubleClick: (Int) -> Void
+        var onPageScroll: (Int) -> Void
     }
 
     struct Contents {
@@ -110,11 +112,9 @@ final class BookmarkPanelController {
                 caption: content.caption,
                 reservesEmptyRow: content.reservesEmptyRow,
                 placement: placement,
-                // A message is a row too, but nothing to select
-                onRowClick: { row in
-                    content.onRowClick(row)
-                    return true
-                }
+                onRowClick: content.onRowClick,
+                onRowDoubleClick: content.onRowDoubleClick,
+                onPageScroll: content.onPageScroll
             )
         }
     }

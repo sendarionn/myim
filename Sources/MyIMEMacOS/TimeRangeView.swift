@@ -2,7 +2,7 @@
 import CoreGraphics
 import MyIMECore
 
-private final class TimeHandleAccessibilityElement: NSAccessibilityElement {
+private final class TimeSliderAccessibilityElement: NSAccessibilityElement {
     var incrementAction: (() -> Bool)?
     var decrementAction: (() -> Bool)?
 
@@ -15,61 +15,67 @@ private final class TimeHandleAccessibilityElement: NSAccessibilityElement {
     }
 }
 
-/// A single 24-hour rail used for both a time and a time range
+/// A single 24-hour rail used for both a time and a time range: a click
+/// chooses a time and a drag a range, each when the button is released. The
+/// time is shown right below the rail
 final class TimeRangeView: NSView {
-    typealias Handle = TimeInputState.Handle
-    typealias Role = TimeInputState.Role
-
-    /// The rail between the whole hit circles of the upper and lower knobs
-    static let height: CGFloat = 100
+    /// The rail and the time below it
+    static let height: CGFloat = 82
 
     var timeAction: ((TimeSelectionState) -> Void)?
     var rangeAction: ((TimeRangeSelection) -> Void)?
     var cancelAction: (() -> Void)?
     /// Delete closes the whole panel at once, unlike Esc's steps back
     var closeAction: (() -> Void)?
-    /// The time or range was operated and is shown as this text
-    var previewChanged: ((String) -> Void)?
 
     private(set) var state = TimeInputState(
         time: TimeSelectionState(hour: 0, minute: 0)!
     )
-    private var focusedHandle: Handle = .upper
-    private var draggingHandle: Handle?
-    private var dragOriginX: CGFloat = 0
-    private var dragOriginMinutes: Double = 0
-    private var exactDragMinutes: Double = 0
-    private var fineDrag: TimeRangeFineDrag?
+    /// The time under the pointer, shown instead of `state` without
+    /// changing it; keys and clicks act on what is shown
+    private var hoverMinutes: Int?
+    /// Where the pointer was when the keys or the rail's opening took over;
+    /// it takes no part until it moves away from there
+    private var ignoredPointer: NSPoint?
+    /// Where the drag started, until the button is released
+    private var dragAnchor: Int?
+    private var dragFocus = 0
+    private var pressPoint: NSPoint = .zero
+    /// A click that trembles stays a click
+    private var hasDragged = false
+    private var isButtonDown = false
+    /// The hour shown instead of the whole day
+    private var zoom: TimeRangeFineDrag?
     private var stillnessTimer: Timer?
     private var stillOrigin: NSPoint = .zero
     private var stillSince: TimeInterval = 0
     private var lastDragPoint: NSPoint = .zero
     private var ignoreDraggedEventsThrough: TimeInterval?
+    private var railTrackingArea: NSTrackingArea?
     private static let stillDuration: TimeInterval = 0.6
     private static let stillTolerance: CGFloat = 3
     private static let step = TimeRangeSelection.dragStep
 
     private let previewElement = NSAccessibilityElement()
-    private let upperKnobElement = TimeHandleAccessibilityElement()
-    private let lowerKnobElement = TimeHandleAccessibilityElement()
-    private let knobRadius: CGFloat = 7
-    private let knobHitRadius: CGFloat = 14
+    private let startElement = TimeSliderAccessibilityElement()
+    private let endElement = TimeSliderAccessibilityElement()
     private let tickFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    private let previewFont = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         previewElement.setAccessibilityRole(.staticText)
         previewElement.setAccessibilityLabel("選択時刻")
         previewElement.setAccessibilityParent(self)
-        for (element, handle) in [(upperKnobElement, Handle.upper),
-                                  (lowerKnobElement, .lower)] {
+        for (element, role) in [(startElement, TimeInputState.Role.start),
+                                (endElement, .end)] {
             element.setAccessibilityRole(.slider)
             element.setAccessibilityParent(self)
             element.incrementAction = { [weak self] in
-                self?.adjust(handle, by: Self.step) ?? false
+                self?.adjust(role, by: Self.step) ?? false
             }
             element.decrementAction = { [weak self] in
-                self?.adjust(handle, by: -Self.step) ?? false
+                self?.adjust(role, by: -Self.step) ?? false
             }
         }
     }
@@ -81,13 +87,11 @@ final class TimeRangeView: NSView {
 
     func begin(with time: TimeSelectionState) {
         state = TimeInputState(time: time)
-        focusedHandle = .upper
         resetInteraction()
     }
 
     func begin(with range: TimeRangeSelection) {
         state = TimeInputState(range: range)
-        focusedHandle = state.handle(for: .start)
         resetInteraction()
     }
 
@@ -95,8 +99,8 @@ final class TimeRangeView: NSView {
     func returnToTimeMode() -> Bool {
         guard state.mode == .range else { return false }
         endDrag()
+        ignoredPointer = NSEvent.mouseLocation
         _ = state.returnToTimeMode()
-        focusedHandle = .upper
         selectionChanged()
         return true
     }
@@ -104,15 +108,35 @@ final class TimeRangeView: NSView {
     private func selectionChanged() {
         updateAccessibility()
         needsDisplay = true
-        previewChanged?(previewText)
     }
 
-    var isDragging: Bool { draggingHandle != nil }
+    /// The button pressed on the rail is still down
+    var isDragging: Bool { isButtonDown }
 
     private func resetInteraction() {
         endDrag()
-        updateAccessibility()
-        needsDisplay = true
+        isButtonDown = false
+        ignoredPointer = NSEvent.mouseLocation
+        selectionChanged()
+    }
+
+    /// Drops the drag, the hover, the zoom and their timer, keeping the
+    /// selection; a button released later then chooses nothing
+    func endDrag() {
+        stopStillnessTracking()
+        ignoreDraggedEventsThrough = nil
+        dragAnchor = nil
+        hoverMinutes = nil
+        zoom = nil
+        selectionChanged()
+    }
+
+    /// What the rail shows: the time under the pointer, or the selection
+    private var shown: TimeInputState {
+        guard let hoverMinutes else { return state }
+        var hovered = state
+        hovered.select(from: hoverMinutes, to: hoverMinutes)
+        return hovered
     }
 
     // MARK: Keys
@@ -124,27 +148,51 @@ final class TimeRangeView: NSView {
         case 51:
             closeAction?()
         case 36, 76:
+            guard !isButtonDown else { return }
+            takeOverFromPointer()
             confirm()
         case 123, 124, 125, 126:
-            // The moved knob is shown as the focused one
             let modifiers = event.modifierFlags
-            guard let move = TimeRailArrowMove(
+            guard !isButtonDown, let move = TimeRailArrowMove(
                 keyCode: event.keyCode,
                 shift: modifiers.contains(.shift),
                 option: modifiers.contains(.option)
             ) else { return }
-            adjust(move.handle, by: move.delta)
+            takeOverFromPointer()
+            if move.handle == .lower {
+                state.extendRange(by: move.delta)
+            } else {
+                state.moveTime(by: move.delta)
+            }
+            selectionChanged()
         default:
             return
         }
     }
 
-    @discardableResult
-    private func adjust(_ handle: Handle, by delta: Int) -> Bool {
-        focusedHandle = handle
-        guard state.move(handle, by: delta) else { return false }
-        selectionChanged()
-        return true
+    /// The keys go on from the time shown, and the pointer resting on the
+    /// rail does not take it back
+    private func takeOverFromPointer() {
+        state = shown
+        endDrag()
+        ignoredPointer = NSEvent.mouseLocation
+    }
+
+    private func adjust(_ role: TimeInputState.Role, by delta: Int) -> Bool {
+        guard !isButtonDown else { return false }
+        takeOverFromPointer()
+        let changed: Bool
+        if state.mode == .time {
+            changed = role == .start
+                ? state.moveTime(by: delta)
+                : state.extendRange(by: delta)
+        } else if role == .start {
+            changed = state.select(from: state.start + delta, to: state.end)
+        } else {
+            changed = state.select(from: state.start, to: state.end + delta)
+        }
+        if changed { selectionChanged() }
+        return changed
     }
 
     private func confirm() {
@@ -163,21 +211,89 @@ final class TimeRangeView: NSView {
 
     // MARK: Mouse
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let railTrackingArea { removeTrackingArea(railTrackingArea) }
+        let area = NSTrackingArea(
+            rect: railRect,
+            options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved],
+            owner: self
+        )
+        addTrackingArea(area)
+        railTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hover(with: event) }
+    override func mouseMoved(with event: NSEvent) { hover(with: event) }
+    override func mouseExited(with event: NSEvent) { endHover() }
+
+    private func hover(with event: NSEvent) {
+        guard !isButtonDown else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard railRect.contains(point) else {
+            endHover()
+            return
+        }
+        if let ignoredPointer {
+            let pointer = NSEvent.mouseLocation
+            guard hypot(pointer.x - ignoredPointer.x, pointer.y - ignoredPointer.y)
+                > Self.stillTolerance else { return }
+            self.ignoredPointer = nil
+        }
+        if hoverMinutes == nil {
+            startStillnessTracking(at: point)
+        } else {
+            noteMovement(to: point)
+        }
+        showHover(at: point)
+    }
+
+    private func showHover(at point: NSPoint) {
+        let minutes = min(
+            TimeInputState.rounded(minutes(atX: point.x)),
+            TimeRangeSelection.dayMinutes - Self.step
+        )
+        guard minutes != hoverMinutes else { return }
+        hoverMinutes = minutes
+        selectionChanged()
+    }
+
+    private func endHover() {
+        guard !isButtonDown, hoverMinutes != nil else { return }
+        endDrag()
+    }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard let handle = knobHandle(at: point) else { return }
-        focusedHandle = handle
-        draggingHandle = handle
-        dragOriginX = point.x
-        dragOriginMinutes = Double(state.minutes(of: handle))
-        exactDragMinutes = dragOriginMinutes
-        startStillnessTracking(at: point)
-        updateAccessibility()
-        needsDisplay = true
+        guard railRect.contains(point) else { return }
+        // An hour zoomed by hovering stays for the drag
+        let hoverZoom = zoom
+        let pressed = minutes(atX: point.x)
+        endDrag()
+        ignoredPointer = nil
+        isButtonDown = true
+        hasDragged = false
+        pressPoint = point
+        let anchor = TimeInputState.rounded(pressed)
+        dragAnchor = anchor
+        dragFocus = anchor
+        state.select(from: anchor, to: anchor)
+        if let hoverZoom {
+            zoom = TimeRangeFineDrag(
+                minutes: pressed,
+                windowStart: hoverZoom.windowStart,
+                cursorX: Double(point.x),
+                railWidth: Double(max(railRect.width, 1))
+            )
+        } else {
+            startStillnessTracking(at: point)
+        }
+        lastDragPoint = point
+        selectionChanged()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let handle = draggingHandle else { return }
+        guard let anchor = dragAnchor else { return }
         if let ignoreDraggedEventsThrough,
            event.timestamp <= ignoreDraggedEventsThrough {
             return
@@ -185,38 +301,32 @@ final class TimeRangeView: NSView {
         ignoreDraggedEventsThrough = nil
         let point = convert(event.locationInWindow, from: nil)
         lastDragPoint = point
-        if fineDrag != nil {
-            dragFinely(to: point)
-        } else {
-            let delta = Double(point.x - dragOriginX)
-                * Double(TimeRangeSelection.dayMinutes) / Double(max(railRect.width, 1))
-            exactDragMinutes = dragOriginMinutes + delta
-            applyDragged(exactDragMinutes, to: handle)
-            if hypot(point.x - stillOrigin.x, point.y - stillOrigin.y) > Self.stillTolerance {
-                stillOrigin = point
-                stillSince = ProcessInfo.processInfo.systemUptime
-            }
+        if !hasDragged {
+            guard hypot(point.x - pressPoint.x, point.y - pressPoint.y)
+                > Self.stillTolerance else { return }
+            hasDragged = true
         }
+        if zoom != nil {
+            dragFocus = zoom?.drag(toX: Double(point.x)) ?? dragFocus
+        } else {
+            dragFocus = TimeInputState.rounded(minutes(atX: point.x))
+            noteMovement(to: point)
+        }
+        guard state.select(from: anchor, to: dragFocus) else { return }
+        selectionChanged()
     }
 
-    override func mouseUp(with event: NSEvent) { endDrag() }
-
-    func endDrag() {
-        stillnessTimer?.invalidate()
-        stillnessTimer = nil
-        ignoreDraggedEventsThrough = nil
-        draggingHandle = nil
-        if fineDrag != nil {
-            fineDrag = nil
-            updateAccessibility()
-            needsDisplay = true
-        }
+    override func mouseUp(with event: NSEvent) {
+        isButtonDown = false
+        // Nothing is chosen by a drag the keys or the panel ended
+        guard dragAnchor != nil else { return }
+        endDrag()
+        confirm()
     }
 
     private func startStillnessTracking(at point: NSPoint) {
-        stillnessTimer?.invalidate()
+        stopStillnessTracking()
         stillOrigin = point
-        lastDragPoint = point
         stillSince = ProcessInfo.processInfo.systemUptime
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             self?.checkStillness()
@@ -227,35 +337,74 @@ final class TimeRangeView: NSView {
         RunLoop.main.add(timer, forMode: .eventTracking)
     }
 
-    private func checkStillness() {
-        guard let handle = draggingHandle, fineDrag == nil else {
-            stillnessTimer?.invalidate()
-            stillnessTimer = nil
-            return
-        }
-        guard ProcessInfo.processInfo.systemUptime - stillSince >= Self.stillDuration else { return }
+    private func stopStillnessTracking() {
         stillnessTimer?.invalidate()
         stillnessTimer = nil
-        let initialFineDrag = TimeRangeFineDrag(
-            handle: handle,
-            state: state,
-            cursorX: Double(lastDragPoint.x),
-            railWidth: Double(max(railRect.width, 1)),
+    }
+
+    private func noteMovement(to point: NSPoint) {
+        guard hypot(point.x - stillOrigin.x, point.y - stillOrigin.y)
+            > Self.stillTolerance else { return }
+        stillOrigin = point
+        stillSince = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func checkStillness() {
+        let isStill = ProcessInfo.processInfo.systemUptime - stillSince
+            >= Self.stillDuration
+        if dragAnchor != nil, zoom == nil {
+            if isStill { zoomDrag() }
+        } else if dragAnchor == nil, hoverMinutes != nil {
+            // The pointer can leave without an event, as when a window
+            // opens over the rail
+            guard let point = pointerInView, railRect.contains(point) else {
+                endHover()
+                return
+            }
+            if isStill, zoom == nil { zoomHover(at: point) }
+        } else {
+            stopStillnessTracking()
+        }
+    }
+
+    private var pointerInView: NSPoint? {
+        window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) }
+    }
+
+    /// Shows the hour around the hovered time; the pointer stays where it
+    /// is, and the time follows its place in that hour
+    private func zoomHover(at point: NSPoint) {
+        guard let hoverMinutes else { return }
+        zoom = TimeRangeFineDrag(
+            minutes: Double(hoverMinutes),
+            cursorX: Double(point.x),
+            railWidth: Double(max(railRect.width, 1))
         )
-        fineDrag = initialFineDrag
-        let zoomedKnobCenter = knobCenter(for: handle)
-        if warpCursor(to: zoomedKnobCenter) {
-            fineDrag = TimeRangeFineDrag(
-                handle: handle,
-                state: state,
-                cursorX: Double(zoomedKnobCenter.x),
-                railWidth: Double(max(railRect.width, 1)),
+        showHover(at: point)
+        selectionChanged()
+    }
+
+    /// Shows the hour around the dragged time without changing either end,
+    /// and brings the pointer to where that time went
+    private func zoomDrag() {
+        stopStillnessTracking()
+        zoom = TimeRangeFineDrag(
+            minutes: Double(dragFocus),
+            cursorX: Double(lastDragPoint.x),
+            railWidth: Double(max(railRect.width, 1))
+        )
+        let zoomedPoint = NSPoint(x: x(forMinutes: dragFocus), y: lastDragPoint.y)
+        if warpCursor(to: zoomedPoint) {
+            zoom = TimeRangeFineDrag(
+                minutes: Double(dragFocus),
+                cursorX: Double(zoomedPoint.x),
+                railWidth: Double(max(railRect.width, 1))
             )
-            lastDragPoint = zoomedKnobCenter
+            lastDragPoint = zoomedPoint
             ignoreDraggedEventsThrough = ProcessInfo.processInfo.systemUptime
         }
-        updateAccessibility()
-        needsDisplay = true
+        hasDragged = true
+        selectionChanged()
     }
 
     private func warpCursor(to localPoint: NSPoint) -> Bool {
@@ -270,34 +419,11 @@ final class TimeRangeView: NSView {
         return CGWarpMouseCursorPosition(quartzScreenPoint) == .success
     }
 
-    private func dragFinely(to point: NSPoint) {
-        guard var fineDrag else { return }
-        let changed = fineDrag.drag(toX: Double(point.x), state: &state)
-        self.fineDrag = fineDrag
-        guard changed else { return }
-        selectionChanged()
-    }
-
-    private func applyDragged(_ exactMinutes: Double, to handle: Handle) {
-        guard state.move(handle, to: exactMinutes) else { return }
-        selectionChanged()
-    }
-
-    private func knobHandle(at point: NSPoint) -> Handle? {
-        for handle in Handle.allCases where showsKnob(handle) {
-            let center = knobCenter(for: handle)
-            if hypot(point.x - center.x, point.y - center.y) <= knobHitRadius {
-                return handle
-            }
-        }
-        return nil
-    }
-
     // MARK: Geometry and drawing
 
     private var railRect: NSRect {
-        // Keep the lower knob's complete hit circle inside the view
-        NSRect(x: 28, y: knobHitRadius + 8, width: 414, height: 56)
+        // The space below holds the time
+        NSRect(x: 28, y: 24, width: 414, height: 56)
     }
 
     /// The rail's horizontal center in the view, which the panel aligns with
@@ -306,27 +432,43 @@ final class TimeRangeView: NSView {
 
     private func x(forMinutes minutes: Int) -> CGFloat {
         let rail = railRect
-        let fraction = fineDrag?.fraction(forMinutes: Double(minutes))
+        let fraction = zoom?.fraction(forMinutes: Double(minutes))
             ?? Double(minutes) / Double(TimeRangeSelection.dayMinutes)
         return rail.minX + rail.width * CGFloat(fraction)
     }
 
-    private func showsKnob(_ handle: Handle) -> Bool {
-        guard let fineDrag, fineDrag.handle != handle else { return true }
-        return fineDrag.contains(minutes: state.minutes(of: handle))
+    /// The time at `x`, or at the nearer end of the rail beyond it
+    private func minutes(atX x: CGFloat) -> Double {
+        let rail = railRect
+        let fraction = Double(min(max((x - rail.minX) / rail.width, 0), 1))
+        return zoom?.minutes(atFraction: fraction)
+            ?? fraction * Double(TimeRangeSelection.dayMinutes)
     }
 
-    private func knobCenter(for handle: Handle) -> NSPoint {
+    /// The part of the selection within the hours shown; a time has the
+    /// same place for both ends
+    private var shownSpan: (start: CGFloat, end: CGFloat) {
         let rail = railRect
-        return NSPoint(
-            x: x(forMinutes: state.minutes(of: handle)),
-            y: handle == .upper ? rail.maxY + 8 : rail.minY - 8
+        let shown = shown
+        return (
+            min(max(x(forMinutes: shown.start), rail.minX), rail.maxX),
+            min(max(x(forMinutes: shown.end), rail.minX), rail.maxX)
         )
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawClickArea()
         drawRail()
+        drawPreview()
+    }
+
+    /// The panel is transparent, and macOS passes a click on a pixel with
+    /// nothing drawn to the application below. A fill too faint to see keeps
+    /// the clicks beside the rail and on the time here
+    private func drawClickArea() {
+        NSColor.black.withAlphaComponent(0.02).setFill()
+        bounds.fill()
     }
 
     private static let backgroundSectionMinutes = 360
@@ -334,7 +476,7 @@ final class TimeRangeView: NSView {
     /// The rail's color at a time, alternating every six hours. A zoomed rail
     /// has the one color of the hour it shows, up to its right end
     private func railBackgroundColor(atMinutes minutes: Int) -> NSColor {
-        let shown = fineDrag.map { Int($0.windowStart) }
+        let shown = zoom.map { Int($0.windowStart) }
             ?? min(minutes, TimeRangeSelection.dayMinutes - 1)
         let isLighter = !(shown / Self.backgroundSectionMinutes).isMultiple(of: 2)
         return NSColor(calibratedWhite: isLighter ? 0.25 : 0.18, alpha: 0.98)
@@ -344,7 +486,7 @@ final class TimeRangeView: NSView {
         let rail = railRect
         railBackgroundColor(atMinutes: 0).setFill()
         NSBezierPath(rect: rail).fill()
-        guard fineDrag == nil else { return }
+        guard zoom == nil else { return }
         let section = Self.backgroundSectionMinutes
         for start in stride(
             from: section,
@@ -364,12 +506,46 @@ final class TimeRangeView: NSView {
         }
     }
 
-    /// The time or range as the input position shows it
+    /// The time or range shown, as `13:00` or `13:00〜16:00`
     var previewText: String {
-        let start = TimeRangeSelection.text(forMinutes: state.start)
-        guard state.mode == .range else { return start }
-        let end = TimeRangeSelection.text(forMinutes: state.end)
-        return "\(start) 〜 \(end)"
+        let shown = shown
+        let start = TimeRangeSelection.text(forMinutes: shown.start)
+        guard shown.mode == .range else { return start }
+        let end = TimeRangeSelection.text(forMinutes: shown.end)
+        return "\(start)〜\(end)"
+    }
+
+    /// Right below the line, or the middle of the part of the range shown,
+    /// moved only as far as needed to stay within the rail's width
+    private var previewRect: NSRect {
+        let rail = railRect
+        let size = (previewText as NSString).size(withAttributes: [.font: previewFont])
+        let span = shownSpan
+        let x = (span.start + span.end) / 2 - size.width / 2
+        return NSRect(
+            x: min(max(x, rail.minX), rail.maxX - size.width),
+            y: rail.minY - 4 - size.height,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private func drawPreview() {
+        let text = previewText as NSString
+        let origin = previewRect.origin
+        // The rail's color around the glyphs keeps them readable on any
+        // background, as for the labels at the rail's ends
+        let backing = NSColor(calibratedWhite: 0.18, alpha: 0.98)
+        text.draw(at: origin, withAttributes: [
+            .font: previewFont,
+            .foregroundColor: backing,
+            .strokeColor: backing,
+            .strokeWidth: -20
+        ])
+        text.draw(at: origin, withAttributes: [
+            .font: previewFont,
+            .foregroundColor: NSColor.controlAccentColor
+        ])
     }
 
     private func drawRail() {
@@ -385,16 +561,16 @@ final class TimeRangeView: NSView {
             )
         }
         drawRailBackground()
-        if state.mode == .range, state.end > state.start {
-            let startX = x(forMinutes: state.start)
-            let endX = x(forMinutes: state.end)
-            NSColor.controlAccentColor.withAlphaComponent(0.20).setFill()
+        let shown = shown
+        if shown.mode == .range {
+            let span = shownSpan
+            NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
             NSRect(
-                x: startX,
+                x: span.start,
                 y: rail.minY,
-                width: max(endX - startX, 0),
+                width: max(span.end - span.start, 0),
                 height: rail.height
-            ).fill()
+            ).fill(using: .sourceOver)
         }
 
         NSColor.separatorColor.setStroke()
@@ -411,16 +587,19 @@ final class TimeRangeView: NSView {
             drawTickLine(atX: tickX, label: tick.label)
         }
 
-        for handle in Handle.allCases where showsKnob(handle) {
-            drawHandleLine(handle, ticks: ticks)
+        if shown.mode == .time {
+            strokeRail(
+                x: x(forMinutes: shown.start),
+                from: rail.minY,
+                to: rail.maxY,
+                label: ticks.first { $0.minutes == shown.start }?.label,
+                color: .controlAccentColor,
+                width: 2
+            )
         }
         for tick in ticks {
             guard let label = tick.label else { continue }
             drawTickLabel(label, atX: x(forMinutes: tick.minutes))
-        }
-        for handle in Handle.allCases where showsKnob(handle) {
-            drawKnobHitArea(handle)
-            drawKnob(handle)
         }
     }
 
@@ -433,26 +612,6 @@ final class TimeRangeView: NSView {
             strokeRail(x: x, from: rail.minY, to: rail.minY + 8, color: color)
             strokeRail(x: x, from: rail.maxY - 8, to: rail.maxY, color: color)
         }
-    }
-
-    private func drawHandleLine(_ handle: Handle, ticks: [TickMark]) {
-        let center = knobCenter(for: handle)
-        let rail = railRect
-        let color = NSColor.controlAccentColor
-        if handle == .upper {
-            strokeVertical(x: center.x, from: rail.maxY, to: center.y, color: color, width: 1.5)
-        } else {
-            strokeVertical(x: center.x, from: center.y, to: rail.minY, color: color, width: 1.5)
-        }
-        let label = ticks.first(where: { $0.minutes == state.minutes(of: handle) })?.label
-        strokeRail(
-            x: center.x,
-            from: rail.minY,
-            to: rail.maxY,
-            label: label,
-            color: color,
-            width: 1.5
-        )
     }
 
     /// A vertical line in the rail, broken where its own label is
@@ -479,46 +638,6 @@ final class TimeRangeView: NSView {
         strokeVertical(x: x, from: lineStart, to: end, color: color, width: width)
     }
 
-    /// The panel is transparent, and macOS passes a click on a pixel with
-    /// nothing drawn to the application below; the hollow lower knob let
-    /// nearly every click through. A fill too faint to see makes the whole
-    /// circle `knobHandle(at:)` accepts receive the click
-    private func drawKnobHitArea(_ handle: Handle) {
-        let center = knobCenter(for: handle)
-        NSColor.black.withAlphaComponent(0.02).setFill()
-        NSBezierPath(ovalIn: NSRect(
-            x: center.x - knobHitRadius,
-            y: center.y - knobHitRadius,
-            width: knobHitRadius * 2,
-            height: knobHitRadius * 2
-        )).fill()
-    }
-
-    private func drawKnob(_ handle: Handle) {
-        let center = knobCenter(for: handle)
-        let knob = NSBezierPath(ovalIn: NSRect(
-            x: center.x - knobRadius,
-            y: center.y - knobRadius,
-            width: knobRadius * 2,
-            height: knobRadius * 2
-        ))
-        if state.mode == .time, handle == .lower {
-            NSColor.clear.setFill()
-            knob.fill()
-            NSColor.controlAccentColor.setStroke()
-            knob.lineWidth = 1.5
-            knob.stroke()
-        } else {
-            NSColor.controlAccentColor.setFill()
-            knob.fill()
-            if handle == focusedHandle {
-                NSColor.white.setStroke()
-                knob.lineWidth = 1.5
-                knob.stroke()
-            }
-        }
-    }
-
     private struct TickMark {
         let minutes: Int
         let label: String?
@@ -526,7 +645,7 @@ final class TimeRangeView: NSView {
     }
 
     private func tickMarks() -> [TickMark] {
-        guard let fineDrag else {
+        guard let zoom else {
             return stride(from: 0, through: TimeRangeSelection.dayMinutes, by: 60)
                 .map { minutes in
                     TickMark(
@@ -537,8 +656,8 @@ final class TimeRangeView: NSView {
                     )
                 }
         }
-        let first = Int(fineDrag.windowStart)
-        let last = Int(fineDrag.windowEnd)
+        let first = Int(zoom.windowStart)
+        let last = Int(zoom.windowEnd)
         return stride(from: first, through: last, by: 5)
             .map { minutes in
                 let isEndpoint = minutes == first || minutes == last
@@ -610,38 +729,28 @@ final class TimeRangeView: NSView {
     override func isAccessibilityElement() -> Bool { false }
 
     override func accessibilityChildren() -> [Any]? {
-        var children: [Any] = [previewElement]
-        if showsKnob(.upper) { children.append(upperKnobElement) }
-        if showsKnob(.lower) { children.append(lowerKnobElement) }
-        return children
+        [previewElement, startElement, endElement]
     }
 
     private func updateAccessibility() {
+        let shown = shown
+        let rail = railRect
+        let span = shownSpan
+        let isRange = shown.mode == .range
         previewElement.setAccessibilityValue(previewText)
-        previewElement.setAccessibilityFrameInParentSpace(railRect)
-        for (element, handle) in [
-            (upperKnobElement, Handle.upper),
-            (lowerKnobElement, .lower)
+        previewElement.setAccessibilityFrameInParentSpace(previewRect)
+        startElement.setAccessibilityLabel(isRange ? "開始時刻" : "時刻")
+        endElement.setAccessibilityLabel("終了時刻")
+        for (element, minutes, x) in [
+            (startElement, shown.start, span.start),
+            (endElement, shown.end, span.end)
         ] {
-            let role = state.role(of: handle)
-            let label: String
-            if state.mode == .time {
-                label = handle == .upper
-                    ? "時刻のつまみ"
-                    : "終了時刻のつまみ。値を変えると時間帯を選択"
-            } else {
-                label = role == .start ? "開始時刻のつまみ" : "終了時刻のつまみ"
-            }
-            let center = knobCenter(for: handle)
-            element.setAccessibilityLabel(label)
-            element.setAccessibilityValue(
-                TimeRangeSelection.text(forMinutes: state.minutes(of: handle))
-            )
+            element.setAccessibilityValue(TimeRangeSelection.text(forMinutes: minutes))
             element.setAccessibilityFrameInParentSpace(NSRect(
-                x: center.x - knobHitRadius,
-                y: center.y - knobHitRadius,
-                width: knobHitRadius * 2,
-                height: knobHitRadius * 2
+                x: x - 7,
+                y: rail.minY,
+                width: 14,
+                height: rail.height
             ))
         }
     }

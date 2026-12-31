@@ -583,8 +583,10 @@ private final class CalendarGridView: NSView {
     private var slideStart: TimeInterval = 0
     private var slideStartOffset: CGFloat = 0
     private let dayTrackingView = CalendarDayTrackingView()
-    /// The day the mouse was pressed on, while the button is held
+    /// The day the mouse was pressed on, until the button is released or a
+    /// key takes over
     private var dragAnchorDate: Date?
+    private var isDayPressed = false
     private var scrollTracker = CalendarScrollTracker()
     /// The Esc that cancelled the month picker, so the same key reaching the
     /// grid by another route does not also clear the range or close the panel
@@ -595,7 +597,8 @@ private final class CalendarGridView: NSView {
     /// The month, 1 to 12, of `pickerYear` that the arrow keys move to
     private var pickerFocusedMonth = 1
     private var isPickingMonth: Bool { pickerYear != nil }
-    var isDragging: Bool { dragAnchorDate != nil }
+    /// The button pressed on the days is still down
+    var isDragging: Bool { isDayPressed }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -651,21 +654,41 @@ private final class CalendarGridView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func setDate(_ date: Date, range: CalendarDateRangeSelection? = nil) {
-        // A month picker left open when the panel closed does not come back
-        // with the next display
-        endMonthPicker()
-        cancelledEscapeTimestamp = nil
-        dragAnchorDate = nil
-        interruptSlide()
-        scrollTracker.discard()
-        self.range = range
-        selectedDate = range?.focusDate ?? date
+    func setDate(_ date: Date) {
+        endInteraction()
+        range = nil
+        selectedDate = date
         displayedMonth = CalendarGridNavigator.monthStart(
             containing: date,
             calendar: calendar
         ) ?? date
         reload()
+    }
+
+    /// Goes back to what was chosen in the month it was chosen in, which a
+    /// day of the month before or after does not change
+    func restore(_ previous: CalendarPanelResult) {
+        endInteraction()
+        switch previous {
+        case let .date(date):
+            range = nil
+            selectedDate = date
+        case let .range(previousRange):
+            range = previousRange
+            selectedDate = previousRange.focusDate
+        }
+        reload()
+    }
+
+    private func endInteraction() {
+        // A month picker left open when the panel closed does not come back
+        // with the next display
+        endMonthPicker()
+        cancelledEscapeTimestamp = nil
+        dragAnchorDate = nil
+        isDayPressed = false
+        interruptSlide()
+        scrollTracker.discard()
     }
 
     override func layout() {
@@ -703,12 +726,12 @@ private final class CalendarGridView: NSView {
         dayTrackingView.frame = dayPage.gridRect
     }
 
-    /// A click chooses a day without confirming it; the displayed month
-    /// stays so the cells do not move under the pointer
+    /// The displayed month stays so the cells do not move under the pointer
     private func beginDayDrag(at point: NSPoint) {
         interruptSlide()
         guard let date = dayPage.date(atWindowPoint: point) else { return }
         dragAnchorDate = date
+        isDayPressed = true
         scrollTracker.discard()
         range = nil
         selectedDate = date
@@ -723,13 +746,18 @@ private final class CalendarGridView: NSView {
         reload()
     }
 
-    /// The dragged range stays chosen after release, until Return
+    /// Releasing the button confirms the day or the range dragged, unless a
+    /// key took over in between
     private func endDayDrag(at point: NSPoint) {
+        isDayPressed = false
+        guard dragAnchorDate != nil else { return }
         continueDayDrag(at: point)
         dragAnchorDate = nil
+        confirmAction?()
     }
 
     override func keyDown(with event: NSEvent) {
+        dragAnchorDate = nil
         interruptSlide()
         if MyIMFeatureShortcut.calendar.shortcut.matches(event) {
             cancelAction?()
@@ -818,6 +846,7 @@ private final class CalendarGridView: NSView {
         if let timestamp, timestamp == cancelledEscapeTimestamp {
             return
         }
+        dragAnchorDate = nil
         interruptSlide()
         if isPickingMonth {
             cancelledEscapeTimestamp = timestamp
@@ -878,11 +907,13 @@ private final class CalendarGridView: NSView {
         needsDisplay = true
     }
 
+    /// A day pressed through accessibility is chosen as by a click
     private func selectDay(_ date: Date) {
         interruptSlide()
         range = nil
         selectedDate = date
         reload()
+        confirmAction?()
     }
 
     /// A horizontal scroll moves the day grid by a month and the month
@@ -908,13 +939,13 @@ private final class CalendarGridView: NSView {
     }
 
     /// A press puts the pages in their places first. While they follow a
-    /// gesture the press is dropped, as what is under the pointer is not
-    /// where it will be
+    /// gesture or slide the press is dropped, as what is under the pointer
+    /// is not where it will be
     func handlePress(_ event: NSEvent) -> Bool {
-        let isOverPreview = isPreviewing
+        let isOverMovingPage = (isPreviewing || slideTimer != nil)
             && pageArea.frame.contains(convert(event.locationInWindow, from: nil))
         interruptSlide()
-        return isOverPreview
+        return isOverMovingPage
     }
 
     /// Shows the pages at the distance the gesture has covered; the
@@ -1179,6 +1210,8 @@ final class CalendarWindowController: NSObject {
     private var outsideGlobalMonitor: Any?
     private var outsideClickTimer: Timer?
     private var requestsEmoji = false
+    private var ownsFormatClick: ((NSPoint) -> Bool)?
+    private var ignoresHeldButton = false
     /// The panel frame while the month picker is shown in its place
     private var frameBeforeMonthPicker: NSRect?
     private var placementDirection: InputPanelVerticalPlacement = .below
@@ -1306,16 +1339,19 @@ final class CalendarWindowController: NSObject {
         return true
     }
 
-    /// `initialRange` reopens the calendar at a range chosen before
+    /// `previous` reopens the calendar at the day or range chosen before
     func runSelection(
         near anchorFrame: NSRect,
         returnTo _: NSRunningApplication?,
-        initialDate: Date = Date(),
-        initialRange: CalendarDateRangeSelection? = nil
+        resuming previous: CalendarPanelResult? = nil
     ) -> CalendarPanelResult? {
         result = nil
         requestsEmoji = false
-        calendarView.setDate(initialDate, range: initialRange)
+        if let previous {
+            calendarView.restore(previous)
+        } else {
+            calendarView.setDate(Date())
+        }
         calendarView.updateShortcutGuide()
         position(near: anchorFrame)
 
@@ -1347,7 +1383,7 @@ final class CalendarWindowController: NSObject {
 
     func hide() {
         stopOutsideClickMonitoring()
-        if NSApp.modalWindow === panel {
+        if NSApp.modalWindow === panel || isSelectingFormat {
             NSApp.abortModal()
         }
         calendarView.interruptSlide()
@@ -1355,10 +1391,45 @@ final class CalendarWindowController: NSObject {
         formatKeyPanel.orderOut(nil)
     }
 
+    /// The formats are being chosen in the candidate panel
+    var isSelectingFormat: Bool {
+        formatKeyPanel.isVisible && NSApp.modalWindow === formatKeyPanel
+    }
+
+    /// Keys the input method receives while the formats are chosen
+    func handleFormatKey(_ event: NSEvent) {
+        formatKeyPanel.keyDown(with: event)
+    }
+
+    /// Goes back to the calendar, as Esc does
+    func leaveFormats() {
+        guard isSelectingFormat else { return }
+        NSApp.stopModal(withCode: .cancel)
+    }
+
+    /// Confirms a format clicked, as Return does the selected one
+    func confirmFormat(at index: Int) {
+        guard isSelectingFormat,
+              (0..<formatKeyPanel.candidateCount).contains(index) else { return }
+        formatKeyPanel.selectedIndex = index
+        NSApp.stopModal(withCode: .OK)
+    }
+
+    /// Selects a format of another page without confirming it
+    func selectFormat(at index: Int) {
+        guard isSelectingFormat,
+              (0..<formatKeyPanel.candidateCount).contains(index) else { return }
+        formatKeyPanel.selectedIndex = index
+        formatKeyPanel.selectionChanged?(index)
+    }
+
+    /// `ownsClick` tells whether a click there is on the formats; any other
+    /// closes them
     func runFormatSelection(
         candidateCount: Int,
         near anchorFrame: NSRect,
         returnTo _: NSRunningApplication?,
+        ownsClick: @escaping (NSPoint) -> Bool,
         directionalSelection: @escaping (
             Int?,
             CandidateNavigationDirection
@@ -1378,8 +1449,14 @@ final class CalendarWindowController: NSObject {
         formatKeyPanel.setFrameOrigin(anchorFrame.origin)
         formatKeyPanel.makeKeyAndOrderFront(nil)
         formatKeyPanel.makeFirstResponder(formatKeyPanel)
+        ownsFormatClick = ownsClick
+        startOutsideClickMonitoring()
+        // A button held since before the formats is not a click outside
+        ignoresHeldButton = NSEvent.pressedMouseButtons != 0
 
         let response = NSApp.runModal(for: formatKeyPanel)
+        stopOutsideClickMonitoring()
+        ownsFormatClick = nil
         let selectedIndex = formatKeyPanel.selectedIndex
         formatKeyPanel.orderOut(nil)
         formatKeyPanel.directionalSelection = nil
@@ -1485,7 +1562,11 @@ final class CalendarWindowController: NSObject {
         }
         let timer = Timer(timeInterval: 0.03, repeats: true) {
             [weak self] _ in
-            guard NSEvent.pressedMouseButtons != 0 else { return }
+            guard NSEvent.pressedMouseButtons != 0 else {
+                self?.ignoresHeldButton = false
+                return
+            }
+            guard self?.ignoresHeldButton == false else { return }
             self?.cancelIfClickIsOutsideCalendar(at: NSEvent.mouseLocation)
         }
         outsideClickTimer = timer
@@ -1504,9 +1585,15 @@ final class CalendarWindowController: NSObject {
         }
         outsideClickTimer?.invalidate()
         outsideClickTimer = nil
+        ignoresHeldButton = false
     }
 
     private func cancelIfClickIsOutsideCalendar(at screenPoint: NSPoint) {
+        if isSelectingFormat {
+            // From a timer too, where only aborting ends the session at once
+            if ownsFormatClick?(screenPoint) == false { NSApp.abortModal() }
+            return
+        }
         // A drag begun on the days may leave the panel while the button
         // is held
         guard panel.isVisible,

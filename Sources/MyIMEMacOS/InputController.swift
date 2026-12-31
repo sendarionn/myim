@@ -137,12 +137,8 @@ final class InputController: IMKInputController {
     private var timeSelectionSession = TimeFormatSelectionSession()
     /// The input target the time input was opened in
     private var timeInputClient: Any?
-    /// Nil where the time cannot be shown in the input position
-    private var timePreview: TimeInlinePreview?
-    /// What the preview is to show, and the time or range of the rail it
-    /// goes back to with no format selected
-    private var timePreviewText = ""
-    private var timeRailText = ""
+    /// Where the format chosen goes, as it was when the time input opened
+    private var timeInsertionTarget: TimeInsertionTarget?
     private var timeApplicationObserver: NSObjectProtocol?
     private var bookmarkSearchSession = BookmarkSearchSession()
     private var moraicNInputFormToggle = MoraicNInputFormToggle()
@@ -677,7 +673,7 @@ final class InputController: IMKInputController {
         if timeWindow.isVisible {
             if timeWindow.handleKeyEvent(event) { return true }
             // The rail closed on a key of another feature or of the
-            // application; the preview is taken out before it is handled
+            // application, handled next
             clearTimeSelection()
         }
 
@@ -1186,6 +1182,7 @@ final class InputController: IMKInputController {
                !characters.isEmpty {
                 insertIntoInputBuffer(characters)
                 selectedCandidateIndex = nil
+                selectedFuzzyCandidateIndex = nil
                 previewWindow.hide()
                 updateMarkedText(in: sender)
                 refreshCandidates(client: sender)
@@ -1258,11 +1255,7 @@ final class InputController: IMKInputController {
         ) {
         case .resumeSearchEditing:
             guard let sender else { return }
-            let searchText = selectedCandidateIndex.flatMap { index in
-                currentCandidates.indices.contains(index)
-                    ? candidateDisplayValue(currentCandidates[index])
-                    : nil
-            } ?? inputBuffer
+            let searchText = selectedEmojiSearchText
             emojiWindow.updateSearchText(searchText)
             setMarkedText(searchText, in: sender)
             showPrimaryCandidatePanel(client: sender)
@@ -1458,8 +1451,7 @@ final class InputController: IMKInputController {
             calendarWindow.hide()
             return true
         case .cancelCalendarFormat:
-            clearCalendarSelection()
-            primaryCandidatePanel.hide()
+            leaveCalendarFormats(client: sender)
             return true
         case .closeTime:
             timeWindow.handleEscape()
@@ -1915,10 +1907,8 @@ final class InputController: IMKInputController {
             return
         }
         trace("commitComposition.request", sender: sender)
-        // The time input goes on without its preview, which is not input to
-        // commit
+        // The time input puts nothing in the document before its format
         if timeSelectionSession.isActive {
-            withdrawTimePreview()
             return
         }
         guard let sender else {
@@ -2832,14 +2822,6 @@ final class InputController: IMKInputController {
     ) {
         reconversionReadingChoice = choice
         setMarkedText(original, in: sender, selectionOffset: original.count)
-        // A click chooses the input clicked
-        primaryCandidatePanel.onSelectionChanged = { [weak self] item in
-            guard let self, let item,
-                  self.reconversionReadingChoice?.select(item) == true,
-                  let client = self.activeInputClient ?? (self.client() as Any?)
-            else { return }
-            self.applyReconversionReadingChoice(client: client)
-        }
         showReconversionReadingChoice(client: sender)
     }
 
@@ -2853,7 +2835,48 @@ final class InputController: IMKInputController {
         primaryCandidatePanel.show(
             candidates: Array(choice.readings[pageRange]),
             selectedIndex: choice.selectedIndex - pageRange.lowerBound,
-            near: inputLocation(for: sender)
+            near: inputLocation(for: sender),
+            // A click chooses the input clicked
+            onRowClick: { [weak self] row in
+                guard let self, let client = self.currentInputClient,
+                      self.reconversionReadingChoice?.readings == choice.readings,
+                      self.reconversionReadingChoice?.select(
+                        pageRange.lowerBound + row
+                      ) == true else { return }
+                self.applyReconversionReadingChoice(client: client)
+            },
+            onPageScroll: { [weak self] offset in
+                guard let self, let client = self.currentInputClient,
+                      let current = self.reconversionReadingChoice,
+                      let index = Self.indexTurningPage(
+                        from: current.selectedIndex,
+                        by: offset,
+                        count: current.readings.count
+                      ),
+                      self.reconversionReadingChoice?.select(index) == true
+                else { return }
+                self.showReconversionReadingChoice(client: client)
+            }
+        )
+    }
+
+    /// The input target clicks and scrolls on the panels act on
+    private var currentInputClient: Any? {
+        activeInputClient ?? (client() as Any?)
+    }
+
+    /// The candidate a scroll moves the selection to, on the page before or
+    /// after; nil at either end
+    private static func indexTurningPage(
+        from index: Int?,
+        by offset: Int,
+        count: Int
+    ) -> Int? {
+        LinearCandidateNavigator.index(
+            turningPageFrom: index,
+            by: offset,
+            pageSize: maximumCandidateCount,
+            candidateCount: count
         )
     }
 
@@ -2900,7 +2923,6 @@ final class InputController: IMKInputController {
     private func finishReconversionReadingChoice() {
         guard reconversionReadingChoice != nil else { return }
         reconversionReadingChoice = nil
-        primaryCandidatePanel.onSelectionChanged = nil
         primaryCandidatePanel.hide()
     }
 
@@ -3027,7 +3049,6 @@ final class InputController: IMKInputController {
         let session = ClipboardReconversion(route: route, original: original)
         clipboardReconversion = session
         Self.clipboardReconversionController = self
-        primaryCandidatePanel.onSelectionChanged = nil
         route.onCancelledByClick = { [weak self] in
             self?.finishClipboardReconversion()
         }
@@ -3096,7 +3117,28 @@ final class InputController: IMKInputController {
         primaryCandidatePanel.show(
             candidates: Array(labels[pageRange]),
             selectedIndex: selectedIndex - pageRange.lowerBound,
-            near: inputLocation(for: sender)
+            near: inputLocation(for: sender),
+            onRowClick: { [weak self, weak session] row in
+                self?.operateClipboardReconversion(
+                    session,
+                    at: pageRange.lowerBound + row,
+                    showing: labels,
+                    applies: true
+                )
+            },
+            onPageScroll: { [weak self, weak session] offset in
+                guard let index = Self.indexTurningPage(
+                    from: selectedIndex,
+                    by: offset,
+                    count: labels.count
+                ) else { return }
+                self?.operateClipboardReconversion(
+                    session,
+                    at: index,
+                    showing: labels,
+                    applies: false
+                )
+            }
         )
         // Not while an input is chosen, which is not what is committed
         clipboardReconversionPreview.show(
@@ -3105,6 +3147,31 @@ final class InputController: IMKInputController {
                 ? session.candidates[session.selectedIndex].commitText
                 : nil
         )
+    }
+
+    /// Selects the input or candidate clicked or scrolled to in the list
+    /// still shown, and goes on with it as Return does when `applies`
+    private func operateClipboardReconversion(
+        _ session: ClipboardReconversion?,
+        at index: Int,
+        showing labels: [String],
+        applies: Bool
+    ) {
+        guard let session, session === clipboardReconversion,
+              let client = currentInputClient else { return }
+        if session.readingChoice != nil {
+            guard session.readingChoice?.readings == labels,
+                  session.readingChoice?.select(index) == true else { return }
+        } else {
+            guard session.candidates.map(\.displayText) == labels,
+                  labels.indices.contains(index) else { return }
+            session.selectedIndex = index
+        }
+        if applies {
+            handleClipboardReconversionCommand(.apply, client: client)
+        } else {
+            showClipboardReconversionPanel(client: client)
+        }
     }
 
     /// Keys taken as hot keys reach here instead of the application
@@ -3539,8 +3606,45 @@ final class InputController: IMKInputController {
         primaryCandidatePanel.show(
             candidates: Array(labels[pageRange]),
             selectedIndex: choice.selectedIndex - pageRange.lowerBound,
-            near: inputLocation(for: sender)
+            near: inputLocation(for: sender),
+            onRowClick: { [weak self] row in
+                self?.operateSelectionBrackets(
+                    at: pageRange.lowerBound + row,
+                    showing: choice.pairs,
+                    applies: true
+                )
+            },
+            onPageScroll: { [weak self] offset in
+                guard let index = Self.indexTurningPage(
+                    from: choice.selectedIndex,
+                    by: offset,
+                    count: choice.pairs.count
+                ) else { return }
+                self?.operateSelectionBrackets(
+                    at: index,
+                    showing: choice.pairs,
+                    applies: false
+                )
+            }
         )
+    }
+
+    /// Selects the brackets clicked or scrolled to, and puts them around the
+    /// selection as Return does when `applies`
+    private func operateSelectionBrackets(
+        at index: Int,
+        showing pairs: [SelectionBracketPair],
+        applies: Bool
+    ) {
+        guard selectionBracketChoice?.pairs == pairs,
+              pairs.indices.contains(index),
+              let client = currentInputClient else { return }
+        selectionBracketChoice?.select(index)
+        if applies {
+            handleSelectionBracketCommand(.apply, client: client)
+        } else {
+            showSelectionBracketChoice(client: client)
+        }
     }
 
     /// Keys taken as hot keys reach here instead of the application
@@ -3664,24 +3768,26 @@ final class InputController: IMKInputController {
         }
         inputHistorySelection = 0
         Self.inputHistoryController = self
-        // A click inserts the entry clicked
-        primaryCandidatePanel.onSelectionChanged = { [weak self] item in
-            guard let self, let item, self.inputHistorySelection != nil,
-                  let client = self.activeInputClient ?? (self.client() as Any?) else { return }
-            self.inputHistorySelection = item
-            self.handleInputHistoryCommand(.apply, client: client)
-        }
         showInputHistory(client: sender)
     }
 
     /// Every entry, newest first; there are no more than the panel's rows
     private func showInputHistory(client sender: Any) {
         guard let selection = inputHistorySelection else { return }
+        let entries = Self.inputHistory.entries
         primaryCandidatePanel.show(
-            candidates: Self.inputHistory.entries
+            candidates: entries
                 .map { $0.replacingOccurrences(of: "\n", with: " ") },
             selectedIndex: selection,
-            near: inputLocation(for: sender)
+            near: inputLocation(for: sender),
+            // A click inserts the entry clicked
+            onRowClick: { [weak self] row in
+                guard let self, self.inputHistorySelection != nil,
+                      Self.inputHistory.entries == entries,
+                      let client = self.currentInputClient else { return }
+                self.inputHistorySelection = row
+                self.handleInputHistoryCommand(.apply, client: client)
+            }
         )
     }
 
@@ -3757,7 +3863,6 @@ final class InputController: IMKInputController {
         }
         guard inputHistorySelection != nil else { return }
         inputHistorySelection = nil
-        primaryCandidatePanel.onSelectionChanged = nil
         primaryCandidatePanel.hide()
     }
 
@@ -3779,8 +3884,7 @@ final class InputController: IMKInputController {
             reading: reading
         )
         dictionaryRegistrationSession = registration
-        clearInputBuffer()
-        clearCandidateState()
+        clearRegistrationInput()
         previewWindow.hide()
         setMarkedText("", in: sender)
         showDictionaryRegistration(client: sender)
@@ -3823,40 +3927,42 @@ final class InputController: IMKInputController {
                 return true
             }
             let currentCandidate = registration.pastedCandidate
-                ?? selectedCandidateValue
+                ?? selectedRegistrationValue
                 ?? inputBuffer
-            if registration.pastedCandidate == nil,
-               selectedCandidateValue != nil {
-                recordSelectedCandidate()
+            if registration.pastedCandidate == nil {
+                recordSelectedRegistrationCandidate()
             }
             registration.appendConfirmed(
                 currentCandidate,
                 trailingSpace: true
             )
             dictionaryRegistrationSession = registration
-            clearInputBuffer()
-            clearCandidateState()
+            clearRegistrationInput()
             setMarkedText(registration.confirmedCandidate ?? "", in: sender)
             showDictionaryRegistration(client: sender)
             return true
         case 48:
             return handleTab(event, client: sender)
-        case 123:
+        // From a corrected candidate scrolled to, the arrows move as in
+        // ordinary conversion
+        case 123, 124:
+            if selectedFuzzyCandidateIndex != nil {
+                return returnToStandardCandidateSelection(client: sender)
+            }
+            let movesRight = event.keyCode == 124
             return selectedCandidateIndex == nil
-                ? moveInputCursor(by: -1, client: sender)
-                : moveCandidate(.left, client: sender)
-        case 124:
-            return selectedCandidateIndex == nil
-                ? moveInputCursor(by: 1, client: sender)
-                : moveCandidate(.right, client: sender)
-        case 125:
+                ? moveInputCursor(by: movesRight ? 1 : -1, client: sender)
+                : moveCandidate(movesRight ? .right : .left, client: sender)
+        case 125, 126:
+            let movesDown = event.keyCode == 125
+            if selectedFuzzyCandidateIndex != nil {
+                guard let next = fuzzyCandidateSession
+                    .index(after: movesDown ? 1 : -1) else { return true }
+                return selectFuzzyCandidate(index: next, client: sender)
+            }
             return selectedCandidateIndex == nil
                 ? false
-                : moveCandidate(.down, client: sender)
-        case 126:
-            return selectedCandidateIndex == nil
-                ? false
-                : moveCandidate(.up, client: sender)
+                : moveCandidate(movesDown ? .down : .up, client: sender)
         case 51:
             if inputBuffer.isEmpty,
                registration.pastedCandidate == nil,
@@ -3895,8 +4001,7 @@ final class InputController: IMKInputController {
             }
             registration.replacePendingPaste(with: pasted)
             dictionaryRegistrationSession = registration
-            clearInputBuffer()
-            clearCandidateState()
+            clearRegistrationInput()
             setMarkedText(
                 (registration.confirmedCandidate ?? "") + pasted,
                 in: sender
@@ -3914,11 +4019,10 @@ final class InputController: IMKInputController {
             return true
         }
         registration.absorbPendingPaste()
-        if let selectedValue = selectedCandidateValue {
-            recordSelectedCandidate()
+        if let selectedValue = selectedRegistrationValue {
+            recordSelectedRegistrationCandidate()
             registration.appendConfirmed(selectedValue)
-            clearInputBuffer()
-            clearCandidateState()
+            clearRegistrationInput()
         }
         dictionaryRegistrationSession = registration
         insertIntoInputBuffer(characters)
@@ -3937,7 +4041,7 @@ final class InputController: IMKInputController {
         guard var registration = dictionaryRegistrationSession else {
             return false
         }
-        let currentCandidate = selectedCandidateValue
+        let currentCandidate = selectedRegistrationValue
             ?? inputBuffer.nilIfEmpty
         if currentCandidate == nil,
            let completion = registration.completionAbsorbingPendingPaste() {
@@ -3969,16 +4073,41 @@ final class InputController: IMKInputController {
             NSSound.beep()
             return true
         }
-        if selectedCandidateValue != nil {
-            recordSelectedCandidate()
-        }
-        registration.appendConfirmed(currentCandidate)
+        recordSelectedRegistrationCandidate()
+        addToDictionaryRegistration(currentCandidate, client: sender)
+        return true
+    }
+
+    /// Text chosen goes to the entry being registered, not to the document
+    private func addToDictionaryRegistration(_ text: String, client sender: Any) {
+        guard var registration = dictionaryRegistrationSession else { return }
+        registration.appendConfirmed(text)
         dictionaryRegistrationSession = registration
-        clearInputBuffer()
-        clearCandidateState()
+        clearRegistrationInput()
         setMarkedText(registration.confirmedCandidate ?? "", in: sender)
         showDictionaryRegistration(client: sender)
-        return true
+    }
+
+    /// What was typed for the entry and its candidates in every panel
+    private func clearRegistrationInput() {
+        cancelFuzzyCandidateSearch()
+        cancelCandidateTranslation()
+        clearInputBuffer()
+        clearCandidateState(includingFuzzy: true)
+    }
+
+    /// The candidate selected for the entry, in either candidate panel
+    private var selectedRegistrationValue: String? {
+        fuzzyCandidateSession.selectedCandidate.map { $0.storageText + fuzzySuffix }
+            ?? selectedCandidateValue
+    }
+
+    private func recordSelectedRegistrationCandidate() {
+        if let candidate = fuzzyCandidateSession.selectedCandidate {
+            learnFuzzyCandidate(candidate)
+        } else if selectedCandidateValue != nil {
+            recordSelectedCandidate()
+        }
     }
 
     private func cancelDictionaryRegistration(client sender: Any) {
@@ -3989,6 +4118,7 @@ final class InputController: IMKInputController {
             cursorPosition: registration.originalInput.count
         )
         clearCandidateState()
+        selectedFuzzyCandidateIndex = nil
         updateMarkedText(in: sender)
         refreshCandidates(client: sender)
     }
@@ -3998,16 +4128,14 @@ final class InputController: IMKInputController {
         client sender: Any
     ) -> Bool {
         let pending = registration.pastedCandidate
-            ?? selectedCandidateValue
+            ?? selectedRegistrationValue
             ?? inputBuffer.nilIfEmpty
-        if registration.pastedCandidate == nil,
-           selectedCandidateValue != nil {
-            recordSelectedCandidate()
+        if registration.pastedCandidate == nil {
+            recordSelectedRegistrationCandidate()
         }
         registration.toggleInputField(absorbing: pending)
         dictionaryRegistrationSession = registration
-        clearInputBuffer()
-        clearCandidateState()
+        clearRegistrationInput()
         setMarkedText(registration.confirmedCandidate ?? "", in: sender)
         showDictionaryRegistration(client: sender)
         return true
@@ -4019,7 +4147,7 @@ final class InputController: IMKInputController {
         }
         // A candidate chosen shows in the field it will go to
         let pending = registration.pastedCandidate
-            ?? selectedCandidateValue
+            ?? selectedRegistrationValue
             ?? inputBuffer.nilIfEmpty
         let fields: [(DictionaryRegistrationInputField, String, String)] = [
             (.displayText, "表示", registration.displayText(pending: pending)),
@@ -4208,6 +4336,10 @@ final class InputController: IMKInputController {
         emojiSearchLearning.reset()
         emojiWindow.show(
             near: inputLocation(for: sender),
+            ownsClick: { point in
+                Self.emojiPanelController?.panelCoordinator
+                    .ownsCandidateClick(at: point) ?? false
+            },
             onEmojiClicked: { [weak self] emoji in
                 guard let self,
                       Self.emojiPanelController === self else { return }
@@ -4229,12 +4361,19 @@ final class InputController: IMKInputController {
         emojiWindow.isVisible && Self.emojiPanelController === self
     }
 
+    /// The candidate selected in either candidate panel, or what is typed
+    private var selectedEmojiSearchText: String {
+        fuzzyCandidateSession.selectedCandidate?.storageText
+            ?? selectedCandidateIndex.flatMap { index in
+                currentCandidates.indices.contains(index)
+                    ? candidateDisplayValue(currentCandidates[index])
+                    : nil
+            }
+            ?? inputBuffer
+    }
+
     private func updateEmojiSearchFromComposition() {
-        let searchText = selectedCandidateIndex.flatMap { index in
-            currentCandidates.indices.contains(index)
-                ? candidateDisplayValue(currentCandidates[index])
-                : nil
-        } ?? inputBuffer
+        let searchText = selectedEmojiSearchText
         emojiSearchLearning.searchChanged(to: searchText)
         emojiWindow.updateSearchText(searchText)
     }
@@ -4258,17 +4397,17 @@ final class InputController: IMKInputController {
         commit(emoji, to: sender, replacingMarkedText: true)
     }
 
-    private func confirmEmojiSearch(client sender: Any) {
-        let chosenCandidate = selectedCandidateIndex.flatMap { index in
-            currentCandidateModels.indices.contains(index)
-                ? currentCandidateModels[index]
-                : nil
-        }
-        let searchText = selectedCandidateIndex.flatMap { index in
-            currentCandidates.indices.contains(index)
-                ? candidateDisplayValue(currentCandidates[index])
-                : nil
-        } ?? inputBuffer
+    /// `translation` is one clicked, searched instead of what is selected
+    private func confirmEmojiSearch(
+        translation: String? = nil,
+        client sender: Any
+    ) {
+        let choosesStandard = translation == nil
+            && fuzzyCandidateSession.selectedCandidate == nil
+        let chosenCandidate = choosesStandard
+            ? candidateSession.selectedCandidate
+            : nil
+        let searchText = translation ?? selectedEmojiSearchText
         // A search chosen from the conversion candidates is learned as the
         // same commit of that candidate would be
         if emojiSearchLearning.learns(
@@ -4353,7 +4492,7 @@ final class InputController: IMKInputController {
         let operation: @Sendable () async -> [CalendarFormatCandidate]
         switch target {
         case let .date(date):
-            calendarSelectionSession.beginFormatLoading()
+            calendarSelectionSession.beginFormatLoading(for: date)
             query = String(date.timeIntervalSinceReferenceDate)
             operation = {
                 await Self.javaScriptExtensionClient.calendarCandidates(for: date)
@@ -4380,8 +4519,8 @@ final class InputController: IMKInputController {
             validate: { [weak self] in
                 guard let self else { return false }
                 let accepts = switch target {
-                case .date:
-                    self.calendarSelectionSession.isActive
+                case let .date(date):
+                    self.calendarSelectionSession.accepts(formatsFor: date)
                 case let .range(range):
                     self.calendarSelectionSession.accepts(formatsFor: range)
                 }
@@ -4410,6 +4549,7 @@ final class InputController: IMKInputController {
                 guard let orderedCandidates = self.calendarSelectionSession
                     .candidates,
                       !orderedCandidates.isEmpty else {
+                    self.clearCalendarSelection()
                     return
                 }
                 let outcome = self.panelCoordinator.runCalendarFormatSelection(
@@ -4429,12 +4569,13 @@ final class InputController: IMKInputController {
                     }
                 )
                 guard case let .selected(selectedIndex) = outcome,
-                      orderedCandidates.indices.contains(selectedIndex) else {
-                    // Esc on the formats of a range goes back to the
-                    // calendar with that range; a day's formats close
-                    if outcome == .returnToCalendar,
-                       self.calendarSelectionSession.range != nil {
-                        self.returnToCalendarRangeSelection(client: sender)
+                      orderedCandidates.indices.contains(selectedIndex),
+                      // Ended meanwhile, nothing is inserted
+                      self.calendarSelectionSession.candidates == orderedCandidates else {
+                    // Esc on the formats goes back to the calendar at the
+                    // day or range they were made for
+                    if outcome == .returnToCalendar {
+                        self.returnToCalendarSelection(client: sender)
                     } else {
                         self.clearCalendarSelection()
                         self.primaryCandidatePanel.hide()
@@ -4450,21 +4591,36 @@ final class InputController: IMKInputController {
         )
     }
 
-    /// Goes back from the formats to the calendar at the range chosen
+    /// Goes back from the formats to the calendar at the day or range chosen
     /// before; formats still loading are discarded
-    private func returnToCalendarRangeSelection(client sender: Any) {
+    private func returnToCalendarSelection(client sender: Any) {
         candidateSearchCoordinator.cancel(.calendarFormat)
         // The calendar's modal session starts before the deferred hide runs
         primaryCandidatePanel.hideImmediately()
-        guard let range = calendarSelectionSession.returnToRangeSelection() else {
+        guard let previous = calendarSelectionSession.returnToCalendarSelection() else {
             clearCalendarSelection()
             return
         }
-        let result = panelCoordinator.resumeCalendarRangeSelection(
-            at: range,
+        let result = panelCoordinator.resumeCalendarSelection(
+            at: previous,
             fallback: inputLocation(for: sender)
         )
         handleCalendarPanelResult(result, client: sender)
+    }
+
+    /// Esc while the formats load or are chosen, received here rather than
+    /// by the panel taking the keys; the calendar opens after the key
+    private func leaveCalendarFormats(client sender: Any) {
+        if calendarWindow.isSelectingFormat {
+            calendarWindow.leaveFormats()
+            return
+        }
+        primaryCandidatePanel.hide()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.calendarSelectionSession.isSelectingFormat,
+                  !self.calendarWindow.isVisible else { return }
+            self.returnToCalendarSelection(client: sender)
+        }
     }
 
     private func handleCalendarFormatSelection(
@@ -4473,6 +4629,10 @@ final class InputController: IMKInputController {
     ) -> Bool {
         guard let candidates = calendarSelectionSession.candidates else {
             return false
+        }
+        if calendarWindow.isSelectingFormat {
+            calendarWindow.handleFormatKey(event)
+            return true
         }
         switch event.keyCode {
         case 48:
@@ -4504,16 +4664,7 @@ final class InputController: IMKInputController {
             clearCalendarSelection()
             commit(candidate.value, to: sender, isGeneratedValue: true)
         case 53:
-            // Esc while a range's formats load goes back to the calendar
-            if calendarSelectionSession.range != nil {
-                primaryCandidatePanel.hide()
-                DispatchQueue.main.async { [weak self] in
-                    self?.returnToCalendarRangeSelection(client: sender)
-                }
-                return true
-            }
-            clearCalendarSelection()
-            primaryCandidatePanel.hide()
+            leaveCalendarFormats(client: sender)
         default:
             break
         }
@@ -4564,7 +4715,22 @@ final class InputController: IMKInputController {
             selectedIndex: calendarSelectionSession.selectedIndex.map {
                 $0 - pageRange.lowerBound
             },
-            near: calendarInputLocation(for: sender)
+            near: calendarInputLocation(for: sender),
+            onRowClick: { [weak self] row in
+                guard let self,
+                      self.calendarSelectionSession.candidates == candidates else { return }
+                self.calendarWindow.confirmFormat(at: pageRange.lowerBound + row)
+            },
+            onPageScroll: { [weak self] offset in
+                guard let self,
+                      self.calendarSelectionSession.candidates == candidates,
+                      let index = Self.indexTurningPage(
+                        from: self.calendarSelectionSession.selectedIndex,
+                        by: offset,
+                        count: candidates.count
+                      ) else { return }
+                self.calendarWindow.selectFormat(at: index)
+            }
         )
     }
 
@@ -4596,8 +4762,7 @@ final class InputController: IMKInputController {
     /// The controller whose time input the captured keys operate
     private static weak var timePanelController: InputController?
 
-    /// Opened after the shortcut's own key event has ended, since an
-    /// application may hold back marked text sent during one
+    /// Opened after the shortcut's own key event has ended
     private func openTime(client sender: Any) {
         let anchorFrame = inputLocation(for: sender)
         DispatchQueue.main.async { [weak self] in
@@ -4627,22 +4792,19 @@ final class InputController: IMKInputController {
         finishClipboardReconversion()
         finishInputHistory()
         Self.timePanelController?.clearTimeSelection()
-        guard TimeKeyCapture.shared.begin() else {
+        guard let target = TimeInsertionTarget(client: sender),
+              TimeKeyCapture.shared.begin() else {
             NSSound.beep()
             return
         }
         Self.timePanelController = self
         timeInputClient = sender
+        timeInsertionTarget = target
         timeSelectionSession.beginTimeSelection()
-        timePreview = TimeInlinePreview(client: sender)
         observeApplicationForTimeInput()
         panelCoordinator.beginTimeSelection(
             near: anchorFrame,
             actions: TimeWindowController.Actions(
-                previewChanged: { [weak self] text in
-                    self?.timeRailText = text
-                    self?.presentTimePreview(text)
-                },
                 completed: { [weak self] result in
                     self?.loadTimeFormats(for: result, client: sender)
                 },
@@ -4692,71 +4854,19 @@ final class InputController: IMKInputController {
             }
     }
 
-    // MARK: Time preview
-
-    private func presentTimePreview(_ text: String) {
-        guard timeSelectionSession.isActive, let preview = timePreview else {
+    /// Inserts the chosen format once; nothing is inserted or recorded where
+    /// the input target is no longer as it was when the time input opened
+    private func commitTimeFormat(_ candidate: TimeFormatCandidate) {
+        guard timeSelectionSession.isActive else { return }
+        let target = timeInsertionTarget
+        clearTimeSelection()
+        guard let target, target.isUnchanged,
+              Self.activeController == nil || Self.activeController === self else {
+            NSSound.beep()
             return
         }
-        timePreviewText = text
-        // A value chosen while the application was being asked is shown next
-        var shownText: String
-        var outcome: TimeInlinePreview.Outcome
-        repeat {
-            shownText = timePreviewText
-            outcome = preview.show(shownText)
-        } while outcome == .inline && timePreview === preview
-            && shownText != timePreviewText
-        applyTimePreviewOutcome(outcome, of: preview)
-    }
-
-    /// The application asks for its composition to end
-    private func withdrawTimePreview() {
-        guard let preview = timePreview else { return }
-        applyTimePreviewOutcome(preview.withdraw(), of: preview)
-    }
-
-    private func applyTimePreviewOutcome(
-        _ outcome: TimeInlinePreview.Outcome,
-        of preview: TimeInlinePreview
-    ) {
-        // The selection may have ended while the application was asked
-        guard outcome == .lost, timePreview === preview else { return }
-        clearTimeSelection()
-    }
-
-    private func endTimePreview() {
-        let preview = timePreview
-        timePreview = nil
-        preview?.end()
-    }
-
-    /// Inserts the chosen format once, in place of the preview when it is
-    /// shown; nothing is inserted or recorded where the preview can no
-    /// longer be told from other text
-    private func commitTimeFormat(
-        _ candidate: TimeFormatCandidate,
-        client sender: Any
-    ) {
-        let preview = timePreview
-        let target = preview?.endForCommit() ?? .notShown
-        timePreview = nil
-        clearTimeSelection()
-        switch target {
-        case .notShown:
-            recordTimeFormatSelection(candidate)
-            commit(candidate.value, to: sender, isGeneratedValue: true)
-        case .markedText:
-            recordTimeFormatSelection(candidate)
-            commit(
-                candidate.value,
-                to: preview?.client ?? sender,
-                replacingMarkedText: true,
-                isGeneratedValue: true
-            )
-        case .lost:
-            NSSound.beep()
-        }
+        recordTimeFormatSelection(candidate)
+        commit(candidate.value, to: target.client, isGeneratedValue: true)
     }
 
     /// The formats of a time or of a range come from `time.js` and are
@@ -4811,9 +4921,6 @@ final class InputController: IMKInputController {
                     return
                 }
                 // Shown in the candidate panel, as the calendar's formats are
-                self.primaryCandidatePanel.onSelectionChanged = { [weak self] item in
-                    self?.selectClickedTimeFormat(item, client: sender)
-                }
                 self.showTimeFormatCandidates(client: sender)
             },
             retainQueryAfterCompletion: false
@@ -4831,7 +4938,7 @@ final class InputController: IMKInputController {
             timeSelectionSession.moveSelection(
                 by: event.modifierFlags.contains(.shift) ? -1 : 1
             )
-            showSelectedTimeFormat(client: sender)
+            showTimeFormatCandidates(client: sender)
         case 123, 124, 125, 126:
             guard !candidates.isEmpty else { return true }
             let direction: CandidateNavigationDirection = switch event.keyCode {
@@ -4845,11 +4952,11 @@ final class InputController: IMKInputController {
                 direction: direction,
                 candidateCount: candidates.count
             ))
-            showSelectedTimeFormat(client: sender)
+            showTimeFormatCandidates(client: sender)
         case 36, 76:
             guard let index = timeSelectionSession.selectedIndex,
                   candidates.indices.contains(index) else { return true }
-            commitTimeFormat(candidates[index], client: sender)
+            commitTimeFormat(candidates[index])
         case 53:
             // Esc while the formats load or are shown goes back to the rail
             returnToTimeSelection(client: sender)
@@ -4857,26 +4964,6 @@ final class InputController: IMKInputController {
             break
         }
         return true
-    }
-
-    private func showSelectedTimeFormat(client sender: Any) {
-        showTimeFormatCandidates(client: sender)
-        presentTimePreview(
-            timeSelectionSession.selectedCandidate?.value ?? timeRailText
-        )
-    }
-
-    /// A format clicked is selected; Return inserts it
-    private func selectClickedTimeFormat(_ item: Int?, client sender: Any) {
-        guard timeSelectionSession.isActive,
-              timeSelectionSession.isSelectingFormat else { return }
-        if let item {
-            let page = timeSelectionSession.pageRange(
-                pageSize: Self.maximumCandidateCount
-            )
-            timeSelectionSession.select(index: page.lowerBound + item)
-        }
-        showSelectedTimeFormat(client: sender)
     }
 
     private func showTimeFormatCandidates(client sender: Any) {
@@ -4895,7 +4982,24 @@ final class InputController: IMKInputController {
             },
             near: panelCoordinator.timeInputLocation(
                 fallback: inputLocation(for: sender)
-            )
+            ),
+            onRowClick: { [weak self] row in
+                let index = pageRange.lowerBound + row
+                guard let self, candidates.indices.contains(index),
+                      self.timeSelectionSession.candidates == candidates else { return }
+                self.commitTimeFormat(candidates[index])
+            },
+            onPageScroll: { [weak self] offset in
+                guard let self,
+                      self.timeSelectionSession.candidates == candidates,
+                      let index = Self.indexTurningPage(
+                        from: self.timeSelectionSession.selectedIndex,
+                        by: offset,
+                        count: candidates.count
+                      ) else { return }
+                self.timeSelectionSession.select(index: index)
+                self.showTimeFormatCandidates(client: sender)
+            }
         )
     }
 
@@ -4911,7 +5015,6 @@ final class InputController: IMKInputController {
     /// before; formats still loading are discarded
     private func returnToTimeSelection(client sender: Any) {
         candidateSearchCoordinator.cancel(.timeFormat)
-        primaryCandidatePanel.onSelectionChanged = nil
         primaryCandidatePanel.hideImmediately()
         let previous: TimePanelResult
         if let range = timeSelectionSession.returnToRangeSelection() {
@@ -4928,8 +5031,8 @@ final class InputController: IMKInputController {
         )
     }
 
-    /// Every way the time input ends releases its keys and takes its
-    /// preview out
+    /// Every way the time input ends releases its keys; the document was
+    /// not touched
     private func clearTimeSelection() {
         if Self.timePanelController === self
             || Self.timePanelController == nil {
@@ -4941,15 +5044,13 @@ final class InputController: IMKInputController {
             timeApplicationObserver = nil
         }
         if timeSelectionSession.isSelectingFormat {
-            primaryCandidatePanel.onSelectionChanged = nil
             primaryCandidatePanel.hide()
         }
         timeInputClient = nil
+        timeInsertionTarget = nil
         candidateSearchCoordinator.cancel(.timeFormat)
         timeSelectionSession.reset()
         panelCoordinator.clearTimePresentation()
-        // Last, since asking the application may bring other work in
-        endTimePreview()
     }
 
     private func beginBookmarkSearch(client sender: Any) -> Bool {
@@ -5584,8 +5685,8 @@ final class InputController: IMKInputController {
         bookmarkSearchSession.operatesListsWhileComposing ? nil : row
     }
 
-    /// A row clicked in any panel of the search takes the keys there,
-    /// without committing or inserting it
+    /// A row clicked in a list of the search takes the keys there, without
+    /// inserting it
     private func operateByClick(_ action: (Any) -> Void) {
         guard bookmarkSearchSession.isSearching,
               dictionaryRegistrationSession == nil,
@@ -5597,13 +5698,124 @@ final class InputController: IMKInputController {
         updateCandidateDeletionShortcutCapture()
     }
 
-    private func fuzzyRowClickHandler(for page: FuzzyCandidatePage) -> ((Int) -> Void)? {
-        guard bookmarkSearchSession.isSearching else { return nil }
-        return { [weak self] row in
-            self?.operateByClick { client in
-                guard let self, page.candidates.indices.contains(row),
-                      let index = self.fuzzyCandidateSession.candidates
-                        .firstIndex(of: page.candidates[row]) else { return }
+    // MARK: Mouse on the conversion candidates
+
+    /// What a click or a scroll on the candidates does, only while they are
+    /// those of the input shown and the input target is unchanged
+    private func operateCandidatesByMouse(
+        shownFor snapshot: InputSessionSnapshot?,
+        _ action: (Any) -> Void
+    ) {
+        guard let snapshot, !inputBuffer.isEmpty,
+              inputSession.accepts(
+                snapshot,
+                controllerID: controllerID,
+                isActive: lifecycleCoordinator.isActive
+              ),
+              !SecureInputDetector.isEnabled,
+              let client = activeInputClient as? IMKTextInput else { return }
+        if bookmarkSearchSession.isActive,
+           bookmarkInsertionContext?.matches(client) != true { return }
+        if mapSearchSession.isActive,
+           mapInsertionContext?.matches(client) != true { return }
+        // With the emoji panel open, the candidates are of its search text
+        if emojiWindow.isVisible,
+           !isEditingEmojiSearch || emojiWindow.isSearchConfirmed { return }
+        action(client)
+        if isEditingEmojiSearch, !emojiWindow.isSearchConfirmed {
+            updateEmojiSearchFromComposition()
+        }
+        updateBookmarkSearchPresentation()
+        updateMapSearchPresentation()
+        updateCandidateDeletionShortcutCapture()
+    }
+
+    /// Confirms a candidate as Return does: into the document, a search
+    /// text, or the entry being registered
+    private func confirmStandardCandidate(at index: Int, client sender: Any) {
+        leaveBookmarkLists()
+        translationCandidateSession.clearSelection()
+        selectedFuzzyCandidateIndex = nil
+        selectedCandidateIndex = index
+        if emojiWindow.isVisible {
+            confirmEmojiSearch(client: sender)
+        } else if dictionaryRegistrationSession != nil {
+            _ = confirmDictionaryRegistration(client: sender)
+        } else {
+            _ = handleReturnKey(client: sender)
+        }
+    }
+
+    private func confirmFuzzyCandidate(at index: Int, client sender: Any) {
+        leaveBookmarkLists()
+        translationCandidateSession.clearSelection()
+        guard let candidate = fuzzyCandidateSession.select(index: index) else {
+            return
+        }
+        if emojiWindow.isVisible {
+            confirmEmojiSearch(client: sender)
+        } else if dictionaryRegistrationSession != nil {
+            _ = confirmDictionaryRegistration(client: sender)
+        } else {
+            _ = acceptFuzzyCandidate(candidate, suffix: "", client: sender)
+        }
+    }
+
+    private func confirmTranslationCandidate(
+        _ candidate: Candidate,
+        client sender: Any
+    ) {
+        if emojiWindow.isVisible {
+            confirmEmojiSearch(translation: candidate.storageText, client: sender)
+        } else if dictionaryRegistrationSession != nil {
+            addToDictionaryRegistration(candidate.storageText, client: sender)
+        } else {
+            commit(
+                candidate.storageText,
+                to: sender,
+                remainder: compositionSuffix
+            )
+        }
+    }
+
+    private func turnStandardCandidatePage(by offset: Int, client sender: Any) {
+        func nextIndex() -> Int? {
+            Self.indexTurningPage(
+                from: selectedCandidateIndex,
+                by: offset,
+                count: currentCandidateModels.count
+            )
+        }
+        guard nextIndex() != nil else { return }
+        // What is typed in the filter is applied first, as when the arrows
+        // leave the filter, which can change the candidates
+        if candidateFilterCoordinator.focusedItem != nil {
+            confirmCandidateFilterInput(client: sender)
+        }
+        guard let index = nextIndex() else { return }
+        operateStandardCandidate(at: index, client: sender)
+    }
+
+    private func setFuzzyCandidateMouseActions(for page: FuzzyCandidatePage) {
+        let snapshot = currentInputSessionSnapshot()
+        let shown = fuzzyCandidateSession.candidates
+        secondaryCandidatePanel.onRowClick = { [weak self] row in
+            guard let self, self.fuzzyCandidateSession.candidates == shown,
+                  page.candidates.indices.contains(row),
+                  let index = shown.firstIndex(of: page.candidates[row])
+            else { return }
+            self.operateCandidatesByMouse(shownFor: snapshot) { client in
+                self.confirmFuzzyCandidate(at: index, client: client)
+            }
+        }
+        secondaryCandidatePanel.onPageScroll = { [weak self] offset in
+            guard let self, self.fuzzyCandidateSession.candidates == shown,
+                  let index = Self.indexTurningPage(
+                    from: self.selectedFuzzyCandidateIndex,
+                    by: offset,
+                    count: shown.count
+                  ) else { return }
+            self.operateCandidatesByMouse(shownFor: snapshot) { client in
                 self.operateFuzzyCandidate(at: index, client: client)
             }
         }
@@ -5747,19 +5959,54 @@ final class InputController: IMKInputController {
             onRowClick: { [weak self] row in
                 guard pages.indices.contains(row) else { return }
                 self?.selectClickedPage(pages[row].url, in: list)
+            },
+            onRowDoubleClick: { [weak self] row in
+                guard pages.indices.contains(row) else { return }
+                self?.insertDoubleClickedPage(pages[row].url, in: list)
+            },
+            onPageScroll: { [weak self] offset in
+                self?.turnBookmarkPage(by: offset, in: list)
             }
         )
     }
 
-    /// A page clicked is selected; Return inserts it. A page clicked on a
-    /// list still being searched again is found on the new one, and nothing
-    /// is selected when it is not there
+    /// A page clicked is selected; Return or a double click inserts it. A
+    /// page clicked on a list still being searched again is found on the new
+    /// one, and nothing is selected when it is not there
     private func selectClickedPage(_ url: String, in list: BrowserSearchList) {
         operateByClick { client in
             finishBookmarkSearchNow()
             guard let index = bookmarkSearchSession.results[list].firstIndex(where: {
                 $0.url == url
             }) else { return }
+            operateBookmarkList(list, at: index, client: client)
+        }
+    }
+
+    /// The first click selected the page, and the second inserts it as
+    /// Return does, unless another page is in its place by then
+    private func insertDoubleClickedPage(_ url: String, in list: BrowserSearchList) {
+        operateByClick { client in
+            guard bookmarkSearchSession.operatesLists,
+                  bookmarkSearchSession.activeList == list,
+                  bookmarkSearchSession.selectedBookmark?.url == url else { return }
+            handleBookmarkCommand(.apply, client: client)
+        }
+    }
+
+    private func turnBookmarkPage(by offset: Int, in list: BrowserSearchList) {
+        operateByClick { client in
+            finishBookmarkSearchNow()
+            let current = bookmarkSearchSession.highlightedIndex(in: list)
+                ?? bookmarkSearchSession.pageRange(
+                    in: list,
+                    pageSize: Self.maximumCandidateCount
+                ).lowerBound
+            guard let index = Self.indexTurningPage(
+                from: current,
+                by: offset,
+                count: bookmarkSearchSession.results[list].count
+            ) else { return }
             operateBookmarkList(list, at: index, client: client)
         }
     }
@@ -6615,13 +6862,27 @@ final class InputController: IMKInputController {
             onRowClick: { [weak self] row in
                 guard let self, page.choices.indices.contains(row),
                       self.candidateFilterCoordinator.draft?.input == input,
-                      let client = self.activeInputClient
-                        ?? (self.client() as Any?) else { return true }
+                      let client = self.currentInputClient else { return }
                 self.confirmCandidateFilterInput(
                     choosing: page.choices[row],
                     client: client
                 )
-                return true
+            },
+            onPageScroll: { [weak self] offset in
+                guard let self,
+                      let draft = self.candidateFilterCoordinator.draft,
+                      draft.input == input,
+                      let index = Self.indexTurningPage(
+                        from: draft.selectedIndex,
+                        by: offset,
+                        count: draft.choices.count
+                      ),
+                      let client = self.currentInputClient else { return }
+                self.moveInCandidateFilter(
+                    // With none selected, one step goes to the first
+                    by: index - (draft.selectedIndex ?? -1),
+                    client: client
+                )
             }
         )
     }
@@ -7112,7 +7373,7 @@ final class InputController: IMKInputController {
             showFuzzyCandidatesWithoutStandardCandidates(page)
             return
         }
-        secondaryCandidatePanel.onRowClick = fuzzyRowClickHandler(for: page)
+        setFuzzyCandidateMouseActions(for: page)
         secondaryCandidatePanel.show(
             candidates: page.candidates,
             selectedIndex: highlightedConversionRow(page.selectedIndex),
@@ -7153,7 +7414,7 @@ final class InputController: IMKInputController {
                 top = inputFrame.maxY + Self.candidatePanelAnchorSpacing + rowsHeight
             }
         }
-        secondaryCandidatePanel.onRowClick = fuzzyRowClickHandler(for: page)
+        setFuzzyCandidateMouseActions(for: page)
         secondaryCandidatePanel.show(
             candidates: page.candidates,
             selectedIndex: highlightedConversionRow(page.selectedIndex),
@@ -7300,11 +7561,7 @@ final class InputController: IMKInputController {
         return event.keyCode == 48 && flags == [.shift]
     }
 
-    private func acceptFuzzyCandidate(
-        _ fuzzyCandidate: FuzzyCandidate,
-        suffix: String,
-        client sender: Any
-    ) -> Bool {
+    private func learnFuzzyCandidate(_ fuzzyCandidate: FuzzyCandidate) {
         if let entry = fuzzyCandidate.userDictionaryEntry {
             do {
                 try saveUserDictionaryEntry(
@@ -7327,6 +7584,14 @@ final class InputController: IMKInputController {
                 )
             )
         }
+    }
+
+    private func acceptFuzzyCandidate(
+        _ fuzzyCandidate: FuzzyCandidate,
+        suffix: String,
+        client sender: Any
+    ) -> Bool {
+        learnFuzzyCandidate(fuzzyCandidate)
         let value = fuzzyCandidate.storageText + fuzzySuffix
         let punctuation = compositionSuffix
         let sourceTokens = fuzzyCandidate.sourceTokens.isEmpty
@@ -7432,8 +7697,8 @@ final class InputController: IMKInputController {
         )
         updateCandidateDeletionShortcutCapture()
         primaryCandidatePanel.clearSelection()
-        let displayValue = fuzzyCandidate.storageText + fuzzySuffix
-            + compositionSuffix
+        let displayValue = compositionPrefix + fuzzyCandidate.storageText
+            + fuzzySuffix + compositionSuffix
         setMarkedText(
             displayValue,
             in: sender
@@ -7460,7 +7725,7 @@ final class InputController: IMKInputController {
             showFuzzyCandidatesWithoutStandardCandidates(page)
             return
         }
-        secondaryCandidatePanel.onRowClick = fuzzyRowClickHandler(for: page)
+        setFuzzyCandidateMouseActions(for: page)
         secondaryCandidatePanel.show(
             candidates: page.candidates,
             selectedIndex: highlightedConversionRow(page.selectedIndex),
@@ -7888,6 +8153,7 @@ final class InputController: IMKInputController {
             ? primaryCandidatePanel.frame
             : secondaryCandidatePanel.rowsFrame
         let sourceFrame = searchesBookmarks ? panelFrame ?? sourceFrame : sourceFrame
+        let clickSnapshot = currentInputSessionSnapshot()
         let shownCount = panelCoordinator.showTranslationCandidates(
             TranslationPanelContent.panels(
                 for: visibleGroups,
@@ -7898,14 +8164,23 @@ final class InputController: IMKInputController {
             beside: sourceFrame,
             onLeft: channel.extendsLeft,
             near: sourceFrame,
-            onRowClick: searchesBookmarks
-                ? { [weak self] selection in
-                    self?.operateByClick { client in
-                        self?.operateTranslationCandidate(selection, client: client)
-                    }
-                    return true
+            onRowClick: { [weak self] selection in
+                // The translations of a candidate left stay until those of
+                // the one selected now arrive, and are not committed for it
+                guard let self,
+                      visibleGroups.indices.contains(selection.groupIndex),
+                      visibleGroups[selection.groupIndex].candidates.indices
+                        .contains(selection.candidateIndex),
+                      let current = self.currentTranslationSource,
+                      current == TranslationSource(text: source, channel: channel),
+                      self.translationCandidateSession
+                        .isShowingTranslations(of: current) else { return }
+                let candidate = visibleGroups[selection.groupIndex]
+                    .candidates[selection.candidateIndex]
+                self.operateCandidatesByMouse(shownFor: clickSnapshot) { client in
+                    self.confirmTranslationCandidate(candidate, client: client)
                 }
-                : nil
+            }
         )
         translationCandidateSession.show(
             Array(visibleGroups.prefix(shownCount)),
@@ -7992,8 +8267,7 @@ final class InputController: IMKInputController {
         }
         switch InputKey(keyCode: event.keyCode) {
         case .returnKey:
-            let remainder = compositionSuffix
-            commit(selectedCandidate.storageText, to: sender, remainder: remainder)
+            confirmTranslationCandidate(selectedCandidate, client: sender)
             return true
         case .tab, .downArrow:
             return translationCandidateSession.moveVertically(by: 1).map {
@@ -8420,31 +8694,19 @@ final class InputController: IMKInputController {
                 ? panelCoordinator.bookmarkListNeighbors
                 : nil,
             onRowClick: { [weak self] row in
-                guard let self, let clickSnapshot,
-                      self.primaryCandidatePanel.isVisible,
-                      self.dictionaryRegistrationSession == nil,
-                      !self.emojiWindow.isVisible,
-                      !self.mapSearchSession.isActive,
-                      let client = self.activeInputClient as? IMKTextInput,
-                      self.inputSession.accepts(
-                        clickSnapshot,
-                        controllerID: self.controllerID,
-                        isActive: self.lifecycleCoordinator.isActive
-                      ),
+                guard let self,
                       pageCandidates.indices.contains(row),
                       self.currentCandidateModels.indices.contains(pageStart + row),
                       self.currentCandidateModels[pageStart + row] == pageCandidates[row]
-                else { return false }
-                // The search text is not committed by going to a candidate
-                if self.bookmarkSearchSession.isActive {
-                    self.operateByClick { client in
-                        self.operateStandardCandidate(at: pageStart + row, client: client)
-                    }
-                    return true
+                else { return }
+                self.operateCandidatesByMouse(shownFor: clickSnapshot) { client in
+                    self.confirmStandardCandidate(at: pageStart + row, client: client)
                 }
-                self.selectedFuzzyCandidateIndex = nil
-                self.selectedCandidateIndex = pageStart + row
-                return self.handleReturnKey(client: client)
+            },
+            onPageScroll: { [weak self] offset in
+                self?.operateCandidatesByMouse(shownFor: clickSnapshot) { client in
+                    self?.turnStandardCandidatePage(by: offset, client: client)
+                }
             }
         )
         // The entry being registered shows what the chosen candidate would
@@ -8769,6 +9031,7 @@ final class InputController: IMKInputController {
             }
         }
         selectedCandidateIndex = nil
+        selectedFuzzyCandidateIndex = nil
         previewWindow.hide()
         updateMarkedText(in: sender)
         refreshCandidates(client: sender)
@@ -9464,15 +9727,32 @@ final class InputController: IMKInputController {
             panelCoordinator.dismissNextInputPresentation()
             return
         }
+        let shown = nextInputCandidateCoordinator.candidates
+        let clickSnapshot = currentInputSessionSnapshot()
         primaryCandidatePanel.show(
-            candidates: Array(
-                nextInputCandidateCoordinator.candidates[pageRange]
-            ),
+            candidates: Array(shown[pageRange]),
             selectedIndex: nextInputCandidateCoordinator.selectedIndex.map {
                 $0 - pageRange.lowerBound
             },
             near: inputLocation(for: sender),
-            isAccented: false
+            isAccented: false,
+            onRowClick: { [weak self] row in
+                guard let self, let clickSnapshot, self.inputBuffer.isEmpty,
+                      !SecureInputDetector.isEnabled else { return }
+                // An offer for a page no longer in front takes no click
+                self.followActivePageChange()
+                guard self.nextInputCandidateCoordinator.candidates == shown,
+                      self.inputSession.accepts(
+                        clickSnapshot,
+                        controllerID: self.controllerID,
+                        isActive: self.lifecycleCoordinator.isActive
+                      ),
+                      let client = self.activeInputClient as? IMKTextInput,
+                      let candidate = self.nextInputCandidateCoordinator
+                        .select(index: pageRange.lowerBound + row)
+                else { return }
+                self.commitNextInputCandidate(candidate, to: client)
+            }
         )
     }
 

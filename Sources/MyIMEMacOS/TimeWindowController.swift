@@ -8,12 +8,11 @@ enum TimePanelResult: Equatable {
 }
 
 /// The rail is shown without taking the focus from the application, so the
-/// input session, and the marked text in it, last until a format is chosen;
-/// the keys reach the rail from the input controller
+/// input session lasts until a format is chosen; the keys reach the rail from
+/// the input controller
 final class TimeWindowController: NSObject {
     /// What one time input is told, until `hide`
     struct Actions {
-        let previewChanged: (String) -> Void
         let completed: (TimePanelResult) -> Void
         let cancelled: () -> Void
         /// Whether a click there belongs to the time input though it is not
@@ -64,9 +63,6 @@ final class TimeWindowController: NSObject {
         rangeView.rangeAction = { [weak self] range in
             self?.complete(with: .range(range))
         }
-        rangeView.previewChanged = { [weak self] text in
-            self?.actions?.previewChanged(text)
-        }
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -78,7 +74,7 @@ final class TimeWindowController: NSObject {
             return true
         }
         let modifiers = event.shortcutModifiers
-        // Option with an arrow moves a knob by 30 minutes
+        // Option with an arrow moves by 30 minutes
         let isArrow = (123...126).contains(event.keyCode)
         let closingModifiers: NSEvent.ModifierFlags = isArrow
             ? [.command, .control]
@@ -132,14 +128,12 @@ final class TimeWindowController: NSObject {
         position(near: anchorFrame)
         panel.orderFrontRegardless()
         panel.invalidateShadow()
-        // Last, since the time input may end while the text is shown
-        actions?.previewChanged(rangeView.previewText)
     }
 
     /// The rail closes for the formats; the time input goes on, and a click
     /// elsewhere still ends it
     private func complete(with result: TimePanelResult) {
-        // A knob held when the rail closes leaves no timer behind
+        // The zoom and its timer do not outlast the rail
         rangeView.endDrag()
         ignoresHeldButton = NSEvent.pressedMouseButtons != 0
         panel.orderOut(nil)
@@ -174,7 +168,7 @@ final class TimeWindowController: NSObject {
             ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         let size = panel.frame.size
         // The rail's center sits under the insertion point; near a screen
-        // edge the whole panel, knob hit areas included, moves just inside
+        // edge the whole panel moves just inside
         var x = resolved.midX - rangeView.railMidX
         if size.width <= visible.width {
             x = min(max(x, visible.minX), visible.maxX - size.width)

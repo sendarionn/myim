@@ -1,8 +1,8 @@
 /// The value selected by the unified time rail
 ///
-/// Handles identify the two physical knobs and do not change while they are
-/// operated  Their chronological start/end roles change only after one handle
-/// moves beyond the other
+/// Handles identify the two ends of the selection: on the rail, `upper` is
+/// where it started and `lower` the end that moves  Their chronological
+/// start/end roles change only after one handle moves beyond the other
 public struct TimeInputState: Equatable, Sendable {
     public enum Mode: Equatable, Sendable {
         case time
@@ -142,6 +142,57 @@ public struct TimeInputState: Equatable, Sendable {
         return set(handle, to: value)
     }
 
+    /// Rounds a time anywhere on the day to the selectable step
+    public static func rounded(_ minutes: Double) -> Int {
+        let step = Double(TimeRangeSelection.dragStep)
+        return min(
+            max(Int((minutes / step).rounded() * step), 0),
+            TimeRangeSelection.dayMinutes
+        )
+    }
+
+    /// Selects from where a drag started to where it is, in either
+    /// direction; both at the same time select that single time
+    @discardableResult
+    public mutating func select(from anchor: Int, to focus: Int) -> Bool {
+        let day = 0...TimeRangeSelection.dayMinutes
+        guard day.contains(anchor), day.contains(focus),
+              anchor.isMultiple(of: TimeRangeSelection.dragStep),
+              focus.isMultiple(of: TimeRangeSelection.dragStep) else {
+            return false
+        }
+        let previous = self
+        if anchor == focus {
+            mode = .time
+            upperMinutes = Self.roundedTimeMinutes(anchor)
+            lowerMinutes = upperMinutes
+            upperRoleAtEquality = .start
+        } else {
+            mode = .range
+            upperMinutes = anchor
+            lowerMinutes = focus
+            upperRoleAtEquality = anchor < focus ? .start : .end
+        }
+        return self != previous
+    }
+
+    /// Moves a single time; a range is left for the time next to its
+    /// moving end
+    @discardableResult
+    public mutating func moveTime(by delta: Int) -> Bool {
+        let time = Self.roundedTimeMinutes(lowerMinutes + delta)
+        return select(from: time, to: time)
+    }
+
+    /// Moves the moving end, with where the selection started fixed
+    @discardableResult
+    public mutating func extendRange(by delta: Int) -> Bool {
+        select(
+            from: upperMinutes,
+            to: min(max(lowerMinutes + delta, 0), TimeRangeSelection.dayMinutes)
+        )
+    }
+
     /// Leaves range editing without discarding its chronological start
     @discardableResult
     public mutating func returnToTimeMode() -> Bool {
@@ -167,9 +218,9 @@ public struct TimeInputState: Equatable, Sendable {
     }
 }
 
-/// Which knob an arrow key moves on the rail and by how much: Shift moves
-/// the lower knob instead of the upper, Option moves 30 minutes instead
-/// of 5. ← and ↑ go back, → and ↓ forward
+/// What an arrow key moves on the rail and by how much: without Shift the
+/// time (`upper`), with it the moving end of a range (`lower`); Option moves
+/// 30 minutes instead of 5. ← and ↑ go back, → and ↓ forward
 public struct TimeRailArrowMove: Equatable, Sendable {
     public static let fineStep = TimeRangeSelection.dragStep
     public static let coarseStep = 30

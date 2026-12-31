@@ -5,7 +5,7 @@ import os
 /// Takes the keys of the time input as hot keys while it is open, so the
 /// application keeps the focus without acting on them. Unlike
 /// `PanelKeyCapture`, each key is handed on as the key event it was, since
-/// Shift chooses the knob and Option the step, and held arrows repeat
+/// Shift extends a range and Option sets the step, and held arrows repeat
 final class TimeKeyCapture {
     static let shared = TimeKeyCapture()
 

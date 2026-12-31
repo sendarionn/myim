@@ -10,15 +10,22 @@ enum CandidateNavigationDirection: Equatable {
 }
 
 private final class CandidateCollectionView: NSCollectionView {
-    var onRowClick: ((Int) -> Bool)?
+    var onRowClick: ((Int) -> Void)?
+    var onRowDoubleClick: ((Int) -> Void)?
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// What a click selects or commits is up to the owner, so the rows are
+    /// never highlighted by themselves. The second press of a double click
+    /// is not one more click: another list may already be in its place
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if let onRowClick, let indexPath = indexPathForItem(at: point),
-           onRowClick(indexPath.item) {
-            return
+        guard let row = indexPathForItem(at: point)?.item else { return }
+        switch event.clickCount {
+        case 1: onRowClick?(row)
+        case 2: onRowDoubleClick?(row)
+        default: break
         }
-        super.mouseDown(with: event)
     }
 }
 
@@ -261,20 +268,19 @@ final class CandidatePanelRowView: NSView {
     var onClick: (() -> Void)?
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let view = super.hitTest(point)
-        return view != nil && onClick != nil ? self : view
+        super.hitTest(point) == nil ? nil : self
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        onClick != nil || super.acceptsFirstMouse(for: event)
-    }
+    /// The panel is never the key window, so every click is a first one
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         guard let onClick else {
             super.mouseDown(with: event)
             return
         }
-        onClick()
+        // The second press of a double click is not one more click
+        if event.clickCount == 1 { onClick() }
     }
 
     func configure(
@@ -401,18 +407,24 @@ final class CandidatePanelController: NSObject {
     private static let minimumGuideWidth: CGFloat = 180
     private static let maximumGuideWidth: CGFloat = 300
 
-    private let panel: NSPanel
+    private let panel: PassiveInputPanel
     private let guidePanel: NSPanel
     private let collectionView: CandidateCollectionView
     private let layout: NSCollectionViewFlowLayout
-    private let scrollView: NSScrollView
+    private let scrollView: CandidatePageScrollView
     private let guideLabel: NSTextView
     private var candidates: [String] = []
     private var accessories: [CandidateAccessory] = []
     private var rowIcons: [CandidateRowIcon?] = []
     private var inputCaretIndicators: [Bool] = []
     private var itemSizes: [NSSize] = []
-    var onSelectionChanged: ((Int?) -> Void)?
+
+    /// Takes the mouse also while the calendar's formats are chosen, whose
+    /// keys another panel takes in a modal session
+    var takesMouseWhenModal: Bool {
+        get { panel.worksWhenModal }
+        set { panel.worksWhenModal = newValue }
+    }
 
     /// Diagnostics of the panel appearing and disappearing, enabled with
     /// `defaults write io.github.sendarionn.inputmethod.myime PanelDiagnosticsEnabled -bool true`;
@@ -438,7 +450,7 @@ final class CandidatePanelController: NSObject {
     override init() {
         collectionView = CandidateCollectionView()
         layout = NSCollectionViewFlowLayout()
-        scrollView = NSScrollView()
+        scrollView = CandidatePageScrollView()
         guideLabel = NSTextView(frame: .zero)
         panel = PassiveInputPanel(
             contentRect: NSRect(x: 0, y: 0, width: 280, height: 40),
@@ -680,6 +692,7 @@ final class CandidatePanelController: NSObject {
         }
     }
 
+    /// Without a handler, a click or a scroll on the rows does nothing
     func show(
         candidates: [String],
         alternateCommitIndicators: [Bool] = [],
@@ -696,7 +709,9 @@ final class CandidatePanelController: NSObject {
         minimumPanelText: String? = nil,
         neighbors: CandidatePanelNeighbors? = nil,
         placement: CandidatePanelPlacement? = nil,
-        onRowClick: ((Int) -> Bool)? = nil,
+        onRowClick: ((Int) -> Void)? = nil,
+        onRowDoubleClick: ((Int) -> Void)? = nil,
+        onPageScroll: ((Int) -> Void)? = nil,
         file: StaticString = #fileID,
         line: UInt = #line
     ) {
@@ -707,6 +722,8 @@ final class CandidatePanelController: NSObject {
         // Shown again for the same key, the panel is not taken off screen
         isHidePending = false
         collectionView.onRowClick = onRowClick
+        collectionView.onRowDoubleClick = onRowDoubleClick
+        scrollView.onPageScroll = onPageScroll
         panel.contentView?.layer?.borderWidth = isAccented ? 2 : 0
         panel.contentView?.layer?.borderColor = isAccented
             ? NSColor.controlAccentColor.cgColor
@@ -1281,22 +1298,6 @@ extension CandidatePanelController: NSCollectionViewDataSource {
 }
 
 extension CandidatePanelController: NSCollectionViewDelegateFlowLayout {
-    func collectionView(
-        _ collectionView: NSCollectionView,
-        didSelectItemsAt indexPaths: Set<IndexPath>
-    ) {
-        onSelectionChanged?(indexPaths.first?.item)
-    }
-
-    func collectionView(
-        _ collectionView: NSCollectionView,
-        didDeselectItemsAt indexPaths: Set<IndexPath>
-    ) {
-        if collectionView.selectionIndexPaths.isEmpty {
-            onSelectionChanged?(nil)
-        }
-    }
-
     func collectionView(
         _ collectionView: NSCollectionView,
         layout collectionViewLayout: NSCollectionViewLayout,

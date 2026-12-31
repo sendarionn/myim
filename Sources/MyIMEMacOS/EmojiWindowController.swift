@@ -267,6 +267,9 @@ final class EmojiWindowController: NSObject {
     private(set) var isSearchConfirmed = false
     private var isClickCommitInProgress = false
     private var onEmojiClicked: ((String) -> Void)?
+    /// Whether a click there belongs to the search though it is not on the
+    /// panel, as one on the candidates of the search text does
+    private var ownsClick: ((NSPoint) -> Bool)?
     private var outsideLocalMonitor: Any?
     private var outsideGlobalMonitor: Any?
     private let romajiConverter = RomajiConverter()
@@ -404,8 +407,10 @@ final class EmojiWindowController: NSObject {
 
     func show(
         near anchor: NSRect,
+        ownsClick: @escaping (NSPoint) -> Bool,
         onEmojiClicked: @escaping (String) -> Void
     ) {
+        self.ownsClick = ownsClick
         self.onEmojiClicked = onEmojiClicked
         isClickCommitInProgress = false
         selectedIndex = nil
@@ -450,6 +455,7 @@ final class EmojiWindowController: NSObject {
         comparisonPanel.orderOut(nil)
         variationPanel.orderOut(nil)
         onEmojiClicked = nil
+        ownsClick = nil
         isClickCommitInProgress = false
         selectedIndex = nil
         selectedRecentIndex = nil
@@ -1663,7 +1669,8 @@ final class EmojiWindowController: NSObject {
             return
         }
         guard !panel.frame.contains(point),
-              !comparisonPanel.frame.contains(point) else { return }
+              !comparisonPanel.frame.contains(point),
+              ownsClick?(point) != true else { return }
         hide()
     }
 

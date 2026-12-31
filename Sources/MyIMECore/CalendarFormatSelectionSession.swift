@@ -1,3 +1,5 @@
+import Foundation
+
 public struct CalendarFormatCandidate: Equatable, Sendable {
     public let value: String
     public let preferenceID: String?
@@ -15,6 +17,8 @@ public struct CalendarFormatSelectionSession: Equatable, Sendable {
     /// The range the formats are made for, kept for going back to the
     /// calendar; nil for the formats of one day
     public private(set) var range: CalendarDateRangeSelection?
+    /// The day the formats are made for, kept for going back to the calendar
+    public private(set) var date: Date?
 
     public init() {}
 
@@ -34,19 +38,27 @@ public struct CalendarFormatSelectionSession: Equatable, Sendable {
         candidates = nil
         selectedIndex = nil
         range = nil
+        date = nil
         isActive = true
     }
 
-    public mutating func beginFormatLoading() {
+    public mutating func beginFormatLoading(for date: Date? = nil) {
         candidates = []
         selectedIndex = nil
         range = nil
+        self.date = date
     }
 
     public mutating func beginFormatLoading(for range: CalendarDateRangeSelection) {
         candidates = []
         selectedIndex = nil
         self.range = range
+        date = nil
+    }
+
+    /// Whether formats arriving for `date` belong to the current request
+    public func accepts(formatsFor date: Date) -> Bool {
+        isActive && isSelectingFormat && self.date == date
     }
 
     /// Whether formats arriving for `range` belong to the current request;
@@ -61,6 +73,16 @@ public struct CalendarFormatSelectionSession: Equatable, Sendable {
         candidates = nil
         selectedIndex = nil
         return range
+    }
+
+    /// Leaves the formats for the calendar, returning the day or the range
+    /// to show again
+    public mutating func returnToCalendarSelection() -> CalendarPanelResult? {
+        if let range = returnToRangeSelection() { return .range(range) }
+        guard isActive, let date else { return nil }
+        candidates = nil
+        selectedIndex = nil
+        return .date(date)
     }
 
     public mutating func replaceCandidates(
@@ -110,6 +132,7 @@ public struct CalendarFormatSelectionSession: Equatable, Sendable {
         candidates = nil
         selectedIndex = nil
         range = nil
+        date = nil
         isActive = false
     }
 }

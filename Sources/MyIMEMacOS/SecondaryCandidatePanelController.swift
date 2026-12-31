@@ -7,7 +7,7 @@ final class SecondaryCandidatePanelController {
     private static let itemHeight = CandidatePanelItemStyle.height
     private let panel: NSPanel
     private let guidePanel: NSPanel
-    private let stackView: NSStackView
+    private let stackView: CandidatePageStackView
     private let guideLabel: NSTextField
 
     var visibleFrame: NSRect? {
@@ -22,6 +22,16 @@ final class SecondaryCandidatePanelController {
 
     /// Given the row clicked; without it a click does nothing
     var onRowClick: ((Int) -> Void)?
+
+    /// Given 1 to go to the next page and -1 to the previous one
+    var onPageScroll: ((Int) -> Void)? {
+        get { stackView.onPageScroll }
+        set { stackView.onPageScroll = newValue }
+    }
+
+    func contains(screenPoint: NSPoint) -> Bool {
+        visibleFrame?.contains(screenPoint) ?? false
+    }
 
     var isVisible: Bool { panel.isVisible }
     var panelWidth: CGFloat { panel.frame.width }
@@ -64,7 +74,7 @@ final class SecondaryCandidatePanelController {
             backing: .buffered,
             defer: true
         )
-        stackView = NSStackView()
+        stackView = CandidatePageStackView()
         guideLabel = NSTextField(labelWithString: "")
         panel.applyInputPanelStyle()
         guidePanel.applyInputPanelStyle()

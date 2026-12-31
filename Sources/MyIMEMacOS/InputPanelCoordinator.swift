@@ -150,28 +150,35 @@ final class InputPanelCoordinator {
         )
     }
 
-    /// Reopens the calendar where it was, at the range chosen before
-    func resumeCalendarRangeSelection(
-        at range: CalendarDateRangeSelection,
+    /// Reopens the calendar where it was, at the day or range chosen before
+    func resumeCalendarSelection(
+        at previous: CalendarPanelResult,
         fallback: NSRect
     ) -> CalendarPanelResult? {
         calendar.runSelection(
             near: calendarAnchorFrame ?? fallback,
             returnTo: calendarReturnApplication,
-            initialRange: range
+            resuming: previous
         )
     }
 
+    /// The candidate panel, which shows the formats, takes the mouse during
+    /// the modal session that takes the keys
     func runCalendarFormatSelection(
         candidateCount: Int,
         fallbackLocation: NSRect,
         directionalSelection: @escaping (Int?, CandidateNavigationDirection) -> Int?,
         selectionChanged: @escaping (Int?) -> Void
     ) -> CalendarFormatSelectionOutcome {
-        calendar.runFormatSelection(
+        primaryCandidatePanel.takesMouseWhenModal = true
+        defer { primaryCandidatePanel.takesMouseWhenModal = false }
+        return calendar.runFormatSelection(
             candidateCount: candidateCount,
             near: calendarInputLocation(fallback: fallbackLocation),
             returnTo: calendarReturnApplication,
+            ownsClick: { [primaryCandidatePanel] point in
+                primaryCandidatePanel.contains(screenPoint: point)
+            },
             directionalSelection: directionalSelection,
             selectionChanged: selectionChanged
         )
@@ -306,7 +313,7 @@ final class InputPanelCoordinator {
         beside sourceFrame: NSRect,
         onLeft: Bool,
         near anchorFrame: NSRect,
-        onRowClick: ((TranslationCandidateSelection) -> Bool)? = nil
+        onRowClick: ((TranslationCandidateSelection) -> Void)? = nil
     ) -> Int {
         // Reuse the panels already on screen when the source changes.
         for window in translationCandidates.dropFirst(panels.count) {
@@ -517,6 +524,18 @@ final class InputPanelCoordinator {
             }
             previousFrame = window.frame
         }
+    }
+
+    /// Whether a click there is on the candidates of the text being typed,
+    /// which another panel open with them does not take as one outside
+    func ownsCandidateClick(at screenPoint: NSPoint) -> Bool {
+        ([
+            primaryCandidatePanel.visibleFrame,
+            secondaryCandidatePanel.visibleFrame,
+            candidateFilterPanel.visibleFrame,
+            candidateFilterDraft.visibleFrame
+        ].compactMap { $0 } + visibleTranslationCandidateFrames)
+            .contains { $0.contains(screenPoint) }
     }
 
     /// Everything shown for the input, which a preview must not cover

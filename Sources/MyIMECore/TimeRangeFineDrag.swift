@@ -1,4 +1,4 @@
-/// The fixed 60-minute window used while a physical handle is held still
+/// The fixed 60-minute window shown after the pointer stays still on the rail
 ///
 /// AppKit owns the timer and pointer events  This value owns all coordinate,
 /// accumulation, rounding and boundary calculations used by the view
@@ -29,6 +29,25 @@ public struct TimeRangeFineDrag: Equatable, Sendable {
         exactMinutes = minutes
     }
 
+    /// The window around `minutes`, or the one starting at `windowStart` when
+    /// it is already shown, with the pointer at `cursorX`
+    public init(
+        minutes: Double,
+        windowStart: Double? = nil,
+        cursorX: Double,
+        railWidth: Double
+    ) {
+        handle = .lower
+        self.windowStart = windowStart ?? min(
+            (minutes / Double(Self.windowMinutes)).rounded(.down)
+                * Double(Self.windowMinutes),
+            Double(TimeRangeSelection.dayMinutes - Self.windowMinutes)
+        )
+        self.railWidth = max(railWidth, 1)
+        lastX = cursorX
+        exactMinutes = minutes
+    }
+
     public var windowEnd: Double { windowStart + Double(Self.windowMinutes) }
 
     public func fraction(forMinutes minutes: Double) -> Double {
@@ -37,6 +56,20 @@ public struct TimeRangeFineDrag: Equatable, Sendable {
 
     public func contains(minutes: Int) -> Bool {
         Double(minutes) >= windowStart && Double(minutes) <= windowEnd
+    }
+
+    /// The time at a position along the rail, from 0 at its left to 1
+    public func minutes(atFraction fraction: Double) -> Double {
+        windowStart + min(max(fraction, 0), 1) * Double(Self.windowMinutes)
+    }
+
+    /// Follows the pointer from where it was, preserving movement below one
+    /// selectable step, and returns the time within the window
+    public mutating func drag(toX x: Double) -> Int {
+        let delta = (x - lastX) * Double(Self.windowMinutes) / railWidth
+        lastX = x
+        exactMinutes = min(max(exactMinutes + delta, windowStart), windowEnd)
+        return TimeInputState.rounded(exactMinutes)
     }
 
     /// Moves the held physical handle while preserving movement below one

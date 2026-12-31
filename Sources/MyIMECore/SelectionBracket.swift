@@ -240,6 +240,11 @@ public struct SelectionBracketChoice: Equatable, Sendable {
         selectedIndex = ((selectedIndex + offset) % count + count) % count
     }
 
+    public mutating func select(_ index: Int) {
+        guard pairs.indices.contains(index) else { return }
+        selectedIndex = index
+    }
+
     public func appliesTo(
         applicationIdentifier: String?,
         range: NSRange,
