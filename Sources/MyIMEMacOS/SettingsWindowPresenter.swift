@@ -87,14 +87,20 @@ final class SettingsWindowPresenter: NSObject, NSWindowDelegate {
         refreshDisplayedItem(offersUpdates: false)
     }
 
-    /// The panels of myim keep getting their keys without a menu
+    /// The panels of myim keep getting their keys without a menu. A field
+    /// keeps the focus while another application is used, so its URL is
+    /// saved here, unless text is still being composed
     func windowDidResignKey(_ notification: Notification) {
+        if (window?.firstResponder as? NSTextView)?.hasMarkedText() != true {
+            model.commitSearchDestinations()
+        }
         if NSApp.mainMenu === editMenu { NSApp.mainMenu = nil }
     }
 
     /// Ends the editing of a URL, which is saved when it can be used
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
+        model.commitSearchDestinations()
         let application = returnApplication
         returnApplication = nil
         guard NSApp.isActive, let application else { return }

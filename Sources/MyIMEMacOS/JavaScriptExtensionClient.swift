@@ -128,6 +128,8 @@ actor JavaScriptExtensionClient {
             disabled.sorted(),
             forKey: disabledFileNamesDefaultsKey
         )
+        // Installing ends myim without notice
+        UserDefaults.standard.synchronize()
     }
 
     nonisolated static func isEnabled(fileName: String) -> Bool {

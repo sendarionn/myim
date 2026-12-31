@@ -48,6 +48,14 @@ enum JavaScriptExtensionConfiguration {
         return bundledURL(of: destination)
     }
 
+    static func hasUserScript(of destination: Destination) -> Bool {
+        guard let directory = JavaScriptExtensionClient.userExtensionDirectory
+        else { return false }
+        return FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent(destination.fileName).path
+        )
+    }
+
     static func bundledURL(of destination: Destination) -> String {
         script(
             destination.fileName,

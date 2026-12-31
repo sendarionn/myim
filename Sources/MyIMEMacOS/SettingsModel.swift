@@ -103,6 +103,7 @@ final class SettingsModel: ObservableObject {
     @Published var selection = SettingsItem.translation {
         didSet {
             guard selection != oldValue else { return }
+            commitSearchDestinations()
             if selection == .extensions {
                 showExtensions()
             } else {
@@ -145,6 +146,13 @@ final class SettingsModel: ObservableObject {
         self.dateTimeFormats = dateTimeFormats
         self.extensions = extensions
         self.consents = consents
+    }
+
+    /// Saves the URLs typed that can be used. The views do so when a field
+    /// loses the focus, but may not be updated once hidden or closed
+    func commitSearchDestinations() {
+        externalInformation.commit()
+        webSearch.commit()
     }
 
     func refresh(_ item: SettingsItem) {

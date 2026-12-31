@@ -237,18 +237,21 @@ final class SearchDestinationSettingsModel: ObservableObject {
 
     func choose(_ choice: Choice) {
         guard choice != self.choice else { return }
+        // What was typed is kept for when the page is used again
+        if choice == .unused { commit() }
         if destination == .externalInformation {
             JavaScriptExtensionConfiguration.usesExternalInformation =
                 choice != .unused
         }
         if choice == .standard {
-            settings.setURL(nil, for: destination)
-            // An edited script defines another one
-            let standard = JavaScriptExtensionConfiguration
-                .bundledURL(of: destination)
-            if JavaScriptExtensionConfiguration.url(of: destination) != standard {
-                settings.setURL(standard, for: destination)
-            }
+            // Saved while a script in the user's folder, even one left out of
+            // use, could define another one or be carried over
+            settings.setURL(
+                JavaScriptExtensionConfiguration.hasUserScript(of: destination)
+                    ? JavaScriptExtensionConfiguration.bundledURL(of: destination)
+                    : nil,
+                for: destination
+            )
             loadedURL = nil
         }
         self.choice = choice

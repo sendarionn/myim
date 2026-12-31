@@ -2074,6 +2074,9 @@ Chrome拡張機能（myim extension）のオプションの「次入力候補を
 - URLの`%s`は検索する文字列に置き換え、外部情報パネルの`{project}`は空にする
 - 設定では、`%s`を含み、置き換えた結果がホスト名のあるHTTPまたはHTTPSのURLになる場合だけ保存する
   - 確認では通信しない
+- 「Wikipedia」または「Google」を選ぶと、保存したURLを取り除く
+  - ユーザー領域に対応するスクリプトが残る場合は、除外中でも同梱のURLを保存する
+    - 明示的な選択を旧ファイルのURLで置き換えないため
 - 外部情報パネルの「使用しない」は、`external-information.js`を除外した状態（`DisabledJavaScriptExtensionFileNames`）として保存する
   - 以前の版で除外していた場合は、そのまま「使用しない」になる
   - 以前の設定（`ExternalInformationPanelEnabled`）がオフのまま残っている場合も同じ状態で引き継ぐ
