@@ -346,7 +346,11 @@ private final class BrowserController: NSObject, NSApplicationDelegate,
 
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
-private let controller = BrowserController()
+// The bundle of the Google Maps trial runs this same executable
+private let controller: NSObject & NSApplicationDelegate =
+    Bundle.main.bundleIdentifier == MapWebTrial.bundleIdentifier
+        ? MapWebTrialController()
+        : BrowserController()
 application.delegate = controller
 application.run()
 withExtendedLifetime(controller) {}

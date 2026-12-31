@@ -1488,6 +1488,7 @@ final class InputController: IMKInputController {
                 (.inputHistory, #selector(openInputHistoryFromMenu(_:))),
                 (.map, #selector(openMapFromMenu(_:)))
             ],
+            openMapWebTrial: #selector(openMapWebTrialFromMenu(_:)),
             openSettings: #selector(openSettingsWindow(_:))
         )
     }
@@ -1542,9 +1543,19 @@ final class InputController: IMKInputController {
         launchPanelFromMenu(.map)
     }
 
+    @objc private func openMapWebTrialFromMenu(_ sender: Any?) {
+        launchFromMenu { $0.openMapWebTrial(client: $1) }
+    }
+
+    private func launchPanelFromMenu(_ feature: MyIMFeatureShortcut) {
+        launchFromMenu { $0.launchPanel(feature, client: $1) }
+    }
+
     /// Opens the panel once the menu has ended, only where the input is
     /// still what the menu was opened on
-    private func launchPanelFromMenu(_ feature: MyIMFeatureShortcut) {
+    private func launchFromMenu(
+        _ launch: @escaping (InputController, Any) -> Void
+    ) {
         // A shortcut key also sent as the menu's command was handled as a key
         guard ProcessInfo.processInfo.systemUptime - lastKeyDownTime > 0.2 else {
             return
@@ -1561,7 +1572,7 @@ final class InputController: IMKInputController {
                 NSSound.beep()
                 return
             }
-            self.launchPanel(feature, client: client)
+            launch(self, client)
             self.updateCandidateDeletionShortcutCapture()
             self.updateBookmarkSearchPresentation()
             self.updateMapSearchPresentation()
@@ -3305,7 +3316,7 @@ final class InputController: IMKInputController {
         let learn = { [weak self] in
             guard let self else { return }
             self.recordCandidateSelectionForCurrentInput(candidate, reading: reading)
-            if !SecureInputDetector.isEnabled {
+            if !SecureInputDetector.isEnabled, !self.isTypingInMapWebTrial {
                 Self.inputHistory.record(text: value)
             }
             // A reconversion replaces text already in the document, so no
@@ -6205,6 +6216,39 @@ final class InputController: IMKInputController {
         bookmarkSearchSession.isSearching || mapSearchSession.isActive
     }
 
+    /// The input is in the page of the Google Maps trial. What is typed
+    /// there is converted as in any application, but is not learned, kept in
+    /// the input history, looked up on the web or logged
+    private var isTypingInMapWebTrial: Bool {
+        lifecycleCoordinator.clientBundleIdentifier
+            == MapWebTrial.bundleIdentifier
+    }
+
+    /// Opens the trial beside the input, whose text, cursor and selection
+    /// are left as they are; the other panels close first
+    private func openMapWebTrial(client sender: Any) {
+        guard inputBuffer.isEmpty,
+              reconversionReadingChoice == nil,
+              dictionaryRegistrationSession == nil else {
+            NSSound.beep()
+            return
+        }
+        endNextInputBeforeSeparatePanel(client: sender)
+        let anchorFrame = inputLocation(for: sender)
+        hideConversionPanels()
+        emojiWindow.hide()
+        previewWindow.hide()
+        symbolTipsWindow.hide()
+        clearCalendarSelection()
+        clearTimeSelection()
+        finishSelectionBracketChoice()
+        finishClipboardReconversion()
+        finishInputHistory()
+        clearBookmarkSearch(client: sender)
+        clearMapSearch(client: sender)
+        MapWebTrialLauncher.open(near: anchorFrame)
+    }
+
     private var mapPanel: MapPanelController { panelCoordinator.map }
 
     /// The controller whose map panel the captured keys operate
@@ -7599,6 +7643,7 @@ final class InputController: IMKInputController {
     }
 
     private func learnFuzzyCandidate(_ fuzzyCandidate: FuzzyCandidate) {
+        guard !isTypingInMapWebTrial else { return }
         if let entry = fuzzyCandidate.userDictionaryEntry {
             do {
                 try saveUserDictionaryEntry(
@@ -8875,7 +8920,7 @@ final class InputController: IMKInputController {
     ) {
         guard let entry,
               Self.diagnosticConfiguration.enables(.learning),
-              !isTypingPanelSearch else { return }
+              !isTypingPanelSearch, !isTypingInMapWebTrial else { return }
         candidateSelectionHistoryStore.record(
             entry.candidate,
             readings: CandidateSelectionReading.historyReadings(for: reading)
@@ -8886,7 +8931,7 @@ final class InputController: IMKInputController {
         _ entry: UnselectedInputLearningEntry?
     ) {
         guard Self.diagnosticConfiguration.enables(.learning),
-              !isTypingPanelSearch,
+              !isTypingPanelSearch, !isTypingInMapWebTrial,
               let entry else {
             return
         }
@@ -8936,7 +8981,8 @@ final class InputController: IMKInputController {
         _ candidate: Candidate,
         reading: String? = nil
     ) {
-        guard !candidate.hasSource(.translation) else { return }
+        guard !candidate.hasSource(.translation),
+              !isTypingInMapWebTrial else { return }
         guard let selectionHistoryValue = candidate.selectionHistoryValue else {
             return
         }
@@ -8982,7 +9028,7 @@ final class InputController: IMKInputController {
         inflectionBase: InflectionBaseIdentity? = nil
     ) {
         guard Self.diagnosticConfiguration.enables(.learning),
-              !isTypingPanelSearch else { return }
+              !isTypingPanelSearch, !isTypingInMapWebTrial else { return }
         let learnedReading = reading ?? candidateSelectionReading
         if isLearnable, !learnedReading.isEmpty,
            UnselectedInputLearningPolicy.requiresRepeatedSelection(candidate) {
@@ -9297,7 +9343,8 @@ final class InputController: IMKInputController {
         isInsertingCommittedText = false
         trace("insertText.complete", sender: sender, detail: "value=\(value)")
         // Text typed into a protected field is not kept
-        if recordsInputHistory, !SecureInputDetector.isEnabled {
+        if recordsInputHistory, !SecureInputDetector.isEnabled,
+           !isTypingInMapWebTrial {
             Self.inputHistory.record(text: value)
         }
         if beginsAfterLineBreak {
@@ -9538,7 +9585,8 @@ final class InputController: IMKInputController {
         offersCandidates: Bool = true,
         client sender: Any
     ) {
-        guard Self.diagnosticConfiguration.enables(.nextInput) else {
+        guard Self.diagnosticConfiguration.enables(.nextInput),
+              !isTypingInMapWebTrial else {
             nextInputCandidateCoordinator.breakSequence()
             return
         }
@@ -10115,7 +10163,8 @@ final class InputController: IMKInputController {
         sender: Any?,
         detail: String = ""
     ) {
-        guard Self.diagnosticConfiguration.traceEnabled else { return }
+        guard Self.diagnosticConfiguration.traceEnabled,
+              !isTypingInMapWebTrial else { return }
         let textClient = sender as? IMKTextInput
         if InputTraceClientRangePolicy.shouldCapture(for: event),
            let textClient {
@@ -10414,6 +10463,7 @@ final class InputController: IMKInputController {
         }
         // Nothing is looked up while no page is used
         let url = Self.diagnosticConfiguration.enables(.externalInformationPanel)
+            && !isTypingInMapWebTrial
             ? JavaScriptExtensionConfiguration.externalInformationURL(project: "")
                 .flatMap { try? SearchURLTemplate($0).url(for: candidate) }
             : nil

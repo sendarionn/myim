@@ -7,6 +7,7 @@ enum InputSourceMenuBuilder {
     /// back
     static func make(
         panels: [(feature: MyIMFeatureShortcut, selector: Selector)],
+        openMapWebTrial: Selector,
         openSettings: Selector
     ) -> NSMenu {
         let menu = NSMenu()
@@ -26,6 +27,9 @@ enum InputSourceMenuBuilder {
             item.keyEquivalentModifierMask = shortcut.modifiers
             menu.addItem(item)
         }
+        // Only for the trial of Issue #110, so without a shortcut
+        menu.addItem(.separator())
+        menu.addItem(item(title: "Googleマップ（検証）", selector: openMapWebTrial))
         return menu
     }
 
