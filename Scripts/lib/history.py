@@ -17,7 +17,7 @@ DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?)\s*|$)")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 PROTECTED_FILES = {
-    "AGENTS.md", "CLAUDE.md", "DESIGN.md", "MISCELLANEOUS.md",
+    "AGENTS.md", "CLAUDE.md", "DESIGN.md", "WRITING.md", "ENGINEERING.md", "MISCELLANEOUS.md",
     "Package.swift", "Package.resolved",
 }
 PROTECTED_DIRECTORIES = {

@@ -3,20 +3,25 @@
 # 開発方針
 
 - 実装前に、要望の本質的な目的を満たせるか確認する
-- 認証、配布、外部サービスの制約を含め、継続運用が現実的か確認してから方式を決める
-- 技術的に実装可能でも目的を満たさない場合は、実装前に制約と代替案を提示する
-- 入力文字列と出力書式を定義する機能はJavaScript拡張として実装する
-- UI、認証、外部データ取得、OS連携はSwift側で実装する
-- 同じ候補生成処理をSwiftとJavaScriptへ重複実装しない
+- 方式の選定、SwiftとJavaScriptの分担などの技術方針は`ENGINEERING.md`に従う
 
 # ドキュメントの参照
 
-| 場面 | 参照先 |
-| --- | --- |
-| UIまたはユーザー操作の新規実装・変更 | `DESIGN.md`（設計原則に従う） |
-| 入力変換や候補生成・候補順に関する変更 | `MISCELLANEOUS.md`（既存仕様を確認する） |
-| 過去の実装意図や修正経緯の調査 | `HISTORY.md`および関連コミット |
+| 場面 | 固有の文書 | 共通の指針 |
+| --- | --- | --- |
+| UIまたはユーザー操作の新規実装・変更 | `DESIGN.md`（設計原則に従う） | `docs/DESIGN.md` |
+| 画面の文言や文書の作成・変更 | `WRITING.md`（文言の原則に従う） | `docs/WRITING.md` |
+| 技術選定、実装方法、互換性、保守性の判断 | `ENGINEERING.md`（技術方針に従う） | `docs/ENGINEERING.md` |
+| 入力変換や候補生成・候補順に関する変更 | `MISCELLANEOUS.md`（既存仕様を確認する） | なし |
+| 過去の実装意図や修正経緯の調査 | `HISTORY.md`および関連コミット | なし |
 
+- 共通の指針は、agent-tasksリポジトリの`docs/`以下を正本とする
+  - agent-tasksから依頼された作業では、依頼とともに渡された全文を使う
+  - 直接作業する場合は、同じ親ディレクトリの`agent-tasks/docs/`など、実際に参照できる最新版を読む
+  - 取得できない場合は、該当する判断を進めずに報告する
+  - 内容を推測せず、このリポジトリへ複製しない
+- 判断の優先順位は、ユーザーの明示的な指示、固有の文書、共通の指針の順とする
+  - 共通の指針を、権限、承認、必須検証などの作業規則を変える根拠にしない
 - ドキュメントと現行実装が矛盾する場合は、意図された仕様を確認し、根拠なく一方を正しいものとして扱わない
 - 仕様や設計原則を変更した場合は、対応するドキュメントも更新する（`README.md`は除く）
 
@@ -68,7 +73,7 @@
 | --- | --- |
 | ディレクトリ | `Sources/`、`Tests/`、`Scripts/`、`macOS/`、`packaging/`、`ChromeExtension/`、`Patches/`、`.githooks/`、`.github/` |
 | パッケージ | `Package.swift`、`Package.resolved` |
-| 文書 | `AGENTS.md`、`CLAUDE.md`、`DESIGN.md`、`MISCELLANEOUS.md`、`docs/`以下のMarkdown |
+| 文書 | `AGENTS.md`、`CLAUDE.md`、`DESIGN.md`、`WRITING.md`、`ENGINEERING.md`、`MISCELLANEOUS.md`、`docs/`以下のMarkdown |
 
 ```mermaid
 flowchart TD

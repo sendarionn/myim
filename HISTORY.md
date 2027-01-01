@@ -4903,6 +4903,23 @@
   - 取り除いた後の版での復元、再変換、VS Codeで原文を変えずに終了すること
 - 自動テストは追加も実行もしていない
 
+### 開発指針の文書を責務ごとに再整理
+
+- 画面の文言の原則を`WRITING.md`、技術選定と実装方法の方針を`ENGINEERING.md`に分け、`AGENTS.md`を作業時の入口として整理した
+  - 設計、文言、技術の規則が`AGENTS.md`と`DESIGN.md`に混在し、agent-tasksの共通3指針との対応が分かりにくかったため
+- `AGENTS.md`に、場面ごとの固有の文書と共通の指針、共通の指針の正本、取得できない場合の扱い、優先順位を記載した
+- `AGENTS.md`から、方式の選定、SwiftとJavaScriptの分担、候補生成の重複禁止を`ENGINEERING.md`へ移した
+- `DESIGN.md`から、次の実装方針を`ENGINEERING.md`へ移し、利用者から見える結果は`DESIGN.md`に残した
+  - 他のプロセスの待機、Accessibilityの問い合わせ、再試行の上限
+  - 副次情報の非同期取得と結果の照合、候補パネルの更新手順
+  - 特定のアプリに依存する再変換の処理を加えない方針、Coreへの判断の分離と実機確認
+- `DESIGN.md`から、文言の書き方と省略記号の規則を`WRITING.md`へ移した
+  - 文言の表示と確認の要否、支援技術への情報提供は`DESIGN.md`に残した
+- `WRITING.md`と`ENGINEERING.md`を、`Scripts/lib/history.py`と`AGENTS.md`の履歴を要求する対象に加えた
+- アプリのソース、機能、画面の文言、`README.md`は変更していない
+- 差分で移動元と移動先を照合し、規則の欠落がないことと、`./Scripts/verify-history.sh --working-tree`の成功を確認した
+  - 自動テスト、ステージ後の履歴検証、実機での確認は行っていない
+
 ## 更新方針
 
 - 実装・仕様・開発手順の変更は、日本時間の日付を取得する `Scripts/update-history.sh` で記録する
