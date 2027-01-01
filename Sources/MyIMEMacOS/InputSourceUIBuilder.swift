@@ -7,7 +7,6 @@ enum InputSourceMenuBuilder {
     /// back
     static func make(
         panels: [(feature: MyIMFeatureShortcut, selector: Selector)],
-        openMapKit: Selector,
         openSettings: Selector
     ) -> NSMenu {
         let menu = NSMenu()
@@ -27,9 +26,6 @@ enum InputSourceMenuBuilder {
             item.keyEquivalentModifierMask = shortcut.modifiers
             menu.addItem(item)
         }
-        // Kept while Google Maps is tried in daily use, so without a shortcut
-        menu.addItem(.separator())
-        menu.addItem(item(title: "地図（MapKit）", selector: openMapKit))
         return menu
     }
 

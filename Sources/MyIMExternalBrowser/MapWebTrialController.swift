@@ -129,7 +129,6 @@ private final class GoogleMapsPanelChannel: @unchecked Sendable {
 /// the panel closes
 final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
     WKNavigationDelegate, WKUIDelegate {
-    private static let size = NSSize(width: 400, height: 400)
     private static let barHeight: CGFloat = 28
     private static let pageZoom: CGFloat = 0.7
     /// Maps changes its URL some time after an operation, without loading a
@@ -142,7 +141,7 @@ final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
     private var panel: GoogleMapsWindow?
     private var webView: GoogleMapsWebView!
     private let insertButton = NSButton()
-    private let failureView = NSStackView()
+    private let failureLabel = NSTextField(labelWithString: "読み込み失敗")
     private var observations: [NSKeyValueObservation] = []
     private var settlesAt: TimeInterval = 0
     private var settleTimer: Timer?
@@ -194,7 +193,7 @@ final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
 
     private func makePanel(_ opening: GoogleMapsPanel.Opening) -> GoogleMapsWindow {
         let panel = GoogleMapsWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
+            contentRect: NSRect(origin: .zero, size: GoogleMapsPanel.size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -244,21 +243,11 @@ final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
         bar.spacing = 8
         bar.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
 
-        let failureLabel = NSTextField(labelWithString: "読み込み失敗")
         failureLabel.textColor = .secondaryLabelColor
-        let mapKitButton = NSButton(
-            title: "地図（MapKit）",
-            target: self,
-            action: #selector(openMapKit(_:))
-        )
-        failureView.orientation = .vertical
-        failureView.spacing = 8
-        failureView.addArrangedSubview(failureLabel)
-        failureView.addArrangedSubview(mapKitButton)
-        failureView.isHidden = true
+        failureLabel.isHidden = true
 
-        let root = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        for view in [bar, webView, failureView] as [NSView] {
+        let root = NSView(frame: NSRect(origin: .zero, size: GoogleMapsPanel.size))
+        for view in [bar, webView, failureLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -271,13 +260,13 @@ final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
             webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            failureView.centerXAnchor.constraint(equalTo: webView.centerXAnchor),
-            failureView.centerYAnchor.constraint(equalTo: webView.centerYAnchor)
+            failureLabel.centerXAnchor.constraint(equalTo: webView.centerXAnchor),
+            failureLabel.centerYAnchor.constraint(equalTo: webView.centerYAnchor)
         ])
         panel.contentView = root
         panel.page = webView
         panel.initialFirstResponder = webView
-        panel.setContentSize(Self.size)
+        panel.setContentSize(GoogleMapsPanel.size)
         panel.setFrameOrigin(NSPoint(x: opening.originX, y: opening.originY))
         return panel
     }
@@ -341,11 +330,6 @@ final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
             action: .insertURL,
             url: url.absoluteString
         ))
-    }
-
-    @objc private func openMapKit(_ sender: Any?) {
-        guard let opening else { return }
-        finish(GoogleMapsPanel.Result(session: opening.session, action: .openMapKit))
     }
 
     private func finish(_ result: GoogleMapsPanel.Result) {
@@ -429,7 +413,7 @@ final class GoogleMapsPanelController: NSObject, NSApplicationDelegate,
         guard !isClosing else { return }
         hasFailed = true
         webView.isHidden = true
-        failureView.isHidden = false
+        failureLabel.isHidden = false
         // Esc no longer goes through the page
         panel?.makeFirstResponder(nil)
         updateInsertButton()

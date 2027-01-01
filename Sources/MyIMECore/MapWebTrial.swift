@@ -10,6 +10,8 @@ public enum GoogleMapsPanel {
     public static let bundleIdentifier =
         "io.github.sendarionn.myim.google-maps"
     public static let startURL = URL(string: "https://www.google.com/maps")!
+    /// The whole panel, which myim places and the panel's process shows
+    public static let size = CGSize(width: 400, height: 400)
 
     private static let mapsOnlyHosts: Set<String> = [
         "maps.google.com", "maps.google.co.jp"
@@ -80,7 +82,6 @@ public enum GoogleMapsPanel {
     public struct Result: Codable, Equatable, Sendable {
         public enum Action: String, Codable, Sendable {
             case insertURL
-            case openMapKit
         }
 
         public let session: UUID

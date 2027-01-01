@@ -7,8 +7,6 @@ final class InputPanelCoordinator {
     /// typed for it, which open beside it
     let dictionaryRegistrationPanel = CandidatePanelController()
     let bookmarkPanel = BookmarkPanelController()
-    /// Made when the map is first opened, so MapKit is not loaded before
-    lazy var map = MapPanelController()
     let candidateFilterPanel = CandidateFilterPanelController()
     /// Conversions of the text typed in the filter panel
     let candidateFilterDraft = CandidatePanelController()

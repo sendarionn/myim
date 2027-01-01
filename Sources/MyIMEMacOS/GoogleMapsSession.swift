@@ -8,11 +8,6 @@ import MyIMECore
 /// The URL is kept only from the panel's button until the original input is
 /// back, for a limited time. Used only on the main thread
 final class GoogleMapsSession {
-    enum Purpose {
-        case insertURL(String)
-        case openMapKit
-    }
-
     enum Attempt {
         /// The original input is not back, or not yet as it was
         case waiting
@@ -21,8 +16,8 @@ final class GoogleMapsSession {
     }
 
     struct Actions {
-        /// Looks once whether the original input can take the purpose
-        let attempt: (GoogleMapsSession, Purpose) -> Attempt
+        /// Looks once whether the original input can take the URL
+        let attempt: (GoogleMapsSession, String) -> Attempt
         /// After a click in the original application
         let isUnchanged: (GoogleMapsSession) -> Bool
         /// Called once; the URL is there when it was to be inserted and
@@ -45,7 +40,8 @@ final class GoogleMapsSession {
     private let id = UUID()
     private let actions: Actions
     private var process: GoogleMapsPanelProcess?
-    private var purpose: Purpose?
+    /// The URL to insert, from the panel's button on
+    private var returningURL: String?
     private var hasEnded = false
     private var returnTimer: Timer?
     private var applicationObserver: NSObjectProtocol?
@@ -76,7 +72,7 @@ final class GoogleMapsSession {
             session: id,
             origin: InputPanelPositioning.placement(
                 anchorFrame: anchorFrame,
-                panelSize: MapPanelController.size
+                panelSize: GoogleMapsPanel.size
             ).frame.origin,
             returnProcess: applicationProcess,
             shortcut: GoogleMapsPanel.Shortcut(
@@ -95,48 +91,32 @@ final class GoogleMapsSession {
     /// The original input was changed or left. Before the button is pressed
     /// this only closes the panel
     func invalidate() {
-        if case let .insertURL(url) = purpose {
-            end(failedURL: url)
-        } else {
-            end()
-        }
-    }
-
-    /// Closes the panel and opens the MapKit panel in the original input
-    func returnForMapKit() {
-        guard !hasEnded, purpose == nil else { return }
-        beginReturn(.openMapKit)
-        process?.close()
+        end(failedURL: returningURL)
     }
 
     // MARK: The panel
 
     /// Only the first result of this very opening counts
     private func receive(_ result: GoogleMapsPanel.Result) {
-        guard !hasEnded, purpose == nil, result.session == id else { return }
-        switch result.action {
-        case .insertURL:
-            guard let url = result.mapsURL else {
-                NSSound.beep()
-                end()
-                return
-            }
-            beginReturn(.insertURL(url))
-        case .openMapKit:
-            beginReturn(.openMapKit)
+        guard !hasEnded, returningURL == nil, result.session == id else { return }
+        guard let url = result.mapsURL else {
+            NSSound.beep()
+            end()
+            return
         }
+        beginReturn(inserting: url)
     }
 
     private func panelEnded(failed: Bool) {
-        guard !hasEnded, purpose == nil else { return }
+        guard !hasEnded, returningURL == nil else { return }
         if failed { NSSound.beep() }
         end()
     }
 
     // MARK: Back to the original input
 
-    private func beginReturn(_ purpose: Purpose) {
-        self.purpose = purpose
+    private func beginReturn(inserting url: String) {
+        returningURL = url
         let deadline = ProcessInfo.processInfo.systemUptime + Self.returnTime
         returnTimer = Timer.scheduledTimer(
             withTimeInterval: Self.returnInterval,
@@ -147,22 +127,17 @@ final class GoogleMapsSession {
     }
 
     private func tryReturn(until deadline: TimeInterval) {
-        guard !hasEnded, let purpose else { return }
-        switch actions.attempt(self, purpose) {
+        guard !hasEnded, let returningURL else { return }
+        switch actions.attempt(self, returningURL) {
         case .waiting:
-            if ProcessInfo.processInfo.systemUptime >= deadline { giveUp() }
+            if ProcessInfo.processInfo.systemUptime >= deadline { invalidate() }
         case .refused:
-            giveUp()
+            invalidate()
         case let .ready(perform):
             // Ended first, so it can be done only once
             end()
             perform()
         }
-    }
-
-    private func giveUp() {
-        if case .openMapKit = purpose { NSSound.beep() }
-        invalidate()
     }
 
     // MARK: Changes of the original input
@@ -192,11 +167,11 @@ final class GoogleMapsSession {
 
     /// The panel's own clicks come here too, and are told by the window
     private func clicked(at point: NSPoint) {
-        guard !hasEnded, purpose == nil,
+        guard !hasEnded, returningURL == nil,
               Self.windowOwner(at: point) == applicationProcess else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.clickSettleTime) {
             [weak self] in
-            guard let self, !self.hasEnded, self.purpose == nil,
+            guard let self, !self.hasEnded, self.returningURL == nil,
                   !self.actions.isUnchanged(self) else { return }
             self.invalidate()
         }
@@ -217,7 +192,7 @@ final class GoogleMapsSession {
     private func end(failedURL: String? = nil) {
         guard !hasEnded else { return }
         hasEnded = true
-        purpose = nil
+        returningURL = nil
         returnTimer?.invalidate()
         returnTimer = nil
         if let applicationObserver {
