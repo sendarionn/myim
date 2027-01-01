@@ -21,7 +21,7 @@ public enum GoogleMapsPanel {
     ]
 
     /// An HTTPS page of Google Maps, which the panel may show and whose URL
-    /// may be inserted. Only the host and the first part of the path are
+    /// may be inserted if `isInsertable`. Only the host and the first part of the path are
     /// looked at; what the rest means is not public
     public static func isMapsPage(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
@@ -31,6 +31,65 @@ public enum GoogleMapsPanel {
         if mapsOnlyHosts.contains(host) { return true }
         return sharedHosts.contains(host)
             && (url.path == "/maps" || url.path.hasPrefix("/maps/"))
+    }
+
+    /// A page of Google Maps whose URL carries nothing of a sign-in
+    public static func isInsertable(_ url: URL) -> Bool {
+        guard isMapsPage(url), !url.path.hasPrefix("/accounts"),
+              let components = URLComponents(
+                url: url,
+                resolvingAgainstBaseURL: false
+              ) else { return false }
+        var parameters = components.queryItems ?? []
+        if let fragment = components.percentEncodedFragment {
+            guard let parsed = URLComponents(string: "?" + fragment) else {
+                return false
+            }
+            parameters += parsed.queryItems ?? []
+        }
+        return !parameters.contains {
+            signInParameters.contains($0.name.lowercased())
+        }
+    }
+
+    private static let signInParameters: Set<String> = [
+        "access_token", "auth", "code", "continue", "id_token", "osidt",
+        "sidt", "token"
+    ]
+
+    // MARK: Sign-in
+
+    /// The hosts that take over or drop the cookies of a sign-in just made
+    /// on accounts.google.com, and the only paths used for it
+    private static let signInRelayPaths: [String: Set<String>] = [
+        "accounts.youtube.com": ["/accounts/SetSID", "/accounts/Logout2"],
+        "accounts.google.co.jp": ["/accounts/SetSID", "/accounts/Logout2"],
+        "www.google.com": ["/accounts/Logout2"],
+        "www.google.co.jp": ["/accounts/Logout2"]
+    ]
+
+    /// A page of Google's own sign-in or sign-out, which the panel may show
+    /// once the user has asked for it. Its URL is never inserted. The pages
+    /// of OAuth are left out, as Google forbids them in an embedded browser
+    public static func isSignInPage(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        if let paths = signInRelayPaths[host] { return paths.contains(url.path) }
+        guard host == "accounts.google.com" else { return false }
+        let path = url.path.lowercased()
+        let flow = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name.lowercased() == "flowname" }?.value
+        return !path.hasPrefix("/o/") && !path.hasPrefix("/gsi/")
+            && !path.contains("oauth")
+            && flow?.lowercased().contains("oauth") != true
+    }
+
+    /// The page on which Google tells that it does not let this browser
+    /// sign in
+    public static func isSignInRejection(_ url: URL) -> Bool {
+        isSignInPage(url) && url.path.hasSuffix("/signin/rejected")
     }
 
     // MARK: Messages
@@ -99,7 +158,7 @@ public enum GoogleMapsPanel {
             guard action == .insertURL, let url,
                   let parsed = URL(string: url),
                   parsed.absoluteString == url,
-                  GoogleMapsPanel.isMapsPage(parsed) else { return nil }
+                  GoogleMapsPanel.isInsertable(parsed) else { return nil }
             return url
         }
     }

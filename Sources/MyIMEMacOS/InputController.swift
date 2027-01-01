@@ -646,7 +646,8 @@ final class InputController: IMKInputController {
 
         if SecureInputDetector.isEnabled {
             if timeSelectionSession.isActive { clearTimeSelection() }
-            Self.googleMapsSession?.invalidate()
+            // A password typed in the panel's own page leaves it open
+            if !isTypingInGoogleMaps { Self.googleMapsSession?.invalidate() }
             beginSecureInputPassthroughIfNeeded(client: sender)
             return false
         }
