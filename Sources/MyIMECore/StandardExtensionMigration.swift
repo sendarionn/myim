@@ -15,6 +15,7 @@ public enum StandardExtensionMigration {
         settings: StandardFeatureSettings,
         fileManager: FileManager = .default
     ) throws -> DefaultExtensionInstallReport {
+        settings.unifyDateTimeFormats()
         let report = try DefaultExtensionInstaller.installIfNeeded(
             from: sourceDirectory,
             into: destinationDirectory,
@@ -120,10 +121,11 @@ public enum StandardExtensionMigration {
 
     // MARK: Formats
 
-    /// The lists earlier versions of `datetime.js` had written in them
+    /// The lists earlier versions of `datetime.js` had written in them; its
+    /// times were those of the current time
     private static let formatLists: [
         (name: String, kind: StandardFeatureSettings.FormatKind)
-    ] = [("dateFormats", .date), ("timeFormats", .currentTime)]
+    ] = [("dateFormats", .date), ("timeFormats", .time)]
 
     private static func carryOverFormats(
         in lines: [String],
@@ -138,10 +140,16 @@ public enum StandardExtensionMigration {
         for list in formatLists {
             guard let formats = local.formats[list.name],
                   formats != original.formats[list.name] else { continue }
-            let saved = settings.formats(list.kind)
+            // Joined with the formats of the other uses, which were not in
+            // the file
+            let former = list.kind == .date
+                ? FormerDateTimeFormats(date: formats)
+                : FormerDateTimeFormats(currentTime: formats)
             guard isUsable(formats, as: list.kind),
-                  saved == nil || saved == formats else { return false }
-            changes.append((list.kind, formats))
+                  let unified = former.unified()[list.kind] else { return false }
+            let saved = settings.formats(list.kind)
+            guard saved == nil || saved == unified else { return false }
+            changes.append((list.kind, unified))
         }
         for (kind, formats) in changes {
             settings.setFormats(formats, for: kind)
@@ -177,7 +185,7 @@ public enum StandardExtensionMigration {
         return (formats, rest)
     }
 
-    /// Whether the settings give the same candidates as the list did
+    /// Whether the settings still give the candidates the list did
     private static func isUsable(
         _ formats: [String],
         as kind: StandardFeatureSettings.FormatKind

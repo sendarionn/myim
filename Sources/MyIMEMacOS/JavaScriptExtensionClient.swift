@@ -419,24 +419,64 @@ actor JavaScriptExtensionClient {
         of kind: StandardFeatureSettings.FormatKind,
         formats: [String]? = nil
     ) async -> [FormatPreview]? {
+        await formatCandidates(
+            of: kind,
+            settings: formats.map { [kind.rawValue: $0] } ?? [:],
+            functionName: "formatPreviews"
+        )?.compactMap { candidate in
+            candidate.label.map {
+                FormatPreview(format: $0, example: candidate.value)
+            }
+        }
+    }
+
+    /// Takes the formats of whole ranges left from before out of the
+    /// settings when the scripts give the same candidates without them.
+    /// Without an answer they stay until this is done again
+    func removeReproducedFormerFormats() async {
+        for kind in StandardFeatureSettings.FormatKind.allCases
+        where kind.isFormer {
+            let settings = Self.formatSettings
+            guard settings[kind.rawValue] != nil,
+                  let reproduced = await formatCandidates(
+                    of: kind,
+                    settings: settings,
+                    functionName: "reproducedFormats"
+                  )?.compactMap(\.label),
+                  !reproduced.isEmpty else { continue }
+            // On the main thread, where the settings are edited
+            await MainActor.run {
+                // Edited meanwhile, the formats may not be given any more
+                guard Self.formatSettings == settings else { return }
+                StandardFeatureSettings().setFormats(
+                    settings[kind.rawValue]?.filter {
+                        !reproduced.contains($0)
+                    },
+                    for: kind
+                )
+            }
+        }
+    }
+
+    private func formatCandidates(
+        of kind: StandardFeatureSettings.FormatKind,
+        settings: [String: [String]],
+        functionName: String
+    ) async -> [JavaScriptExtensionCandidate]? {
         guard let directory = Self.builtInExtensionDirectory else { return nil }
         let input = switch kind {
-        case .date, .currentTime, .dateRange: "calendar"
-        case .time, .timeRange: "time"
+        case .date, .time, .formerDateRange: "calendar"
+        case .separator, .formerTimeRange: "time"
         case .era: "gengou"
         }
         return await respond(
             to: input,
             timestamp: Date(),
-            settings: formats.map { [kind.rawValue: $0] } ?? [:],
+            settings: settings,
             parameters: ["kind": kind.rawValue],
-            functionName: "formatPreviews",
+            functionName: functionName,
             standardDirectory: directory
-        )?.candidates.compactMap { candidate in
-            candidate.label.map {
-                FormatPreview(format: $0, example: candidate.value)
-            }
-        }
+        )?.candidates
     }
 
     private func candidates(

@@ -19,6 +19,10 @@ while let line = readLine() {
     var statuses: [JavaScriptExtensionStatus] = []
     var seen = Set<JavaScriptExtensionCandidate>()
     let disabledFileNames = Set(request.disabledFileNames)
+    // The formats kept in the settings, and ranges with each separator, can
+    // be more than are taken from the other scripts
+    let dateTimeFileNames: Set<String> = ["datetime.js", "time.js", "gengou.js"]
+    var otherCandidateCount = 0
 
     // A script takes the place of the one of the same name in an earlier
     // directory, as an edited standard script does; all run in the order of
@@ -116,9 +120,12 @@ while let line = readLine() {
             let maximumLength = request.functionName == "bookmarkFormats"
                 ? 4096
                 : 256
+            let isDateTime = dateTimeFileNames.contains(fileName)
             if !trimmed.isEmpty, trimmed.count <= maximumLength,
-               seen.insert(normalized).inserted, candidates.count < 32 {
+               seen.insert(normalized).inserted,
+               isDateTime ? candidates.count < 1024 : otherCandidateCount < 32 {
                 candidates.append(normalized)
+                if !isDateTime { otherCandidateCount += 1 }
             }
         }
         statuses.append(.init(fileName: fileName, state: .ready))

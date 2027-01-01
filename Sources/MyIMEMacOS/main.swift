@@ -80,6 +80,8 @@ passwordInputSourceRecovery.start()
 MainThreadStallMonitor.shared.start()
 BrowserActivePageMonitor.shared.start()
 MyIMFeatureShortcut.removeRetiredSettings()
+// With a host of its own, so that the candidates do not wait for it
+Task { await JavaScriptExtensionClient().removeReproducedFormerFormats() }
 SelectionServiceShortcutStore.setDefaultOnce()
 MainActor.assumeIsolated { DefaultExtensionUpdatePrompter.shared.start() }
 

@@ -17,39 +17,68 @@ struct DateTimeSettingsView: View {
                 fileNames: ["datetime.js", "time.js", "gengou.js"],
                 releaseFocus: releaseFocus
             )
-            ForEach(Kind.allCases) { section($0) }
+            Section {
+                list(of: .time)
+            } header: {
+                Text("時刻")
+            }
+            Section {
+                list(of: .date)
+            } header: {
+                Text("日付")
+            }
+            Section {
+                list(of: .era)
+            } header: {
+                Text("元号")
+            }
+            Section {
+                list(of: .separator)
+            } header: {
+                Text("区切り")
+            }
+            // Shown only while there are any
+            if Self.formerKinds.contains(where: { model.isCustomized($0) }) {
+                Section {
+                    ForEach(Self.formerKinds) { rows(of: $0) }
+                } header: {
+                    Text("以前の範囲の書式")
+                }
+            }
         }
         .formStyle(.grouped)
     }
 
-    private func section(_ kind: Kind) -> some View {
-        Section {
-            if model.rows[kind] == nil, model.unavailableKinds.contains(kind) {
-                SettingsActionRow(
-                    title: "書式の読み込み失敗",
-                    action: "再読み込み",
-                    perform: model.refresh
-                )
-            }
-            ForEach(model.rows[kind] ?? []) { row($0, of: kind) }
-            HStack {
-                Button("追加") { focusedRow = model.add(to: kind) }
-                    .disabled(!model.canAdd(kind))
-                    .accessibilityLabel("\(title(of: kind))の書式を追加")
-                Spacer()
-                if model.isCustomized(kind) {
-                    Button("デフォルトに戻す") {
-                        releaseFocus()
-                        model.reset(kind)
-                    }
-                    .accessibilityLabel("\(title(of: kind))の書式をデフォルトに戻す")
+    private static let formerKinds = Kind.allCases.filter(\.isFormer)
+
+    @ViewBuilder
+    private func list(of kind: Kind) -> some View {
+        rows(of: kind)
+        HStack {
+            Button("追加") { focusedRow = model.add(to: kind) }
+                .disabled(!model.canAdd(kind))
+                .accessibilityLabel("\(name(of: kind))を追加")
+            Spacer()
+            if model.isCustomized(kind) {
+                Button("デフォルトに戻す") {
+                    releaseFocus()
+                    model.reset(kind)
                 }
+                .accessibilityLabel("\(name(of: kind))をデフォルトに戻す")
             }
-        } header: {
-            Text(title(of: kind))
-        } footer: {
-            Text(symbols(of: kind)).foregroundColor(.secondary)
         }
+    }
+
+    @ViewBuilder
+    private func rows(of kind: Kind) -> some View {
+        if model.rows[kind] == nil, model.unavailableKinds.contains(kind) {
+            SettingsActionRow(
+                title: "\(name(of: kind))の読み込み失敗",
+                action: "再読み込み",
+                perform: model.refresh
+            )
+        }
+        ForEach(model.rows[kind] ?? []) { row($0, of: kind) }
     }
 
     private func row(
@@ -65,7 +94,7 @@ struct DateTimeSettingsView: View {
             .textFieldStyle(.roundedBorder)
             .focused($focusedRow, equals: row.id)
             .frame(maxWidth: .infinity)
-            .accessibilityLabel("\(title(of: kind))の書式")
+            .accessibilityLabel(name(of: kind))
             Text(row.error ?? row.example ?? "")
                 .foregroundColor(row.error == nil ? .secondary : .red)
                 .lineLimit(1)
@@ -85,31 +114,14 @@ struct DateTimeSettingsView: View {
         }
     }
 
-    private func title(of kind: Kind) -> String {
+    private func name(of kind: Kind) -> String {
         switch kind {
-        case .date: "日付"
-        case .currentTime: "現在時刻"
-        case .time: "時刻"
-        case .dateRange: "日付期間"
-        case .timeRange: "時間帯"
-        case .era: "元号"
-        }
-    }
-
-    private func symbols(of kind: Kind) -> String {
-        switch kind {
-        case .date:
-            "年 YYYY・YY、月 MM・M、日 DD・D、曜日 E"
-        case .currentTime:
-            "時 HH・H、分 mm・m、秒 ss・s"
-        case .time:
-            "時 HH・H、分 mm・m、「半」は30分だけ、分なしは正時だけ"
-        case .dateRange:
-            "日付と同じ記号、同じ単位の2回目から終了日"
-        case .timeRange:
-            "時刻と同じ記号、同じ単位の2回目から終了時刻"
-        case .era:
-            "元号 G、略称 A、年 YY・Y"
+        case .date: "日付の書式"
+        case .era: "元号の書式"
+        case .time: "時刻の書式"
+        case .separator: "区切り"
+        case .formerDateRange: "以前の日付期間の書式"
+        case .formerTimeRange: "以前の時間帯の書式"
         }
     }
 }

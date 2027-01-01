@@ -3,10 +3,12 @@
 // @myim-prefix 1
 // @myim-prefix 2
 
-// The formats without a setting. `HH` and `H` are the hour, `mm` and `m` the
-// minute. One with 半 is offered at 30 minutes only, and one without the
-// minute on the hour only
+// The formats without a setting, used for a time and for each end of a range.
+// `HH` and `H` are the hour, `mm` and `m` the minute. One with 半 is offered
+// at 30 minutes only, and one without the minute on the hour only.
+// Scripts share nothing: these two are the same as in `datetime.js`
 const defaultTimeFormats = ["H時m分", "HH:mm", "H時半"]
+const defaultRangeSeparators = ["〜", "から"]
 // What the selection history keeps of the formats above; others are kept as
 // they are written
 const timeFormatIDs = {
@@ -60,10 +62,17 @@ function timeFormats(context, minute) {
   const offered = function(format) {
     return isOffered(format, minute)
   }
-  const formats = configuredFormats(context, "timeFormats", defaultTimeFormats)
-    .filter(isTimeFormat)
-    .filter(offered)
+  const formats = clockFormats(context).filter(offered)
   return formats.length ? formats : defaultTimeFormats.filter(offered)
+}
+
+// Without the formats only the current time can fill in, as nothing but the
+// hour and minute is known here
+function clockFormats(context) {
+  return configuredFormats(context, "timeFormats", defaultTimeFormats)
+    .filter(function(format) {
+      return isTimeFormat(format) && !/YY|M|D|E|s/.test(format)
+    })
 }
 
 function timeFormatID(format) {
@@ -102,13 +111,9 @@ function pad(value, length) {
   return String(value).padStart(length, "0")
 }
 
-// The formats offered for a range chosen on the clock's rail, given as
-// minutes from 0:00; the end may be 24:00. A format has the start and then
-// the end, which begins where a unit comes for the second time. Each end is
-// offered as a time is, so hours alone, such as 13〜14時, need both ends to
-// be so. Where only one end is at 30 minutes, 半 there is joined with 分 at
-// the other
-const defaultTimeRangeFormats = [
+// The formats of whole ranges that were the default ones, before those of a
+// time were used for each end
+const formerDefaultRangeFormats = [
   "H〜H時",
   "HからH時",
   "H時m分〜H時m分",
@@ -118,21 +123,20 @@ const defaultTimeRangeFormats = [
   "H時半からH時半",
   "H:mm〜H:mm"
 ]
-// What the selection history keeps of the formats with the same format of
-// the clock at both ends or the hours alone, also of those no longer among
-// the default ones; others are kept as they are written
-const rangeSeparators = [
+// What the selection history keeps of the ranges with the same format of the
+// clock at both ends or the hours alone; others are kept as they are written
+const separatorDefinitions = [
   { id: "wave", text: "〜" },
   { id: "hyphen", text: " - " },
   { id: "kara", text: "から" }
 ]
-const rangeFormatDefinitions = rangeSeparators.map(function(separator) {
+const rangeFormatDefinitions = separatorDefinitions.map(function(separator) {
   return {
     format: "H" + separator.text + "H時",
     id: "hour:" + separator.id
   }
-}).concat(...rangeSeparators.map(function(separator) {
-  return defaultTimeFormats.map(function(format) {
+}).concat(...separatorDefinitions.map(function(separator) {
+  return Object.keys(timeFormatIDs).map(function(format) {
     return {
       format: format + separator.text + format,
       id: timeFormatIDs[format] + ":" + separator.id
@@ -140,6 +144,10 @@ const rangeFormatDefinitions = rangeSeparators.map(function(separator) {
   })
 }))
 
+// The formats offered for a range chosen on the clock's rail, given as
+// minutes from 0:00; the end may be 24:00. Those of ranges left from before,
+// which cannot be set apart, come first, and then the formats of a time at
+// both ends with each separator
 function timeRangeFormats(context) {
   const parameters = context.parameters || {}
   const start = Number(parameters.start)
@@ -148,66 +156,99 @@ function timeRangeFormats(context) {
       start < 0 || start >= end || end > 24 * 60) {
     return []
   }
+  const separators = rangeSeparators(context)
   const results = rangeResults(
-    configuredFormats(context, "timeRangeFormats", defaultTimeRangeFormats),
+    context,
+    configuredFormats(context, "formerTimeRangeFormats", [])
+      .map(splitRangeFormat)
+      .filter(Boolean)
+      .concat(rangeDefinitions(clockFormats(context), separators, start, end)),
     start,
     end
   )
   return results.length
     ? results
-    : rangeResults(defaultTimeRangeFormats, start, end)
+    : rangeResults(
+      context,
+      rangeDefinitions(defaultTimeFormats, separators, start, end),
+      start,
+      end
+    )
 }
 
-function rangeResults(formats, start, end) {
-  const values = []
+function rangeSeparators(context) {
+  const separators = configuredFormats(
+    context,
+    "rangeSeparators",
+    defaultRangeSeparators
+  ).filter(function(separator) { return separator.trim() })
+  return separators.length ? separators : defaultRangeSeparators
+}
+
+// Of the formats giving the same text, the history goes to the first one
+// offered before the formats were shared, if any
+function rangeResults(context, definitions, start, end) {
+  const former = configuredFormats(
+    context,
+    "timeRangeFormats",
+    formerDefaultRangeFormats
+  )
+  const formats = new Map()
+  for (const parts of definitions) {
+    const value = formatRange(parts, start, end)
+    if (!value) continue
+    const format = formats.get(value)
+    if (format === undefined ||
+        (!former.includes(format) && former.includes(parts.format))) {
+      formats.set(value, parts.format)
+    }
+  }
+  return Array.from(formats, function(entry) {
+    return {
+      value: entry[0],
+      preferenceID: "time_ui:range:" + rangeFormatID(entry[1])
+    }
+  })
+}
+
+// The hours alone, such as 13〜14時, come first where a format writes the
+// hour with 時. Where only one end is at 30 minutes, 半 there is joined with
+// 分 at the other, after the format with 半
+function rangeDefinitions(clocks, separators, start, end) {
+  const startsAtHalf = start % 60 === 30
+  const isMixed = startsAtHalf !== (end % 60 === 30)
+  const minutes = clocks.filter(function(clock) {
+    return /m/.test(clock) && clock.includes("分") && !clock.includes("半")
+  })
+  const hours = clocks.map(function(clock) {
+    return (/^(HH?)時(?:mm?分)?$/.exec(clock) || [])[1]
+  }).filter(Boolean)
   const results = []
-  for (const format of withMixedFormats(formats, start, end)) {
-    const parts = splitRangeFormat(format)
-    const value = parts && formatRange(parts, start, end)
-    if (!value || values.indexOf(value) >= 0) continue
-    values.push(value)
-    results.push({
-      value: value,
-      preferenceID: "time_ui:range:" + rangeFormatID(format)
-    })
+  for (const separator of separators) {
+    for (const hour of hours) {
+      results.push(rangeDefinition(hour, separator, hour + "時"))
+    }
+  }
+  for (const separator of separators) {
+    for (const clock of clocks) {
+      results.push(rangeDefinition(clock, separator, clock))
+      if (!isMixed || !clock.includes("半")) continue
+      for (const minute of minutes) {
+        results.push(startsAtHalf
+          ? rangeDefinition(clock, separator, minute)
+          : rangeDefinition(minute, separator, clock))
+      }
+    }
   }
   return results
 }
 
-// Where only one end is at 30 minutes, each format with 半 at both ends is
-// followed by the ones with 半 at that end alone, made with the formats with
-// 分 that have the same separator. Their IDs are those of the same formats
-// when set by the user
-function withMixedFormats(formats, start, end) {
-  const startsAtHalf = start % 60 === 30
-  if (startsAtHalf === (end % 60 === 30)) return formats
-  const repeated = formats.map(repeatedClockFormat)
-  const minutes = repeated.filter(function(parts) {
-    return parts && /m/.test(parts.clock) && parts.clock.includes("分") &&
-      !parts.clock.includes("半")
-  })
-  return [].concat(...formats.map(function(format, index) {
-    const half = repeated[index]
-    if (!half || !half.clock.includes("半")) return [format]
-    const mixed = minutes.filter(function(minute) {
-      return minute.separator === half.separator
-    }).map(function(minute) {
-      return startsAtHalf
-        ? half.clock + half.separator + minute.clock
-        : minute.clock + half.separator + half.clock
-    }).filter(function(format) { return !formats.includes(format) })
-    return [format].concat(mixed)
-  }))
-}
-
-// The format of the clock both ends take and the separator between them, or
-// null where the ends differ
-function repeatedClockFormat(format) {
-  const parts = splitRangeFormat(format)
-  if (!parts || !parts.start.startsWith(parts.end)) return null
+function rangeDefinition(start, separator, end) {
   return {
-    clock: parts.end,
-    separator: parts.start.slice(parts.end.length)
+    format: start + separator + end,
+    start: start,
+    separator: separator,
+    end: end
   }
 }
 
@@ -218,6 +259,8 @@ function rangeFormatID(format) {
   return definition ? definition.id : "format:" + format
 }
 
+// A format of a whole range. The end begins where a unit comes for the
+// second time; null without one
 function splitRangeFormat(format) {
   if (!isTimeFormat(format)) return null
   const units = {}
@@ -225,7 +268,9 @@ function splitRangeFormat(format) {
     const unit = match[0][0]
     if (units[unit]) {
       return {
+        format: format,
         start: format.slice(0, match.index),
+        separator: "",
         end: format.slice(match.index)
       }
     }
@@ -244,29 +289,84 @@ function formatRange(parts, start, end) {
        (!/H/.test(parts.start) || !/H/.test(parts.end)))) {
     return null
   }
-  return formatClock(parts.start, startHour, start % 60) +
+  return formatClock(parts.start, startHour, start % 60) + parts.separator +
     formatClock(parts.end, endHour, end % 60)
 }
 
-// An example of each usable format, for the settings
+// Every pair of these minutes within an hour and into the next one, as the
+// formats offered and the text they give depend on both ends
+const comparedRanges = [].concat(...[8, 9, 10].map(function(hour) {
+  const minutes = [0, 5, 30, 45]
+  return [].concat(...minutes.map(function(start) {
+    return minutes.concat(minutes.map(function(end) { return end + 60 }))
+      .filter(function(end) { return end > start })
+      .map(function(end) { return [hour * 60 + start, hour * 60 + end] })
+  }))
+}))
+
+// The formats of whole ranges left from before that the formats of a time
+// and the separators set now give as well: the same text with the same
+// selection history wherever one is offered. With 半 at one end and 分 at the
+// other, 30 minutes at both ends are left out of this, as they are written
+// alike there
+function reproducedFormats(context) {
+  const kind = (context.parameters || {}).kind
+  if (kind !== "formerTimeRangeFormats") return []
+  const clocks = clockFormats(context)
+  const separators = rangeSeparators(context)
+  const formers = configuredFormats(context, kind, [])
+    .map(splitRangeFormat)
+    .filter(Boolean)
+  const mixed = rangeDefinitions(clocks, separators, 30, 60)
+    .concat(rangeDefinitions(clocks, separators, 0, 30))
+    .map(function(parts) { return parts.format })
+  const reproduced = new Set()
+  const others = new Set()
+  for (const [start, end] of comparedRanges) {
+    const preferences = function(definitions) {
+      return new Map(rangeResults(context, definitions, start, end)
+        .map(function(result) { return [result.value, result.preferenceID] }))
+    }
+    const shared = rangeDefinitions(clocks, separators, start, end)
+    const sharedIDs = preferences(shared)
+    const currentIDs = preferences(formers.concat(shared))
+    const isHalfAtBoth = start % 60 === 30 && end % 60 === 30
+    for (const parts of formers) {
+      const value = formatRange(parts, start, end)
+      if (!value || (isHalfAtBoth && mixed.includes(parts.format))) continue
+      const isSame = sharedIDs.get(value) === currentIDs.get(value)
+      ;(isSame ? reproduced : others).add(parts.format)
+    }
+  }
+  return Array.from(reproduced)
+    .filter(function(format) { return !others.has(format) })
+    .map(function(format) { return { value: format, label: format } })
+}
+
+// An example of each usable separator and format of a whole range, for the
+// settings;the one of a time is in `datetime.js`, which knows all its units
 function formatPreviews(context) {
   const kind = (context.parameters || {}).kind
-  if (kind === "timeFormats") {
-    return configuredFormats(context, kind, defaultTimeFormats)
-      .filter(isTimeFormat)
-      .map(function(format) {
-        const minute = [5, 0, 30].find(function(minute) {
-          return isOffered(format, minute)
-        })
-        return { value: formatClock(format, 9, minute), label: format }
+  if (kind === "rangeSeparators") {
+    return configuredFormats(context, kind, defaultRangeSeparators)
+      .filter(function(separator) { return separator.trim() })
+      .map(function(separator) {
+        return {
+          value: formatRange(
+            rangeDefinition("HH:mm", separator, "HH:mm"),
+            570,
+            705
+          ),
+          label: separator
+        }
       })
   }
-  if (kind === "timeRangeFormats") {
+  if (kind === "formerTimeRangeFormats") {
     const ranges = [
       [540, 600], [570, 645], [555, 630], [570, 630],
       [540, 630], [570, 600], [540, 555]
     ]
-    return configuredFormats(context, kind, defaultTimeRangeFormats)
+    return configuredFormats(context, kind, [])
       .map(function(format) {
         const parts = splitRangeFormat(format)
         const range = parts && ranges.find(function(range) {

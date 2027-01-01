@@ -69,6 +69,7 @@ enum MyIMFeatureShortcut: String, CaseIterable {
             UserDefaults.standard.removeObject(forKey: $0)
         }
         JavaScriptExtensionClient.migrateExternalInformationPanelSetting()
+        StandardFeatureSettings().unifyDateTimeFormats()
         InputFeatureSettings().removeRetiredSettings()
     }
 

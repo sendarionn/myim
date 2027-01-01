@@ -1,8 +1,9 @@
 import Foundation
 import MyIMECore
 
-/// The formats of dates, times and eras. What is typed is saved as soon as
-/// the scripts can use it; until then the last usable one stays in effect
+/// The formats of dates, times and eras, and the separators of ranges. What
+/// is typed is saved as soon as the scripts can use it; until then the last
+/// usable one stays in effect
 final class DateTimeFormatSettingsModel: ObservableObject {
     typealias Kind = StandardFeatureSettings.FormatKind
 
@@ -43,6 +44,14 @@ final class DateTimeFormatSettingsModel: ObservableObject {
 
     @MainActor
     private func load(_ kind: Kind) async {
+        if kind.isFormer {
+            defaultFormats[kind] = []
+            guard !savedFormats(kind).isEmpty else {
+                if rows[kind]?.isEmpty == false { rows[kind] = [] }
+                unavailableKinds.remove(kind)
+                return
+            }
+        }
         if defaultFormats[kind] == nil {
             guard let defaults = await client.formatPreviews(of: kind),
                   !defaults.isEmpty else {
@@ -91,7 +100,7 @@ final class DateTimeFormatSettingsModel: ObservableObject {
 
     /// One format always stays, as there would be nothing to choose from
     func canDelete(_ row: Row, of kind: Kind) -> Bool {
-        row.saved == nil
+        kind.isFormer || row.saved == nil
             || (rows[kind] ?? []).filter { $0.saved != nil }.count > 1
     }
 
@@ -129,7 +138,10 @@ final class DateTimeFormatSettingsModel: ObservableObject {
         checks.removeValue(forKey: id)?.cancel()
         rows[kind]?[index].draft = draft
         rows[kind]?[index].example = nil
-        let format = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The spaces around a separator are part of it
+        let format = kind == .separator
+            ? draft
+            : draft.trimmingCharacters(in: .whitespacesAndNewlines)
         rows[kind]?[index].error = localError(format, of: id, in: kind)
         guard rows[kind]?[index].error == nil else { return }
         checks[id] = Task { @MainActor [weak self] in
@@ -157,7 +169,9 @@ final class DateTimeFormatSettingsModel: ObservableObject {
         of id: UUID,
         in kind: Kind
     ) -> String? {
-        if format.isEmpty { return "未入力" }
+        if format.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "未入力"
+        }
         if format.count > StandardFeatureSettings.maximumFormatLength {
             return "\(StandardFeatureSettings.maximumFormatLength)文字以内"
         }
