@@ -56,9 +56,7 @@ function candidates(context) {
     )
   }
   if (enteredDate) {
-    return format(enteredDate, dateFormats).filter(function(candidate) {
-      return candidate !== context.input
-    })
+    return enteredDateFormats(context, enteredDate)
   }
   if (Object.prototype.hasOwnProperty.call(dayOffsets, input)) {
     now.setDate(now.getDate() + dayOffsets[input])
@@ -162,6 +160,31 @@ function parseEnteredDate(input, now) {
     return null
   }
   return date
+}
+
+// The formats set for dates, without the text given itself
+function enteredDateFormats(context, date) {
+  return format(
+    date,
+    configuredFormats(context, "dateFormats", defaultDateFormats)
+  ).filter(function(candidate) {
+    return candidate !== context.input
+  })
+}
+
+// Selected text that is a date: the date as it is typed, without a weekday,
+// marked by its `id`, and then its other formats. Empty for any other text
+function dateReconversion(context) {
+  const text = context.input
+  const weekday = /^(\d{1,2}\/\d{1,2})\(([日月火水木金土])\)$/.exec(text)
+  const input = weekday ? weekday[1] : text
+  const date = parseEnteredDate(input, new Date(context.timestamp))
+  if (!date || (weekday && format(date, ["E"])[0] !== weekday[2])) {
+    return []
+  }
+  return [{ value: input, id: "input" }].concat(
+    enteredDateFormats(context, date)
+  )
 }
 
 function format(date, formats) {

@@ -35,6 +35,14 @@ actor JavaScriptExtensionClient {
         let example: String
     }
 
+    /// Selected text that is a date
+    struct DateReconversion: Sendable {
+        /// The date as it is typed, which its formats are learned for
+        let input: String
+        /// The other formats of the date, without the selected text
+        let formats: [String]
+    }
+
     private static let disabledFileNamesDefaultsKey =
         "DisabledJavaScriptExtensionFileNames"
     private static let logger = Logger(
@@ -326,6 +334,35 @@ actor JavaScriptExtensionClient {
                 preferenceID: $0.preferenceID
             )
         }
+    }
+
+    /// Keeps text that cannot be a date from waiting for `datetime.js`,
+    /// which alone decides whether it is one
+    nonisolated static func canBeDate(_ text: String) -> Bool {
+        text.count <= "YYYY/MM/DD".count
+            && text.first.map { $0.isASCII && $0.isNumber } == true
+    }
+
+    /// The date `datetime.js` reads in selected text, nil for any other
+    /// text. Only the bundled scripts are given the text, never the user's
+    func dateReconversion(of text: String) async -> DateReconversion? {
+        guard Self.isEnabled(fileName: "datetime.js"),
+              let directory = Self.builtInExtensionDirectory,
+              let candidates = await respond(
+                to: text,
+                timestamp: Date(),
+                settings: Self.formatSettings,
+                parameters: nil,
+                functionName: "dateReconversion",
+                standardDirectory: directory
+              )?.candidates,
+              let input = candidates.first, input.id == "input" else {
+            return nil
+        }
+        return DateReconversion(
+            input: input.value,
+            formats: candidates.dropFirst().map(\.value)
+        )
     }
 
     func timeCandidates(hour: Int, minute: Int) async -> [TimeFormatCandidate] {

@@ -2853,7 +2853,8 @@ final class InputController: IMKInputController {
               application.processIdentifier
                 != ProcessInfo.processInfo.processIdentifier else {
             guard let inputMethodText else { return false }
-            return beginReconversion(of: inputMethodText, client: sender)
+            startReconversion(of: inputMethodText, client: sender)
+            return true
         }
         let generation = selectionReconversionGeneration
         // A key typed meanwhile ends the check, as it ends the copy
@@ -2881,7 +2882,7 @@ final class InputController: IMKInputController {
                       self.selectedText(from: client) == text else {
                     return
                 }
-                _ = self.beginReconversion(of: text, client: client)
+                self.startReconversion(of: text, client: client)
             case .clipboard:
                 Self.lifecycleLogger.notice(
                     "reconversion selection read through the clipboard"
@@ -3391,6 +3392,97 @@ final class InputController: IMKInputController {
         }
     }
 
+    /// A date is offered in its other formats, and any other text goes on
+    /// to its readings. The document is not touched while the formats are
+    /// made, and only the same selection is reconverted then
+    private func startReconversion(of text: String, client sender: Any) {
+        guard JavaScriptExtensionClient.canBeDate(text) else {
+            _ = beginReconversion(of: text, client: sender)
+            return
+        }
+        let range = (sender as? IMKTextInput)?.selectedRange()
+        readDate(in: text) { [weak self] isCurrent, date in
+            guard isCurrent, let self else { return }
+            let client = self.activeInputClient ?? sender
+            guard self.inputBuffer.isEmpty,
+                  self.reconversionOriginal == nil,
+                  (client as? IMKTextInput)?.selectedRange() == range,
+                  self.selectedText(from: client) == text else { return }
+            if let date {
+                self.beginDateReconversion(date, original: text, client: client)
+            } else {
+                _ = self.beginReconversion(of: text, client: client)
+            }
+        }
+    }
+
+    /// Reads selected text as a date; `isCurrent` is false when what ends
+    /// reading the selection, such as a key, came before the answer
+    private func readDate(
+        in text: String,
+        completion: @escaping (
+            _ isCurrent: Bool,
+            _ date: JavaScriptExtensionClient.DateReconversion?
+        ) -> Void
+    ) {
+        guard !SecureInputDetector.isEnabled,
+              let snapshot = currentInputSessionSnapshot() else {
+            completion(false, nil)
+            return
+        }
+        let generation = selectionReconversionGeneration
+        isReadingSelectionForReconversion = true
+        Task { @MainActor [weak self] in
+            let date = await Self.javaScriptExtensionClient
+                .dateReconversion(of: text)
+            guard let self,
+                  self.selectionReconversionGeneration == generation else {
+                completion(false, nil)
+                return
+            }
+            self.isReadingSelectionForReconversion = false
+            let isCurrent = !SecureInputDetector.isEnabled
+                && self.acceptsAsyncResult(
+                    snapshot,
+                    source: "dateReconversion",
+                    sender: self.client()
+                )
+            completion(isCurrent, isCurrent ? date : nil)
+        }
+    }
+
+    /// Ordered and learned as the formats of the same date typed are
+    private func dateReconversionCandidates(
+        for date: JavaScriptExtensionClient.DateReconversion
+    ) -> [Candidate] {
+        CandidateRecencyOrderer.ordered(
+            date.formats,
+            ranks: candidateSelectionRanks(for: date.input)
+        ).map {
+            Candidate(
+                storageText: $0,
+                source: .javaScriptExtension,
+                reading: date.input
+            )
+        }
+    }
+
+    private func beginDateReconversion(
+        _ date: JavaScriptExtensionClient.DateReconversion,
+        original: String,
+        client sender: Any
+    ) {
+        let candidates = dateReconversionCandidates(for: date)
+        guard !candidates.isEmpty else { return }
+        dismissNextInputCandidates(clearMarkedTextIn: nil)
+        reconversionOriginal = original
+        replaceInputBuffer(date.input, cursorPosition: date.input.count)
+        selectedCandidateIndex = nil
+        setMarkedText(original, in: sender, selectionOffset: original.count)
+        replaceCurrentCandidates(with: candidates)
+        _ = selectCandidate(index: 0, client: sender)
+    }
+
     private func beginReconversion(of candidate: String, client sender: Any) -> Bool {
         let start = ReconversionReadingChoice.start(
             readings: reconversionReadings(for: candidate)
@@ -3648,20 +3740,56 @@ final class InputController: IMKInputController {
         }
     }
 
-    /// Offers the inputs of the copied text, or its candidates when it has
-    /// one input, in the candidate panel with its keys taken
+    /// A date is read first, as in a reconversion marked in the document
     private func showClipboardReconversion(
         _ route: SelectionBracketClipboardRoute,
         client sender: Any
     ) {
         let original = route.selectedText
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard JavaScriptExtensionClient.canBeDate(original) else {
+            showClipboardReconversion(
+                route,
+                original: original,
+                date: nil,
+                client: sender
+            )
+            return
+        }
+        // A click ends the route while the date is read too
+        route.onCancelledByClick = { [weak self] in
+            self?.finishClipboardReconversion()
+        }
+        readDate(in: original) { [weak self] isCurrent, date in
+            guard isCurrent, let self else {
+                route.cancel()
+                return
+            }
+            self.showClipboardReconversion(
+                route,
+                original: original,
+                date: date,
+                client: self.activeInputClient ?? sender
+            )
+        }
+    }
+
+    /// Offers the formats of a date, the inputs of any other copied text,
+    /// or its candidates when it has one input, in the candidate panel with
+    /// its keys taken
+    private func showClipboardReconversion(
+        _ route: SelectionBracketClipboardRoute,
+        original: String,
+        date: JavaScriptExtensionClient.DateReconversion?,
+        client sender: Any
+    ) {
+        let dateCandidates = date.map { dateReconversionCandidates(for: $0) } ?? []
         // A selection over several lines is not one word to reconvert
-        let readings = original.contains(where: \.isNewline)
+        let readings = date != nil || original.contains(where: \.isNewline)
             ? []
             : reconversionReadings(for: original)
         let start = ReconversionReadingChoice.start(readings: readings)
-        guard start != .none,
+        guard start != .none || !dateCandidates.isEmpty,
               inputBuffer.isEmpty,
               reconversionOriginal == nil else {
             route.cancel()
@@ -3693,11 +3821,23 @@ final class InputController: IMKInputController {
             self?.finishClipboardReconversion()
         }
         clipboardReconversionPreview.start(route: route, text: route.selectedText)
+        if let date {
+            showClipboardReconversionCandidates(
+                dateCandidates,
+                for: date.input,
+                client: sender
+            )
+            return
+        }
         switch start {
         case .none:
             finishClipboardReconversion()
         case let .reconvert(reading):
-            showClipboardReconversionCandidates(for: reading, client: sender)
+            showClipboardReconversionCandidates(
+                clipboardReconversionCandidates(for: reading),
+                for: reading,
+                client: sender
+            )
         case let .choose(choice):
             session.readingChoice = choice
             showClipboardReconversionPanel(client: sender)
@@ -3720,11 +3860,11 @@ final class InputController: IMKInputController {
     }
 
     private func showClipboardReconversionCandidates(
+        _ candidates: [Candidate],
         for reading: String,
         client sender: Any
     ) {
         guard let session = clipboardReconversion else { return }
-        let candidates = clipboardReconversionCandidates(for: reading)
         guard !candidates.isEmpty else {
             finishClipboardReconversion()
             NSSound.beep()
@@ -3839,7 +3979,11 @@ final class InputController: IMKInputController {
             offset = 1
         case .apply:
             if let reading = session.readingChoice?.selectedReading {
-                showClipboardReconversionCandidates(for: reading, client: sender)
+                showClipboardReconversionCandidates(
+                    clipboardReconversionCandidates(for: reading),
+                    for: reading,
+                    client: sender
+                )
             } else {
                 commitClipboardReconversion()
             }
