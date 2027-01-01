@@ -79,6 +79,22 @@ public struct Candidate: Equatable, Sendable {
     public private(set) var origins: [CandidateOrigin]
     public let priority: Int?
     public let contextualMetadata: [String: String]
+    /// The text a reconversion began from, listed first in it
+    public private(set) var isReconversionOriginal = false
+    /// Shown and committed as it is, without the changes a dictionary
+    /// value takes, such as leaving out 〜
+    private let keepsText: Bool
+
+    /// The text a reconversion began from where no candidate commits it. No
+    /// source made it, so it has no reading and nothing is learned of it
+    public init(keepingReconversionOriginal text: String) {
+        storageText = text
+        origins = []
+        priority = nil
+        contextualMetadata = [:]
+        isReconversionOriginal = true
+        keepsText = true
+    }
 
     public init(
         storageText: String,
@@ -104,21 +120,54 @@ public struct Candidate: Equatable, Sendable {
         )]
         self.priority = priority
         self.contextualMetadata = contextualMetadata
+        keepsText = false
     }
 
     public var displayText: String {
-        DictionaryCandidateRepresentation.display(from: storageText)
+        keepsText
+            ? storageText
+            : DictionaryCandidateRepresentation.display(from: storageText)
     }
 
     public var commitText: String {
-        DictionaryCandidateRepresentation.value(from: storageText)
+        keepsText
+            ? storageText
+            : DictionaryCandidateRepresentation.value(from: storageText)
     }
 
     public func commitText(appendingConversionSuffix suffix: String) -> String {
-        if hasAttribute(.replacesWholeConversionUnit) {
+        if keepsText || hasAttribute(.replacesWholeConversionUnit) {
             return commitText
         }
         return commitText + suffix
+    }
+
+    /// Kept only for the reconversion, as nothing generated it
+    public var isKeptReconversionOriginal: Bool {
+        isReconversionOriginal && origins.isEmpty
+    }
+
+    /// The candidates of a reconversion with the text it began from first:
+    /// the candidate shown and committed as exactly that text, with what is
+    /// known of it, or one kept for it. The others stay in their order
+    public static func listing(
+        reconversionOriginal text: String,
+        firstIn candidates: [Candidate],
+        conversionSuffix: String = ""
+    ) -> [Candidate] {
+        var result = candidates
+        let index = candidates.firstIndex {
+            // By UTF-16 units, as `String` also takes other forms of a
+            // character as the same
+            !$0.hasDistinctCommitText
+                && $0.commitText(appendingConversionSuffix: conversionSuffix)
+                    .utf16.elementsEqual(text.utf16)
+        }
+        var original = index.map { result.remove(at: $0) }
+            ?? Candidate(keepingReconversionOriginal: text)
+        original.isReconversionOriginal = true
+        result.insert(original, at: 0)
+        return result
     }
 
     public var hasDistinctCommitText: Bool {

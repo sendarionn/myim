@@ -2,6 +2,13 @@ import AppKit
 import InputMethodKit
 import MyIMECore
 
+/// The text a reconversion began from, listed first among the candidates of
+/// the input it is converted from and not once that input is edited
+struct ListedReconversionOriginal {
+    let text: String
+    let input: String
+}
+
 /// The conversion committed last and where in the document it went, kept
 /// only in memory so its candidates can be opened again
 ///
@@ -16,6 +23,8 @@ final class RecentCommit {
         let skkComposition: SKKComposition?
         let candidates: CandidateSession
         let fuzzyCandidates: FuzzyCandidateSession
+        /// Where it was a reconversion, the text listed first in it
+        let listedOriginal: ListedReconversionOriginal?
     }
 
     /// The text looked at before the committed one, in UTF-16 units

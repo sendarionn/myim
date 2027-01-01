@@ -26,12 +26,18 @@ public struct CandidateSession: Equatable, Sendable {
         selection.reset()
     }
 
+    /// `reconversionOriginal` is listed first once there are candidates to
+    /// choose from, and stays there when later ones leave none
     public mutating func replace(
         with candidates: [Candidate],
         input: String,
-        reading: String
+        reading: String,
+        reconversionOriginal: String? = nil,
+        conversionSuffix: String = ""
     ) {
-        let selectedText = selectedCandidate?.storageText
+        let selected = selectedCandidate
+        let listedOriginal = (unfilteredCandidates ?? selection.values)
+            .contains(where: \.isReconversionOriginal)
         let byText = Dictionary(
             candidates.map { ($0.storageText, $0) },
             uniquingKeysWith: { first, second in
@@ -54,11 +60,23 @@ public struct CandidateSession: Equatable, Sendable {
             orderedTexts.remove(at: index)
             orderedTexts.insert("ー", at: 0)
         }
-        selection.values = orderedTexts.compactMap { byText[$0] }
-        if let selectedText {
-            selection.selectedIndex = selection.values.firstIndex {
-                $0.storageText == selectedText
-            }
+        var values = orderedTexts.compactMap { byText[$0] }
+        if let reconversionOriginal, listedOriginal || !values.isEmpty {
+            values = Candidate.listing(
+                reconversionOriginal: reconversionOriginal,
+                firstIn: values,
+                conversionSuffix: conversionSuffix
+            )
+        }
+        selection.values = values
+        if let selected {
+            // A kept original can have the same text as another candidate
+            // that commits something else
+            selection.selectedIndex = values.firstIndex {
+                $0.isReconversionOriginal == selected.isReconversionOriginal
+                    && ($0.isReconversionOriginal
+                        || $0.storageText == selected.storageText)
+            } ?? values.firstIndex { $0.storageText == selected.storageText }
         } else if selection.selectedIndex != nil {
             selection.selectedIndex = nil
         }
@@ -83,13 +101,12 @@ public struct CandidateSession: Equatable, Sendable {
 
     public mutating func applyFilteredTexts(_ texts: [String]) {
         guard let unfilteredCandidates else { return }
-        let byText = Dictionary(
-            unfilteredCandidates.map { ($0.storageText, $0) },
-            uniquingKeysWith: { first, second in
-                first.mergingOrigins(from: second)
-            }
-        )
-        selection.values = texts.compactMap { byText[$0] }
+        // A kept original and another candidate of the same text stay two
+        var byText = Dictionary(grouping: unfilteredCandidates, by: \.storageText)
+        selection.values = texts.compactMap { text in
+            guard byText[text]?.isEmpty == false else { return nil }
+            return byText[text]?.removeFirst()
+        }
         selection.selectedIndex = nil
     }
 

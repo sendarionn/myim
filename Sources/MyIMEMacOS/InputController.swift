@@ -129,9 +129,11 @@ final class InputController: IMKInputController {
         didSet {
             if reconversionOriginal == nil {
                 reopenedCommit = nil
+                listedReconversionOriginal = nil
             }
         }
     }
+    private var listedReconversionOriginal: ListedReconversionOriginal?
     /// The commit whose candidates are open again, while
     /// `reconversionOriginal` is its text
     private var reopenedCommit: RecentCommit?
@@ -2056,7 +2058,8 @@ final class InputController: IMKInputController {
             Self.lifecycleLogger.notice(
                 "suppressed transient system commit bufferLength=\(self.inputBuffer.count, privacy: .public)"
             )
-            updateMarkedText(in: sender)
+            // Text being reconverted stays marked as it is, not as its input
+            if reconversionOriginal == nil { updateMarkedText(in: sender) }
             return
         }
 
@@ -2566,7 +2569,10 @@ final class InputController: IMKInputController {
                         readingCount: snapshot.entries.count
                     )
                     if !inputBuffer.isEmpty, let inputClient = client() {
-                        selectedCandidateIndex = nil
+                        // A reconversion keeps what is marked selected
+                        if reconversionOriginal == nil {
+                            selectedCandidateIndex = nil
+                        }
                         previewWindow.hide()
                         refreshCandidates(client: inputClient)
                     }
@@ -2943,7 +2949,8 @@ final class InputController: IMKInputController {
             input: inputBuffer,
             skkComposition: skkComposition,
             candidates: candidates,
-            fuzzyCandidates: fuzzyCandidateSession
+            fuzzyCandidates: fuzzyCandidateSession,
+            listedOriginal: listedReconversionOriginal
         )
     }
 
@@ -3329,6 +3336,7 @@ final class InputController: IMKInputController {
         let conversion = commit.conversion
         reconversionOriginal = commit.text
         reopenedCommit = commit
+        listedReconversionOriginal = conversion.listedOriginal
         replaceInputBuffer(conversion.input, cursorPosition: conversion.input.count)
         skkComposition = conversion.skkComposition
         candidateSession = conversion.candidates
@@ -3462,7 +3470,8 @@ final class InputController: IMKInputController {
 
     /// Ordered and learned as the formats of the same value typed are, and
     /// those of a range as in the calendar and on the time rail: by the
-    /// fixed ID of the format, without the value
+    /// fixed ID of the format, without the value. The selected text is not
+    /// among them
     private func dateTimeReconversionCandidates(
         for dateTime: JavaScriptExtensionClient.DateTimeReconversion
     ) -> [Candidate] {
@@ -3548,12 +3557,27 @@ final class InputController: IMKInputController {
         guard !candidates.isEmpty else { return }
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         reconversionOriginal = original
-        let input = dateTime.input ?? original
-        replaceInputBuffer(input, cursorPosition: input.count)
-        selectedCandidateIndex = nil
-        setMarkedText(original, in: sender, selectionOffset: original.count)
+        beginReconversionCandidates(
+            of: original,
+            for: dateTime.input ?? original,
+            client: sender
+        )
         replaceCurrentCandidates(with: candidates)
         _ = selectCandidate(index: 0, client: sender)
+    }
+
+    /// Every reconversion marked in the document begins its candidates
+    /// here: the text stays marked as it was, and is the first of the
+    /// candidates then made for the input, to be selected first
+    private func beginReconversionCandidates(
+        of original: String,
+        for input: String,
+        client sender: Any
+    ) {
+        listedReconversionOriginal = .init(text: original, input: input)
+        replaceInputBuffer(input, cursorPosition: input.count)
+        selectedCandidateIndex = nil
+        setMarkedText(original, in: sender)
     }
 
     private func beginReconversion(of candidate: String, client sender: Any) -> Bool {
@@ -3570,7 +3594,7 @@ final class InputController: IMKInputController {
         case .none:
             return false
         case let .reconvert(reading):
-            return reconvert(reading: reading, client: sender)
+            return reconvert(candidate, reading: reading, client: sender)
         case let .choose(choice):
             beginReconversionReadingChoice(choice, original: candidate, client: sender)
             return true
@@ -3579,10 +3603,12 @@ final class InputController: IMKInputController {
 
     /// Converts the input chosen for the reconverted text, which stays
     /// marked in place of the selection until a candidate is committed
-    private func reconvert(reading: String, client sender: Any) -> Bool {
-        replaceInputBuffer(reading, cursorPosition: reading.count)
-        selectedCandidateIndex = nil
-        setMarkedText(reading, in: sender, selectionOffset: inputCursor)
+    private func reconvert(
+        _ original: String,
+        reading: String,
+        client sender: Any
+    ) -> Bool {
+        beginReconversionCandidates(of: original, for: reading, client: sender)
         refreshCandidates(client: sender)
         guard !currentCandidates.isEmpty else {
             restoreReconversionOriginal(client: sender)
@@ -3626,7 +3652,7 @@ final class InputController: IMKInputController {
         client sender: Any
     ) {
         reconversionReadingChoice = choice
-        setMarkedText(original, in: sender, selectionOffset: original.count)
+        setMarkedText(original, in: sender)
         showReconversionReadingChoice(client: sender)
     }
 
@@ -3717,11 +3743,12 @@ final class InputController: IMKInputController {
     }
 
     private func applyReconversionReadingChoice(client sender: Any) {
-        guard let reading = reconversionReadingChoice?.selectedReading else {
+        guard let reading = reconversionReadingChoice?.selectedReading,
+              let original = reconversionOriginal else {
             return
         }
         finishReconversionReadingChoice()
-        _ = reconvert(reading: reading, client: sender)
+        _ = reconvert(original, reading: reading, client: sender)
     }
 
     /// Ends the choice however the reconversion goes on or ends
@@ -3921,7 +3948,7 @@ final class InputController: IMKInputController {
     }
 
     /// The candidates converted from the input as a reconversion marked in
-    /// the document would offer them first
+    /// the document would offer them after the text itself
     private func clipboardReconversionCandidates(for reading: String) -> [Candidate] {
         reloadUserDictionaryFromDiskIfNeeded()
         let candidates = makeStandardConversionCandidateSource().candidates(for: .init(
@@ -3948,7 +3975,10 @@ final class InputController: IMKInputController {
         }
         session.readingChoice = nil
         session.reading = reading
-        session.candidates = candidates
+        session.candidates = Candidate.listing(
+            reconversionOriginal: session.original,
+            firstIn: candidates
+        )
         session.selectedIndex = 0
         showClipboardReconversionPanel(client: sender)
     }
@@ -4111,7 +4141,8 @@ final class InputController: IMKInputController {
     /// Pastes the candidate over the selection once the same selection is
     /// copied again in the same place; it is learned as a reconverted
     /// candidate is, only once the application has read what was pasted.
-    /// The same text as selected is learned without pasting
+    /// The same text as selected is not pasted, and is learned only where
+    /// it was generated
     private func commitClipboardReconversion() {
         guard let session = clipboardReconversion,
               session.candidates.indices.contains(session.selectedIndex) else {
@@ -4128,14 +4159,15 @@ final class InputController: IMKInputController {
         let learn = { [weak self] in
             guard let self else { return }
             self.recordCandidateSelectionForCurrentInput(candidate, reading: reading)
-            if !SecureInputDetector.isEnabled, !self.isTypingInGoogleMaps {
+            if !candidate.isKeptReconversionOriginal,
+               !SecureInputDetector.isEnabled, !self.isTypingInGoogleMaps {
                 Self.inputHistory.record(text: value)
             }
             // A reconversion replaces text already in the document, so no
             // next input is offered or learned after it
             self.nextInputCandidateCoordinator.breakSequence()
         }
-        guard value != session.original else {
+        guard !value.utf16.elementsEqual(session.original.utf16) else {
             route.cancel()
             learn()
             return
@@ -8220,18 +8252,24 @@ final class InputController: IMKInputController {
         let hadSelection = selectedCandidateIndex != nil
         // Emoji are left to the emoji panel, before the candidates are paged
         let presentedCandidates = EmojiSearchCandidateFilter.withoutEmoji(candidates)
+        let original = dictionaryRegistrationSession == nil
+            && listedReconversionOriginal?.input == conversionInput
+            ? listedReconversionOriginal?.text
+            : nil
         candidateSession.replace(
             with: presentedCandidates,
             input: conversionInput,
-            reading: conversionReading
+            reading: conversionReading,
+            reconversionOriginal: original,
+            conversionSuffix: original == nil ? "" : conversionSuffix
         )
         // A result arriving with the filter open is filtered too
         if isFilteringCandidates {
-            let selected = candidateSession.selectedCandidate?.storageText
+            let selected = candidateSession.selectedCandidate
             candidateSession.rebaseFiltering()
             applyCandidateFilterConditions()
             candidateSession.selectedIndex = selected.flatMap(
-                currentCandidates.firstIndex(of:)
+                currentCandidateModels.firstIndex(of:)
             )
         }
         if hadSelection {
@@ -9376,16 +9414,15 @@ final class InputController: IMKInputController {
               let url = try? template.url(for: candidate) else {
             return false
         }
-        // A generated date or time is learned only as its format
-        if let model = currentCandidateModels.indices.contains(
-            selectedCandidateIndex
-        ) ? currentCandidateModels[selectedCandidateIndex] : nil,
-           !model.allowsSelectionHistory {
+        let model = currentCandidateModels[selectedCandidateIndex]
+        // A generated date or time is learned only as its format, and text
+        // kept for a reconversion not at all
+        if !model.allowsSelectionHistory {
             recordCandidateSelectionForCurrentInput(model)
         } else {
             recordCandidateSelection(candidate)
         }
-        commit(candidateValueForCommit(candidate), to: sender)
+        commit(model.commitText, to: sender)
         NSWorkspace.shared.open(url)
         return true
     }
@@ -10308,8 +10345,12 @@ final class InputController: IMKInputController {
         )
         isInsertingCommittedText = false
         trace("insertText.complete", sender: sender, detail: "value=\(value)")
-        // Text typed into a protected field is not kept
-        if recordsInputHistory, !SecureInputDetector.isEnabled,
+        // Text typed into a protected field is not kept, nor is text left as
+        // it was by a reconversion that did not generate it
+        let leavesOriginal = value == reconversionOriginal
+            && candidateSession.selectedCandidate?
+                .isKeptReconversionOriginal == true
+        if recordsInputHistory, !leavesOriginal, !SecureInputDetector.isEnabled,
            !isTypingInGoogleMaps {
             Self.inputHistory.record(text: value)
         }
