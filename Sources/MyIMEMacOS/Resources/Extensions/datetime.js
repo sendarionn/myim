@@ -172,6 +172,11 @@ function parseEnteredDate(input, now) {
   } else {
     return null
   }
+  return validDate(year, month, day)
+}
+
+// Null for a day there is not
+function validDate(year, month, day) {
   const date = new Date(year, month - 1, day)
   if (date.getFullYear() !== year ||
       date.getMonth() !== month - 1 ||
@@ -191,19 +196,208 @@ function enteredDateFormats(context, date) {
   })
 }
 
-// Selected text that is a date: the date as it is typed, without a weekday,
-// marked by its `id`, and then its other formats. Empty for any other text
+// Selected text that is a date or a range of days, for its other formats.
+// The first element tells which: a date as it is typed, marked `input`, or
+// the range as it is, marked `range`. Empty for any other text, and for text
+// that can be read as more than one value
 function dateReconversion(context) {
   const text = context.input
-  const weekday = /^(\d{1,2}\/\d{1,2})\(([日月火水木金土])\)$/.exec(text)
-  const input = weekday ? weekday[1] : text
-  const date = parseEnteredDate(input, new Date(context.timestamp))
-  if (!date || (weekday && format(date, ["E"])[0] !== weekday[2])) {
+  const now = new Date(context.timestamp)
+  const days = withoutTimeFormats(context)
+  const dates = readDates(days, text, now)
+  const ranges = readDateRanges(days, text, now)
+  if (dates.length + ranges.length !== 1) {
     return []
   }
-  return [{ value: input, id: "input" }].concat(
-    enteredDateFormats(context, date)
+  if (dates.length) {
+    return [{ value: dates[0].input, id: "input" }].concat(
+      enteredDateFormats(days, dates[0].date)
+    )
+  }
+  const parameters = {
+    start: format(ranges[0].start, ["YYYY-MM-DD"])[0],
+    end: format(ranges[0].end, ["YYYY-MM-DD"])[0]
+  }
+  return [{ value: text, id: "range" }].concat(
+    calendarRangeFormats(Object.assign({}, days, { parameters: parameters }))
   )
+}
+
+// A selected day has no time of day, so the formats asking for one are
+// neither read nor offered
+function withoutTimeFormats(context) {
+  const isDayFormat = function(template) {
+    return isDateFormat(template) && !/[Hms]/.test(template)
+  }
+  return Object.assign({}, context, {
+    settings: Object.assign({}, context.settings, {
+      dateFormats: configuredFormats(context, "dateFormats", defaultDateFormats)
+        .filter(isDayFormat),
+      formerDateRangeFormats:
+        configuredFormats(context, "formerDateRangeFormats", [])
+          .filter(isDayFormat)
+    })
+  })
+}
+
+// Read in selected text whatever the settings are: the forms a date is typed
+// in and the formats that are or were the default ones
+const readDateFormats = [
+  "M/D", "MM/DD", "YYYY/M/D", "YYYY/MM/DD", "YYYYMMDD", "M/D(E)", "M月D日"
+]
+
+function readableDateFormats(context) {
+  return Array.from(new Set(readDateFormats.concat(
+    configuredFormats(context, "dateFormats", defaultDateFormats)
+  )))
+}
+
+// The dates the whole text can be, each with the input it is typed with
+function readDates(context, text, now) {
+  const dates = new Map()
+  const add = function(date, input) {
+    if (!dates.has(date.getTime())) {
+      dates.set(date.getTime(), { date: date, input: input })
+    }
+  }
+  const weekday = /^(\d{1,2}\/\d{1,2})\(([日月火水木金土])\)$/.exec(text)
+  const input = weekday ? weekday[1] : text
+  const entered = parseEnteredDate(input, now)
+  if (entered && (!weekday || format(entered, ["E"])[0] === weekday[2])) {
+    add(entered, input)
+  }
+  for (const configured of readableDateFormats(context)) {
+    const template = configured.trim()
+    for (const reading of readTemplate(template, text, 0)) {
+      const day = dayOf(reading.values)
+      // The century of a year in two digits is not known
+      if (reading.end !== text.length || !day.month || !day.day ||
+          (!day.year && /YY/.test(template))) {
+        continue
+      }
+      const date = validDate(
+        day.year || upcomingYear(day.month, day.day, now),
+        day.month,
+        day.day
+      )
+      if (date && format(date, [template])[0] === text) {
+        add(date, format(date, [day.year ? "YYYY/M/D" : "M/D"])[0])
+      }
+    }
+  }
+  return Array.from(dates.values())
+}
+
+// The ranges the whole text can be, only as `formatCalendarRange` writes them
+function readDateRanges(context, text, now) {
+  const separators = Array.from(new Set(
+    defaultRangeSeparators.concat(rangeSeparators(context))
+  )).filter(function(separator) { return text.includes(separator) })
+  const definitions = configuredFormats(context, "formerDateRangeFormats", [])
+    .concat(Object.keys(calendarRangeFormatIDs))
+    .map(calendarRangeDefinition)
+    .filter(Boolean)
+    .concat(calendarRangeDefinitions(readableDateFormats(context), separators))
+  const ranges = new Map()
+  for (const definition of definitions) {
+    for (const ends of [definition, definition.crossYear].filter(Boolean)) {
+      for (const first of readTemplate(ends.start.trimStart(), text, 0)) {
+        if (!text.startsWith(definition.separator, first.end)) {
+          continue
+        }
+        const position = first.end + definition.separator.length
+        for (const last of readTemplate(ends.end.trimEnd(), text, position)) {
+          const range = last.end === text.length && completedRange(
+            dayOf(first.values),
+            dayOf(last.values),
+            /YY/.test(ends.start + ends.end),
+            now
+          )
+          if (range &&
+              (formatCalendarRange(definition, range.start, range.end) || "")
+                .trim() === text) {
+            ranges.set(range.start.getTime() + "-" + range.end.getTime(), range)
+          }
+        }
+      }
+    }
+  }
+  return Array.from(ranges.values())
+}
+
+// A month or year written at one end only is the one of both; without any
+// year, each end is the upcoming day. Null where something is still missing
+function completedRange(first, last, writesYear, now) {
+  const startMonth = first.month || last.month
+  const endMonth = last.month || first.month
+  if (!startMonth || !first.day || !last.day ||
+      (writesYear && !first.year && !last.year)) {
+    return null
+  }
+  const start = validDate(
+    first.year || last.year || upcomingYear(startMonth, first.day, now),
+    startMonth,
+    first.day
+  )
+  const end = validDate(
+    last.year || first.year || upcomingYear(endMonth, last.day, now),
+    endMonth,
+    last.day
+  )
+  return start && end && start <= end ? { start: start, end: end } : null
+}
+
+function dayOf(values) {
+  return {
+    year: Number(values.YYYY),
+    month: Number(values.MM || values.M),
+    day: Number(values.DD || values.D)
+  }
+}
+
+// Every way the text from `position` on begins as `template` writes it: the
+// text of each token, and where it ends. At most two for each token of one
+// letter, as the same token is the same text throughout
+function readTemplate(template, text, position) {
+  let readings = [{ values: {}, end: position }]
+  template.split(/(YYYY|YY|MM|M|DD|D|E)/).forEach(function(part, index) {
+    const isToken = index % 2 === 1
+    readings = [].concat(...readings.map(function(reading) {
+      let parts = [part]
+      if (isToken) {
+        parts = reading.values[part]
+          ? [reading.values[part]]
+          : tokenTexts(part, text.slice(reading.end, reading.end + 4))
+      }
+      return parts.filter(function(value) {
+        return text.startsWith(value, reading.end)
+      }).map(function(value) {
+        return {
+          values: isToken
+            ? Object.assign({}, reading.values, { [part]: value })
+            : reading.values,
+          end: reading.end + value.length
+        }
+      })
+    }))
+  })
+  return readings
+}
+
+const tokenPatterns = {
+  YYYY: [/^\d{4}/],
+  YY: [/^\d{2}/],
+  MM: [/^\d{2}/],
+  M: [/^[1-9]/, /^[1-9]\d/],
+  DD: [/^\d{2}/],
+  D: [/^[1-9]/, /^[1-9]\d/],
+  E: [/^[日月火水木金土]/]
+}
+
+function tokenTexts(token, following) {
+  return tokenPatterns[token].map(function(pattern) {
+    return (pattern.exec(following) || [])[0]
+  }).filter(Boolean)
 }
 
 function format(date, formats) {
@@ -518,14 +712,5 @@ function parseCalendarDay(text) {
   if (!match) {
     return null
   }
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  const date = new Date(year, month - 1, day)
-  if (date.getFullYear() !== year ||
-      date.getMonth() !== month - 1 ||
-      date.getDate() !== day) {
-    return null
-  }
-  return date
+  return validDate(Number(match[1]), Number(match[2]), Number(match[3]))
 }

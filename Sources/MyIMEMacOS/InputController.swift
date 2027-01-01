@@ -903,6 +903,11 @@ final class InputController: IMKInputController {
             return true
         }
 
+        if isReconvertingRange,
+           let handled = handleRangeReconversionKey(event, client: sender) {
+            return handled
+        }
+
         if isDictionaryRegistrationShortcut(event),
            !inputBuffer.isEmpty {
             return beginDictionaryRegistration(client: sender)
@@ -3392,37 +3397,41 @@ final class InputController: IMKInputController {
         }
     }
 
-    /// A date is offered in its other formats, and any other text goes on
-    /// to its readings. The document is not touched while the formats are
-    /// made, and only the same selection is reconverted then
+    /// A date or time is offered in its other formats, and any other text
+    /// goes on to its readings. The document is not touched while the
+    /// formats are made, and only the same selection is reconverted then
     private func startReconversion(of text: String, client sender: Any) {
-        guard JavaScriptExtensionClient.canBeDate(text) else {
+        guard JavaScriptExtensionClient.canBeDateTime(text) else {
             _ = beginReconversion(of: text, client: sender)
             return
         }
         let range = (sender as? IMKTextInput)?.selectedRange()
-        readDate(in: text) { [weak self] isCurrent, date in
+        readDateTime(in: text) { [weak self] isCurrent, dateTime in
             guard isCurrent, let self else { return }
             let client = self.activeInputClient ?? sender
             guard self.inputBuffer.isEmpty,
                   self.reconversionOriginal == nil,
                   (client as? IMKTextInput)?.selectedRange() == range,
                   self.selectedText(from: client) == text else { return }
-            if let date {
-                self.beginDateReconversion(date, original: text, client: client)
+            if let dateTime {
+                self.beginDateTimeReconversion(
+                    dateTime,
+                    original: text,
+                    client: client
+                )
             } else {
                 _ = self.beginReconversion(of: text, client: client)
             }
         }
     }
 
-    /// Reads selected text as a date; `isCurrent` is false when what ends
-    /// reading the selection, such as a key, came before the answer
-    private func readDate(
+    /// Reads selected text as a date or time; `isCurrent` is false when what
+    /// ends reading the selection, such as a key, came before the answer
+    private func readDateTime(
         in text: String,
         completion: @escaping (
             _ isCurrent: Bool,
-            _ date: JavaScriptExtensionClient.DateReconversion?
+            _ dateTime: JavaScriptExtensionClient.DateTimeReconversion?
         ) -> Void
     ) {
         guard !SecureInputDetector.isEnabled,
@@ -3433,8 +3442,8 @@ final class InputController: IMKInputController {
         let generation = selectionReconversionGeneration
         isReadingSelectionForReconversion = true
         Task { @MainActor [weak self] in
-            let date = await Self.javaScriptExtensionClient
-                .dateReconversion(of: text)
+            let dateTime = await Self.javaScriptExtensionClient
+                .dateTimeReconversion(of: text)
             guard let self,
                   self.selectionReconversionGeneration == generation else {
                 completion(false, nil)
@@ -3444,39 +3453,103 @@ final class InputController: IMKInputController {
             let isCurrent = !SecureInputDetector.isEnabled
                 && self.acceptsAsyncResult(
                     snapshot,
-                    source: "dateReconversion",
+                    source: "dateTimeReconversion",
                     sender: self.client()
                 )
-            completion(isCurrent, isCurrent ? date : nil)
+            completion(isCurrent, isCurrent ? dateTime : nil)
         }
     }
 
-    /// Ordered and learned as the formats of the same date typed are
-    private func dateReconversionCandidates(
-        for date: JavaScriptExtensionClient.DateReconversion
+    /// Ordered and learned as the formats of the same value typed are, and
+    /// those of a range as in the calendar and on the time rail: by the
+    /// fixed ID of the format, without the value
+    private func dateTimeReconversionCandidates(
+        for dateTime: JavaScriptExtensionClient.DateTimeReconversion
     ) -> [Candidate] {
-        CandidateRecencyOrderer.ordered(
-            date.formats,
-            ranks: candidateSelectionRanks(for: date.input)
+        let formats = dateTime.formats
+        guard let input = dateTime.input else {
+            return CandidateRecencyOrderer.orderedIndices(
+                formats.map { $0.preferenceID ?? "" },
+                ranks: Self.diagnosticConfiguration.enables(.learning)
+                    ? candidateSelectionHistoryStore.snapshot.ranks
+                    : [:]
+            ).map { index in
+                Candidate(
+                    storageText: formats[index].value,
+                    source: .dateTime,
+                    attributes: [.replacesWholeConversionUnit],
+                    contextualMetadata: formats[index].preferenceID.map {
+                        [Candidate.dynamicPreferenceIDMetadataKey: $0]
+                    } ?? [:]
+                )
+            }
+        }
+        return CandidateRecencyOrderer.ordered(
+            formats.map(\.value),
+            ranks: candidateSelectionRanks(for: input)
         ).map {
             Candidate(
                 storageText: $0,
                 source: .javaScriptExtension,
-                reading: date.input
+                reading: input
             )
         }
     }
 
-    private func beginDateReconversion(
-        _ date: JavaScriptExtensionClient.DateReconversion,
+    /// The candidates are the formats of a selected range, also when they
+    /// are opened again; no ordinary conversion gives these IDs
+    private var isReconvertingRange: Bool {
+        guard reconversionOriginal != nil else { return false }
+        let candidates = candidateSession.unfilteredCandidates
+            ?? currentCandidateModels
+        return candidates.contains {
+            guard let id = $0.dynamicPreferenceID else { return false }
+            return id.hasPrefix("dynamic_calendar:range:")
+                || id.hasPrefix("time_ui:range:")
+        }
+    }
+
+    /// The text of a range was not typed, so it is not edited, converted or
+    /// committed as an input is, which would learn it and give it to the
+    /// user's extensions: the keys doing so put it back. Nil goes on with
+    /// the key
+    private func handleRangeReconversionKey(
+        _ event: NSEvent,
+        client sender: Any
+    ) -> Bool? {
+        if isDictionaryRegistrationShortcut(event) {
+            NSSound.beep()
+            return true
+        }
+        let hasSelection = selectedCandidateIndex != nil
+            || translationCandidateSession.selectedCandidate != nil
+        switch InputKey(keyCode: event.keyCode) {
+        case .delete, .inputFormFunction:
+            restoreReconversionOriginal(client: sender)
+            return true
+        case .returnKey, .space:
+            guard !hasSelection else { return nil }
+            restoreReconversionOriginal(client: sender)
+            return true
+        case .other:
+            if !hasSelection { restoreReconversionOriginal(client: sender) }
+            return nil
+        case .tab, .leftArrow, .rightArrow, .downArrow, .upArrow, .escape:
+            return nil
+        }
+    }
+
+    private func beginDateTimeReconversion(
+        _ dateTime: JavaScriptExtensionClient.DateTimeReconversion,
         original: String,
         client sender: Any
     ) {
-        let candidates = dateReconversionCandidates(for: date)
+        let candidates = dateTimeReconversionCandidates(for: dateTime)
         guard !candidates.isEmpty else { return }
         dismissNextInputCandidates(clearMarkedTextIn: nil)
         reconversionOriginal = original
-        replaceInputBuffer(date.input, cursorPosition: date.input.count)
+        let input = dateTime.input ?? original
+        replaceInputBuffer(input, cursorPosition: input.count)
         selectedCandidateIndex = nil
         setMarkedText(original, in: sender, selectionOffset: original.count)
         replaceCurrentCandidates(with: candidates)
@@ -3740,27 +3813,28 @@ final class InputController: IMKInputController {
         }
     }
 
-    /// A date is read first, as in a reconversion marked in the document
+    /// A date or time is read first, as in a reconversion marked in the
+    /// document
     private func showClipboardReconversion(
         _ route: SelectionBracketClipboardRoute,
         client sender: Any
     ) {
         let original = route.selectedText
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard JavaScriptExtensionClient.canBeDate(original) else {
+        guard JavaScriptExtensionClient.canBeDateTime(original) else {
             showClipboardReconversion(
                 route,
                 original: original,
-                date: nil,
+                dateTime: nil,
                 client: sender
             )
             return
         }
-        // A click ends the route while the date is read too
+        // A click ends the route while the text is read too
         route.onCancelledByClick = { [weak self] in
             self?.finishClipboardReconversion()
         }
-        readDate(in: original) { [weak self] isCurrent, date in
+        readDateTime(in: original) { [weak self] isCurrent, dateTime in
             guard isCurrent, let self else {
                 route.cancel()
                 return
@@ -3768,28 +3842,30 @@ final class InputController: IMKInputController {
             self.showClipboardReconversion(
                 route,
                 original: original,
-                date: date,
+                dateTime: dateTime,
                 client: self.activeInputClient ?? sender
             )
         }
     }
 
-    /// Offers the formats of a date, the inputs of any other copied text,
-    /// or its candidates when it has one input, in the candidate panel with
-    /// its keys taken
+    /// Offers the formats of a date or time, the inputs of any other copied
+    /// text, or its candidates when it has one input, in the candidate panel
+    /// with its keys taken
     private func showClipboardReconversion(
         _ route: SelectionBracketClipboardRoute,
         original: String,
-        date: JavaScriptExtensionClient.DateReconversion?,
+        dateTime: JavaScriptExtensionClient.DateTimeReconversion?,
         client sender: Any
     ) {
-        let dateCandidates = date.map { dateReconversionCandidates(for: $0) } ?? []
+        let dateTimeCandidates = dateTime.map {
+            dateTimeReconversionCandidates(for: $0)
+        } ?? []
         // A selection over several lines is not one word to reconvert
-        let readings = date != nil || original.contains(where: \.isNewline)
+        let readings = dateTime != nil || original.contains(where: \.isNewline)
             ? []
             : reconversionReadings(for: original)
         let start = ReconversionReadingChoice.start(readings: readings)
-        guard start != .none || !dateCandidates.isEmpty,
+        guard start != .none || !dateTimeCandidates.isEmpty,
               inputBuffer.isEmpty,
               reconversionOriginal == nil else {
             route.cancel()
@@ -3821,10 +3897,10 @@ final class InputController: IMKInputController {
             self?.finishClipboardReconversion()
         }
         clipboardReconversionPreview.start(route: route, text: route.selectedText)
-        if let date {
+        if let dateTime {
             showClipboardReconversionCandidates(
-                dateCandidates,
-                for: date.input,
+                dateTimeCandidates,
+                for: dateTime.input ?? original,
                 client: sender
             )
             return
@@ -7921,6 +7997,11 @@ final class InputController: IMKInputController {
                     "slow candidate refresh totalMs=\(Self.milliseconds(totalDuration), privacy: .public) reloadMs=\(Self.milliseconds(reloadDuration), privacy: .public) englishMs=\(Self.milliseconds(englishDuration), privacy: .public) sourceMs=\(Self.milliseconds(sourceDuration), privacy: .public) presentationMs=\(Self.milliseconds(presentationDuration), privacy: .public) candidateCount=\(self.currentCandidateModels.count, privacy: .public)"
                 )
             }
+        }
+        // The formats of a selected range are not made from the input
+        guard !isReconvertingRange else {
+            showPrimaryCandidatePanel(client: sender)
+            return
         }
         guard !inputBuffer.isEmpty else {
             if emojiWindow.isVisible {

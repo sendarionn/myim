@@ -87,6 +87,45 @@ function formatEra(format, era) {
   })
 }
 
+// Selected text, given as the parameter `text`, that is a year of an era, for
+// its other formats in the same era. The first element is the year as it is
+// typed, marked `input`. Empty for any other text, and for text that can be
+// read as more than one value
+function eraReconversion(context) {
+  const text = (context.parameters || {}).text || ""
+  const formats = new Set(defaultEraFormats.concat(eraFormats(context)))
+  const years = new Map()
+  for (const configured of formats) {
+    const format = configured.trim()
+    for (const era of eras) {
+      // What is written before the year tells where it begins
+      const head = formatEra(format.slice(0, format.indexOf("Y")), era)
+      if (!text.startsWith(head)) continue
+      const digits = (/^\d{1,4}/.exec(text.slice(head.length)) || [""])[0]
+      // The first year can be written without digits
+      const numbers = [1].concat(Array.from(digits, function(_, index) {
+        return Number(digits.slice(0, index + 1))
+      }))
+      for (const number of numbers) {
+        const year = era.baseYear + number
+        const read = year <= 9999 && erasOfYear(year).find(function(other) {
+          return other.symbol === era.symbol
+        })
+        if (read && formatEra(format, read) === text) {
+          years.set(year + era.symbol, { year: year, era: read })
+        }
+      }
+    }
+  }
+  if (years.size !== 1) return []
+  const only = Array.from(years.values())[0]
+  return [{ value: "nengou" + only.year, id: "input" }].concat(
+    eraFormats(context).map(function(format) {
+      return formatEra(format, only.era)
+    })
+  )
+}
+
 // An example of each usable format, for the settings
 function formatPreviews(context) {
   if ((context.parameters || {}).kind !== "eraFormats") return []

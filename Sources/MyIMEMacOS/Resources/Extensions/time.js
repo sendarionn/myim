@@ -293,6 +293,142 @@ function formatRange(parts, start, end) {
     formatClock(parts.end, endHour, end % 60)
 }
 
+// Read in selected text whatever the settings are: the formats that are or
+// were the default ones, and the hour alone
+const readTimeFormats = ["HH:mm", "H:mm", "H時m分", "H時半", "H時"]
+
+// Selected text, given as the parameter `text`, that is a time or a range of
+// times, for its other formats. The first element tells which: a time as it
+// is typed, marked `input`, or the range as it is, marked `range`. Empty for
+// any other text, and for text that can be read as more than one value
+function timeReconversion(context) {
+  const text = (context.parameters || {}).text || ""
+  const times = readTimes(context, text)
+  const ranges = readTimeRanges(context, text)
+  if (times.length + ranges.length !== 1) return []
+  if (times.length) {
+    const time = times[0]
+    const input = /^\d{2}:?\d{2}$/.test(text)
+      ? text
+      : formatClock("HH:mm", time.hour, time.minute)
+    return [{ value: input, id: "input" }].concat(
+      timeFormats(context, time.minute).map(function(format) {
+        return formatClock(format, time.hour, time.minute)
+      })
+    )
+  }
+  return [{ value: text, id: "range" }].concat(
+    timeRangeFormats(Object.assign({}, context, { parameters: ranges[0] }))
+  )
+}
+
+function readableClockFormats(context) {
+  return Array.from(new Set(readTimeFormats.concat(clockFormats(context))))
+}
+
+// The times the whole text can be
+function readTimes(context, text) {
+  const times = new Map()
+  const entered = parseTime({ input: text })
+  if (entered) times.set(entered.hour * 60 + entered.minute, entered)
+  for (const configured of readableClockFormats(context)) {
+    const format = configured.trim()
+    for (const reading of readFormat(format, text, 0)) {
+      const hour = hourOf(reading.values)
+      const minute = minuteOf(reading.values, format)
+      if (reading.end === text.length && hour < 24 && minute < 60 &&
+          isOffered(format, minute) &&
+          formatClock(format, hour, minute) === text) {
+        times.set(hour * 60 + minute, { hour: hour, minute: minute })
+      }
+    }
+  }
+  return Array.from(times.values())
+}
+
+// The ranges the whole text can be, only as `formatRange` writes them, in
+// minutes from 0:00
+function readTimeRanges(context, text) {
+  const clocks = readableClockFormats(context)
+  const separators = Array.from(new Set(
+    defaultRangeSeparators.concat(rangeSeparators(context))
+  )).filter(function(separator) { return text.includes(separator) })
+  const definitions = configuredFormats(context, "formerTimeRangeFormats", [])
+    .concat(formerDefaultRangeFormats)
+    .map(splitRangeFormat)
+    .filter(Boolean)
+    // With 30 minutes at either end, for 半 and 分 together
+    .concat(rangeDefinitions(clocks, separators, 30, 60))
+    .concat(rangeDefinitions(clocks, separators, 0, 30))
+  const ranges = new Map()
+  for (const parts of definitions) {
+    for (const first of readFormat(parts.start.trimStart(), text, 0)) {
+      if (!text.startsWith(parts.separator, first.end)) continue
+      const position = first.end + parts.separator.length
+      for (const last of readFormat(parts.end.trimEnd(), text, position)) {
+        // An hour written at one end only is the one of both
+        const startMinute = minuteOf(first.values, parts.start)
+        const endMinute = minuteOf(last.values, parts.end)
+        const start = hourOf(first.values, last.values) * 60 + startMinute
+        const end = hourOf(last.values, first.values) * 60 + endMinute
+        if (last.end === text.length && startMinute < 60 && endMinute < 60 &&
+            start < end && end <= 24 * 60 &&
+            (formatRange(parts, start, end) || "").trim() === text) {
+          ranges.set(start + "-" + end, { start: start, end: end })
+        }
+      }
+    }
+  }
+  return Array.from(ranges.values())
+}
+
+function hourOf(values, others) {
+  const other = others || {}
+  return Number(values.HH || values.H || other.HH || other.H)
+}
+
+// A format without the minute is for 30 minutes with 半, and for the hour
+// otherwise
+function minuteOf(values, format) {
+  return Number(values.mm || values.m || (format.includes("半") ? 30 : 0))
+}
+
+// Every way the text from `position` on begins as `format` writes it: the
+// text of each token, and where it ends. At most two for each token of one
+// letter, as the same token is the same text throughout
+function readFormat(format, text, position) {
+  let readings = [{ values: {}, end: position }]
+  format.split(/(HH|H|mm|m)/).forEach(function(part, index) {
+    const isToken = index % 2 === 1
+    readings = [].concat(...readings.map(function(reading) {
+      let parts = [part]
+      if (isToken) {
+        parts = reading.values[part]
+          ? [reading.values[part]]
+          : tokenTexts(part, text.slice(reading.end, reading.end + 2))
+      }
+      return parts.filter(function(value) {
+        return text.startsWith(value, reading.end)
+      }).map(function(value) {
+        return {
+          values: isToken
+            ? Object.assign({}, reading.values, { [part]: value })
+            : reading.values,
+          end: reading.end + value.length
+        }
+      })
+    }))
+  })
+  return readings
+}
+
+function tokenTexts(token, following) {
+  const patterns = token.length === 1 ? [/^\d/, /^[1-9]\d/] : [/^\d\d/]
+  return patterns.map(function(pattern) {
+    return (pattern.exec(following) || [])[0]
+  }).filter(Boolean)
+}
+
 // Every pair of these minutes within an hour and into the next one, as the
 // formats offered and the text they give depend on both ends
 const comparedRanges = [].concat(...[8, 9, 10].map(function(hour) {

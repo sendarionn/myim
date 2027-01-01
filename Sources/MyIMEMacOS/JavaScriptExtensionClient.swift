@@ -35,13 +35,48 @@ actor JavaScriptExtensionClient {
         let example: String
     }
 
-    /// Selected text that is a date
-    struct DateReconversion: Sendable {
-        /// The date as it is typed, which its formats are learned for
-        let input: String
-        /// The other formats of the date, without the selected text
-        let formats: [String]
+    /// Selected text that is a date, a time, a year of an era, or a range of
+    /// days or times
+    struct DateTimeReconversion: Sendable {
+        struct Format: Sendable {
+            let value: String
+            /// What a format of a range is learned by, never by its value
+            let preferenceID: String?
+        }
+
+        /// The value as it is typed, which its formats are learned for; nil
+        /// for a range
+        let input: String?
+        /// The other formats of the value, without the selected text
+        let formats: [Format]
     }
+
+    /// A bundled script reading selected text
+    private struct DateTimeReader {
+        let fileName: String
+        let functionName: String
+        /// An input the script runs for, with the text as a parameter;
+        /// `datetime.js` runs for any and takes the text itself
+        let input: String?
+    }
+
+    private static let dateReader = DateTimeReader(
+        fileName: "datetime.js",
+        functionName: "dateReconversion",
+        input: nil
+    )
+    private static let otherDateTimeReaders = [
+        DateTimeReader(
+            fileName: "time.js",
+            functionName: "timeReconversion",
+            input: "time"
+        ),
+        DateTimeReader(
+            fileName: "gengou.js",
+            functionName: "eraReconversion",
+            input: "gengou"
+        )
+    ]
 
     private static let disabledFileNamesDefaultsKey =
         "DisabledJavaScriptExtensionFileNames"
@@ -336,32 +371,80 @@ actor JavaScriptExtensionClient {
         }
     }
 
-    /// Keeps text that cannot be a date from waiting for `datetime.js`,
-    /// which alone decides whether it is one
-    nonisolated static func canBeDate(_ text: String) -> Bool {
-        text.count <= "YYYY/MM/DD".count
-            && text.first.map { $0.isASCII && $0.isNumber } == true
+    /// Keeps text that cannot be a date or time from waiting for the
+    /// scripts, which alone decide whether it is one: every value is written
+    /// with digits, except the first year of an era. The length is that of
+    /// the longest candidate taken from the scripts
+    nonisolated static func canBeDateTime(_ text: String) -> Bool {
+        text.utf16.count <= 256
+            && !text.contains(where: \.isNewline)
+            && (text.contains { $0.isASCII && $0.isNumber }
+                || text.contains("元年"))
     }
 
-    /// The date `datetime.js` reads in selected text, nil for any other
-    /// text. Only the bundled scripts are given the text, never the user's
-    func dateReconversion(of text: String) async -> DateReconversion? {
-        guard Self.isEnabled(fileName: "datetime.js"),
-              let directory = Self.builtInExtensionDirectory,
-              let candidates = await respond(
-                to: text,
-                timestamp: Date(),
-                settings: Self.formatSettings,
-                parameters: nil,
-                functionName: "dateReconversion",
-                standardDirectory: directory
-              )?.candidates,
-              let input = candidates.first, input.id == "input" else {
-            return nil
+    /// The date, time, year of an era or range the scripts read in selected
+    /// text, nil for any other text and where it can be more than one of
+    /// them. Only the bundled scripts are given the text, never the user's
+    func dateTimeReconversion(of text: String) async -> DateTimeReconversion? {
+        var reconversions: [DateTimeReconversion] = []
+        if Self.isEnabled(fileName: Self.dateReader.fileName) {
+            guard let candidates = await read(text, with: Self.dateReader)
+            else { return nil }
+            if let date = Self.reconversion(of: text, from: candidates) {
+                // Four digits are a date whenever they can be, such as 0901
+                if text.utf8.count == 4,
+                   text.utf8.allSatisfy({ (0x30...0x39).contains($0) }) {
+                    return date
+                }
+                reconversions.append(date)
+            }
         }
-        return DateReconversion(
-            input: input.value,
-            formats: candidates.dropFirst().map(\.value)
+        for reader in Self.otherDateTimeReaders
+        where Self.isEnabled(fileName: reader.fileName) {
+            // Without an answer it is not known to be the only value
+            guard let candidates = await read(text, with: reader)
+            else { return nil }
+            if let other = Self.reconversion(of: text, from: candidates) {
+                reconversions.append(other)
+            }
+        }
+        return reconversions.count == 1 ? reconversions[0] : nil
+    }
+
+    private func read(
+        _ text: String,
+        with reader: DateTimeReader
+    ) async -> [JavaScriptExtensionCandidate]? {
+        guard let directory = Self.builtInExtensionDirectory else { return nil }
+        return await respond(
+            to: reader.input ?? text,
+            timestamp: Date(),
+            settings: Self.formatSettings,
+            parameters: reader.input == nil ? nil : ["text": text],
+            functionName: reader.functionName,
+            standardDirectory: directory
+        )?.candidates
+    }
+
+    /// The first candidate says what was read, and the rest are its formats
+    private static func reconversion(
+        of text: String,
+        from candidates: [JavaScriptExtensionCandidate]
+    ) -> DateTimeReconversion? {
+        guard let read = candidates.first,
+              read.id == "input" || read.id == "range" else { return nil }
+        var seen: Set<String> = [text]
+        var formats: [DateTimeReconversion.Format] = []
+        for candidate in candidates.dropFirst()
+        where seen.insert(candidate.value).inserted {
+            formats.append(.init(
+                value: candidate.value,
+                preferenceID: candidate.preferenceID
+            ))
+        }
+        return DateTimeReconversion(
+            input: read.id == "input" ? read.value : nil,
+            formats: formats
         )
     }
 
