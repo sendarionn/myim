@@ -4,6 +4,7 @@ import MyIMECore
 import CoreServices
 import NaturalLanguage
 import OSLog
+import UniformTypeIdentifiers
 
 @objc(MyIMEInputController)
 final class InputController: IMKInputController {
@@ -29,6 +30,12 @@ final class InputController: IMKInputController {
     }
 
     private static let featureSettings = InputFeatureSettings()
+    /// Read once, and replaced when the settings change
+    private static var applicationExclusions = featureSettings
+        .applicationExclusions
+    private static let applicationExclusionsDidChange = Notification.Name(
+        "myim.applicationExclusionsDidChange"
+    )
     private static let maximumCandidateCount = 4
     private static let initialFuzzyCandidateCount = 4
     /// Gap between the input line and the candidate panel below it
@@ -255,6 +262,9 @@ final class InputController: IMKInputController {
     private var lastKeyDownTime: TimeInterval = 0
     private var activeInputClient: Any?
     private var activePageObserver: NSObjectProtocol?
+    private var applicationExclusionObserver: NSObjectProtocol?
+    /// What is turned off in the application of this input, as last followed
+    private var disabledFeatures: Set<ApplicationFeature> = []
     /// The page in front when the next input last looked; another page
     /// does not continue what was committed on this one
     private var lastNextInputPageState: ActivePageTracker.State?
@@ -438,6 +448,7 @@ final class InputController: IMKInputController {
             bundleIdentifier: (inputClient as? IMKTextInput)?
                 .bundleIdentifier()
         )
+        disabledFeatures = currentlyDisabledFeatures
         previewWindow.onInteractionBegan = { [weak self] in
             self?.trace(
                 "externalPanel.interaction",
@@ -472,9 +483,24 @@ final class InputController: IMKInputController {
         ) { [weak self] _ in
             self?.followActivePageChange()
         }
+        applicationExclusionObserver = NotificationCenter.default.addObserver(
+            forName: Self.applicationExclusionsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            // Only the input in use has anything shown in its text
+            self.followApplicationExclusions(
+                client: Self.activeController === self
+                    ? self.activeInputClient : nil
+            )
+        }
     }
 
     deinit {
+        if let applicationExclusionObserver {
+            NotificationCenter.default.removeObserver(applicationExclusionObserver)
+        }
         if let activePageObserver {
             NotificationCenter.default.removeObserver(activePageObserver)
         }
@@ -866,8 +892,12 @@ final class InputController: IMKInputController {
             return true
         }
 
+        // Where the panel is turned off, the key opens only the page of a
+        // bookmark being previewed
         if isOpenExternalInformationShortcut(event),
-           !inputBuffer.isEmpty {
+           !inputBuffer.isEmpty,
+           !isDisabledInApplication(.externalInformation)
+            || bookmarkPreviewURL != nil {
             if !previewWindow.openDisplayedPageInDefaultBrowser() {
                 NSSound.beep()
             }
@@ -1685,6 +1715,9 @@ final class InputController: IMKInputController {
                 Set(featureSettings.translationTargetLanguages.map(\.identifier))
             },
             useTranslationLanguage: { useTranslationLanguage($0, $1) },
+            applicationExclusions: { applicationExclusions },
+            setApplicationExclusions: { setApplicationExclusions($0) },
+            addApplications: { addApplications() },
             systemDictionaryNames: { names in
                 featureSettings.systemDictionaryNames {
                     let available = Set(names)
@@ -1712,6 +1745,57 @@ final class InputController: IMKInputController {
             clearNextInputHistory: { clearNextInputPredictionHistory() },
             showStatus: { showStatus() }
         )
+    }
+
+    private static func setApplicationExclusions(
+        _ exclusions: ApplicationExclusionList
+    ) {
+        guard exclusions != applicationExclusions else { return }
+        applicationExclusions = exclusions
+        featureSettings.applicationExclusions = exclusions
+        NotificationCenter.default.post(
+            name: applicationExclusionsDidChange,
+            object: nil
+        )
+    }
+
+    private static func addApplications() {
+        let panel = NSOpenPanel()
+        panel.title = "アプリを追加"
+        panel.prompt = "追加"
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = FileManager.default.urls(
+            for: .applicationDirectory,
+            in: .localDomainMask
+        ).first
+        settingsWindowPresenter.run(panel) { response in
+            guard response == .OK else { return }
+            var exclusions = applicationExclusions
+            var unidentified: [String] = []
+            for url in panel.urls {
+                let displayName = FileManager.default.displayName(atPath: url.path)
+                let name = displayName.hasSuffix(".app")
+                    ? String(displayName.dropLast(4))
+                    : displayName
+                guard let bundleIdentifier = Bundle(url: url)?.bundleIdentifier else {
+                    unidentified.append(name)
+                    continue
+                }
+                exclusions.add(ApplicationExclusion(
+                    bundleIdentifier: bundleIdentifier,
+                    name: name
+                ))
+            }
+            setApplicationExclusions(exclusions)
+            settingsWindowPresenter.model.refresh(.applications)
+            guard !unidentified.isEmpty else { return }
+            let alert = NSAlert()
+            alert.messageText = "\(unidentified.joined(separator: "、"))の追加失敗"
+            alert.informativeText = "Bundle IDなし"
+            alert.addButton(withTitle: "閉じる")
+            alert.runModal()
+        }
     }
 
     private static func importSKKDictionaries() {
@@ -2087,6 +2171,9 @@ final class InputController: IMKInputController {
         inputSession.activate(sessionGeneration: activation.globalGeneration)
         followReactivationWhileReopening(client: sender)
         endInformationPanelWorkOnReturn()
+        // Anything still shown belongs to the input before, not to this
+        // client
+        followApplicationExclusions(client: nil)
         Self.activeController = self
         // The keys taken for a time input elsewhere are not taken here
         if let owner = Self.timePanelController, owner !== self {
@@ -2742,6 +2829,13 @@ final class InputController: IMKInputController {
             [.command, .control, .option, .shift]
         )
         if flags == [.shift] {
+            // Only the candidates turned off could take it with nothing typed
+            if inputBuffer.isEmpty,
+               !nextInputCandidateCoordinator.hasCandidates,
+               isDisabledInApplication(.nextInput)
+                || isDisabledInApplication(.fuzzyCandidate) {
+                return false
+            }
             return true
         }
         if inputBuffer.isEmpty {
@@ -7666,7 +7760,7 @@ final class InputController: IMKInputController {
         // conversion holds its letters in lower case for converting
         let englishCandidates = englishCompletions(for: skkTypedText ?? conversionReading)
         englishDuration = performanceClock.now - englishStart
-        let contextualCandidates = Self.diagnosticConfiguration.enables(.nextInput)
+        let contextualCandidates = isEnabled(.nextInput)
             && followActivePage().availability == .available
             ? nextInputCandidateCoordinator.candidatesAfterLastInput(
                 limit: NextInputPredictionModel.maximumFollowersPerContext
@@ -7846,7 +7940,7 @@ final class InputController: IMKInputController {
     private func updateFuzzyCandidatesIfNeeded() {
         // An SKK conversion says what it converts; Shift-Tab goes back
         // through its candidates
-        guard Self.diagnosticConfiguration.enables(.fuzzyCandidate),
+        guard isEnabled(.fuzzyCandidate),
               skkComposition == nil,
               !fuzzyQuery.isEmpty else {
             candidateSearchCoordinator.cancel(.fuzzy)
@@ -7928,7 +8022,8 @@ final class InputController: IMKInputController {
             },
             validate: { [weak self] in
                 guard let self else { return false }
-                return self.fuzzyQuery == query
+                return self.isEnabled(.fuzzyCandidate)
+                    && self.fuzzyQuery == query
                     && self.acceptsAsyncResult(
                         asyncSnapshot,
                         source: "fuzzy",
@@ -8613,7 +8708,7 @@ final class InputController: IMKInputController {
         if case .fuzzy = destination {
             candidateSearchCoordinator.cancel(.fuzzy)
         }
-        let enabled = Self.diagnosticConfiguration.enables(.translation)
+        let enabled = isEnabled(.translation)
         let direction = enabled
             ? translationDirection(for: source, sources: sources, languageIdentifier: languageIdentifier)
             : nil
@@ -8642,7 +8737,7 @@ final class InputController: IMKInputController {
             currentCandidateModels.indices.contains($0) ? currentCandidateModels[$0] : nil
         }
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self else { return false }
+            guard let self, self.isEnabled(.translation) else { return false }
             let selectionMatches: Bool
             switch destination {
             case .standard:
@@ -9877,10 +9972,12 @@ final class InputController: IMKInputController {
         )
 
         let markedRange = textClient.markedRange()
-        let beginsAfterLineBreak = inputBeginsAfterLineBreak(
-            textClient,
-            markedRange: markedRange
-        )
+        // Asked of the application only for the next input
+        let beginsAfterLineBreak = !isDisabledInApplication(.nextInput)
+            && inputBeginsAfterLineBreak(
+                textClient,
+                markedRange: markedRange
+            )
         let replacementRange = CandidateCommitReplacementRange.resolve(
             markedRange: markedRange,
             hasActiveComposition: replacingMarkedText || !inputBuffer.isEmpty
@@ -10160,8 +10257,8 @@ final class InputController: IMKInputController {
             nextInputCandidateCoordinator.breakSequence()
             return
         }
-        // On an excluded page, or one not told yet, nothing is offered or
-        // learned, as with the next input turned off
+        // In an application or on a page without the next input, or on a
+        // page not told yet, nothing is offered or learned
         let pageAvailability = followActivePage().availability
         guard pageAvailability == .available else {
             // Which page it was is not logged
@@ -10279,6 +10376,11 @@ final class InputController: IMKInputController {
     /// app inserts it after the key returns, so the offer is shown at the
     /// insertion point it moves to
     private func followPastedText(client sender: Any) {
+        // The pasteboard is read only for the offer
+        guard !isDisabledInApplication(.nextInput) else {
+            closingBracketTracker.reset()
+            return
+        }
         guard let pasted = NSPasteboard.general.string(forType: .string),
               !pasted.isEmpty else {
             // An unknown paste may have filled the bracket, so no offer
@@ -10326,9 +10428,100 @@ final class InputController: IMKInputController {
         }
     }
 
+    /// What is turned off in the application of the input session. An
+    /// application that is not known has nothing turned off
+    private var currentlyDisabledFeatures: Set<ApplicationFeature> {
+        Self.applicationExclusions.disabledFeatures(
+            in: lifecycleCoordinator.clientBundleIdentifier
+        )
+    }
+
+    private func isDisabledInApplication(_ feature: ApplicationFeature) -> Bool {
+        currentlyDisabledFeatures.contains(feature)
+    }
+
+    /// Whether the feature works in this input at all; its own conditions
+    /// come on top
+    private func isEnabled(_ feature: ApplicationFeature) -> Bool {
+        Self.diagnosticConfiguration.enables(feature.diagnosticFeature)
+            && !isDisabledInApplication(feature)
+    }
+
+    /// After the settings or the application changed: ends what was turned
+    /// off and leaves the rest as it is. What was turned on again starts
+    /// with the next input, so nothing ended is brought back. `inputClient`
+    /// is where what was selected is taken back from the text
+    private func followApplicationExclusions(client inputClient: Any?) {
+        let previous = disabledFeatures
+        let current = currentlyDisabledFeatures
+        guard current != previous else { return }
+        disabledFeatures = current
+        let ended = current.subtracting(previous)
+
+        if current.contains(.nextInput) != previous.contains(.nextInput) {
+            // What is typed while it is off does not follow or lead to
+            // anything typed while it is on
+            candidateSearchCoordinator.cancel(.nextInputExtension)
+            if nextInputCandidateCoordinator.hasCandidates {
+                dismissNextInputCandidates(clearMarkedTextIn: inputClient)
+            }
+            nextInputCandidateCoordinator.breakSequence()
+            closingBracketTracker.reset()
+        }
+        if ended.contains(.translation) {
+            if let inputClient, translationCandidateSession.selection != nil {
+                _ = returnFromTranslationCandidates(client: inputClient)
+            }
+            clearSessionTranslationCandidates()
+        }
+        if ended.contains(.fuzzyCandidate) {
+            if let inputClient, selectedFuzzyCandidateIndex != nil {
+                _ = returnToStandardCandidateSelection(client: inputClient)
+            }
+            cancelFuzzyCandidateSearch()
+            candidateSearchCoordinator.cancel(.fuzzyIndexBuild)
+            fuzzyCandidateSession.reset()
+            secondaryCandidatePanel.hide()
+            // It would open its corrected candidates again
+            recentCommit = nil
+        } else if previous.contains(.fuzzyCandidate),
+                  !current.contains(.fuzzyCandidate) {
+            rebuildFuzzyConversionEngine()
+        }
+        if ended.contains(.externalInformation)
+            || ended.contains(.systemDictionary) {
+            followInformationPanelExclusion(showsAgain: inputClient != nil)
+        }
+        updateCandidateDeletionShortcutCapture()
+        realignBookmarkPanel()
+    }
+
+    /// The dictionary and external information are placed and shown
+    /// together, so the one still used is shown again on its own. The page
+    /// of a bookmark in the same panel is not theirs and stays
+    private func followInformationPanelExclusion(showsAgain: Bool) {
+        guard bookmarkPreviewURL == nil else { return }
+        let wasShown = previewWindow.isVisible
+            || candidateSearchCoordinator.query(for: .dictionaryDefinition) != nil
+        candidateSearchCoordinator.cancel(.dictionaryDefinition)
+        // Also ends one waiting to be shown
+        if wasShown || !inputBuffer.isEmpty
+            || nextInputCandidateCoordinator.selectedIndex != nil {
+            previewWindow.hide()
+        }
+        guard showsAgain, wasShown else { return }
+        if let candidate = nextInputCandidateCoordinator.selectedCandidate
+            ?? fuzzyCandidateSession.selectedCandidate?.storageText {
+            showPreview(for: candidate)
+        } else {
+            refreshExperimentalPreview()
+        }
+    }
+
     /// The page in front, as the next input sees it. On a page other than
     /// the last one, what was committed before does not lead on, and the
-    /// brackets opened there are not closed here
+    /// brackets opened there are not closed here. In an application without
+    /// the next input, no page makes it available
     @discardableResult
     private func followActivePage() -> (
         availability: NextInputPageAvailability,
@@ -10345,7 +10538,9 @@ final class InputController: IMKInputController {
         }
         lastNextInputPageState = state
         return (
-            NextInputPageAvailability(state: state),
+            isDisabledInApplication(.nextInput)
+                ? .excluded
+                : NextInputPageAvailability(state: state),
             changed
         )
     }
@@ -11024,13 +11219,12 @@ final class InputController: IMKInputController {
             return
         }
         // Nothing is looked up while no page is used
-        let url = Self.diagnosticConfiguration.enables(.externalInformationPanel)
+        let url = isEnabled(.externalInformation)
             && !isTypingInGoogleMaps
             ? JavaScriptExtensionConfiguration.externalInformationURL(project: "")
                 .flatMap { try? SearchURLTemplate($0).url(for: candidate) }
             : nil
-        let dictionaryLookupEnabled = Self.diagnosticConfiguration
-            .enables(.dictionaryPanel)
+        let dictionaryLookupEnabled = isEnabled(.systemDictionary)
         guard url != nil || dictionaryLookupEnabled else {
             candidateSearchCoordinator.cancel(.dictionaryDefinition)
             previewWindow.hide()
@@ -11086,11 +11280,12 @@ final class InputController: IMKInputController {
             },
             validate: { [weak self] in
                 guard let self else { return false }
-                return self.acceptsAsyncResult(
-                    asyncSnapshot,
-                    source: "dictionaryLookup",
-                    sender: self.client()
-                )
+                return self.isEnabled(.systemDictionary)
+                    && self.acceptsAsyncResult(
+                        asyncSnapshot,
+                        source: "dictionaryLookup",
+                        sender: self.client()
+                    )
             },
             apply: { [weak self] definitions in
                 guard let self else { return }
@@ -11151,6 +11346,8 @@ final class InputController: IMKInputController {
     private func rebuildFuzzyConversionEngine() {
         cancelFuzzyCandidateSearch()
         candidateSearchCoordinator.cancel(.fuzzyIndexBuild)
+        // Built when it is turned on again
+        guard !isDisabledInApplication(.fuzzyCandidate) else { return }
         let userEntries = userDictionaryStore.entries
         let refreshSnapshot = currentInputSessionSnapshot()
         candidateSearchCoordinator.start(

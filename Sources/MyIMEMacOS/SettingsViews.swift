@@ -71,6 +71,7 @@ struct SettingsDetail: View {
         switch item {
         case .translation: TranslationSettingsView(model: model)
         case .shortcuts: ShortcutSettingsView(model: model)
+        case .applications: ApplicationSettingsView(model: model)
         case .systemDictionaries: SystemDictionarySettingsView(model: model)
         case .skkDictionaries: SKKDictionarySettingsView(model: model)
         case .candidateFilter: CandidateFilterSettingsView(model: model)
@@ -153,6 +154,63 @@ private struct TranslationSettingsView: View {
             get: { model.translationLanguages.contains(language.identifier) },
             set: { model.useTranslationLanguage(language.identifier, $0) }
         )
+    }
+}
+
+private struct ApplicationSettingsView: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section {
+                SettingsActionRow(
+                    title: "新しいアプリ",
+                    action: "追加",
+                    perform: model.actions.addApplications
+                )
+            }
+            ForEach(model.applicationExclusions.applications) { application in
+                Section {
+                    row(application)
+                    LabeledContent("無効にする機能") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(ApplicationFeature.allCases) {
+                                toggle($0, in: application)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func row(_ application: ApplicationExclusion) -> some View {
+        HStack(spacing: 8) {
+            Image(nsImage: model.applicationIcon(application.id))
+                .resizable()
+                .frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+            SettingsActionRow(
+                title: application.name,
+                action: "登録解除"
+            ) {
+                model.releaseFocus()
+                model.removeApplication(application.id)
+            }
+        }
+    }
+
+    private func toggle(
+        _ feature: ApplicationFeature,
+        in application: ApplicationExclusion
+    ) -> some View {
+        Toggle(feature.title, isOn: Binding(
+            get: { model.disables(feature, in: application.id) },
+            set: { model.disable(feature, in: application.id, $0) }
+        ))
+        .toggleStyle(.checkbox)
+        .accessibilityLabel("\(application.name)で\(feature.title)を無効にする")
     }
 }
 

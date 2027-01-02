@@ -1,9 +1,11 @@
-import Foundation
+import AppKit
 import MyIMECore
+import UniformTypeIdentifiers
 
 enum SettingsItem: Int, CaseIterable, Identifiable {
     case translation
     case shortcuts
+    case applications
     case systemDictionaries
     case skkDictionaries
     case candidateFilter
@@ -22,6 +24,7 @@ enum SettingsItem: Int, CaseIterable, Identifiable {
         switch self {
         case .translation: "翻訳先言語"
         case .shortcuts: "ショートカットキー"
+        case .applications: "アプリ別設定"
         case .systemDictionaries: "macOS辞書"
         case .skkDictionaries: "SKK辞書"
         case .candidateFilter: "候補フィルター"
@@ -40,6 +43,7 @@ enum SettingsItem: Int, CaseIterable, Identifiable {
         switch self {
         case .translation: "globe"
         case .shortcuts: "keyboard"
+        case .applications: "macwindow"
         case .systemDictionaries: "character.book.closed"
         case .skkDictionaries: "books.vertical"
         case .candidateFilter: "line.3.horizontal.decrease.circle"
@@ -55,6 +59,18 @@ enum SettingsItem: Int, CaseIterable, Identifiable {
     }
 }
 
+extension ApplicationFeature {
+    var title: String {
+        switch self {
+        case .nextInput: "次入力候補"
+        case .fuzzyCandidate: "曖昧候補"
+        case .translation: "翻訳候補"
+        case .externalInformation: "外部情報パネル"
+        case .systemDictionary: "macOS辞書パネル"
+        }
+    }
+}
+
 /// What the settings show. It lives as long as myim and is read again when
 /// an item is shown, so the views are updated and never rebuilt, and the
 /// item on display and the scroll positions stay
@@ -63,6 +79,10 @@ final class SettingsModel: ObservableObject {
     struct Actions {
         let translationLanguageIdentifiers: () -> Set<String>
         let useTranslationLanguage: (String, Bool) -> Void
+        let applicationExclusions: () -> ApplicationExclusionList
+        let setApplicationExclusions: (ApplicationExclusionList) -> Void
+        /// Asks for the applications and registers them
+        let addApplications: () -> Void
         /// Given the names macOS has
         let systemDictionaryNames: ([String]) -> [String]
         let systemDictionaryOrder: () -> [String]
@@ -115,6 +135,8 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var translationLanguages: Set<String> = []
     @Published private(set) var unpreparedLanguages: [UnpreparedLanguage] = []
     @Published private(set) var shortcutRevision = 0
+    @Published private(set) var applicationExclusions = ApplicationExclusionList()
+    @Published private var applicationIcons: [String: NSImage] = [:]
     @Published private var availableSystemDictionaries: [String] = []
     @Published private(set) var systemDictionaryDescriptions: [String: String] = [:]
     /// Also those macOS does not have now
@@ -167,6 +189,13 @@ final class SettingsModel: ObservableObject {
             checkLanguages()
         case .shortcuts:
             shortcutRevision += 1
+        case .applications:
+            applicationExclusions = actions.applicationExclusions()
+            applicationIcons = applicationExclusions.applications.reduce(
+                into: [:]
+            ) { icons, application in
+                icons[application.id] = Self.icon(of: application.id)
+            }
         case .systemDictionaries:
             if availableSystemDictionaries.isEmpty {
                 let provider = SystemDictionaryDefinitionProvider()
@@ -247,6 +276,39 @@ final class SettingsModel: ObservableObject {
             self?.unpreparedLanguages = unprepared
         }
 #endif
+    }
+
+    // MARK: Applications
+
+    /// The general icon of applications for one macOS does not find
+    func applicationIcon(_ bundleIdentifier: String) -> NSImage {
+        applicationIcons[bundleIdentifier]
+            ?? NSWorkspace.shared.icon(for: .applicationBundle)
+    }
+
+    func disables(_ feature: ApplicationFeature, in bundleIdentifier: String) -> Bool {
+        applicationExclusions.disabledFeatures(in: bundleIdentifier)
+            .contains(feature)
+    }
+
+    func disable(
+        _ feature: ApplicationFeature,
+        in bundleIdentifier: String,
+        _ isDisabled: Bool
+    ) {
+        applicationExclusions.setDisabled(isDisabled, feature, in: bundleIdentifier)
+        actions.setApplicationExclusions(applicationExclusions)
+    }
+
+    func removeApplication(_ bundleIdentifier: String) {
+        applicationExclusions.remove(bundleIdentifier)
+        actions.setApplicationExclusions(applicationExclusions)
+    }
+
+    private static func icon(of bundleIdentifier: String) -> NSImage? {
+        NSWorkspace.shared
+            .urlForApplication(withBundleIdentifier: bundleIdentifier)
+            .map { NSWorkspace.shared.icon(forFile: $0.path) }
     }
 
     // MARK: macOS dictionaries

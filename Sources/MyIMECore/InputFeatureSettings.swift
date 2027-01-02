@@ -1,8 +1,8 @@
 import Foundation
 
 /// What the user agreed to and what the features use. The features
-/// themselves have no switches; values earlier versions saved for them are
-/// not read
+/// themselves have no switches but those of each application; values earlier
+/// versions saved for them are not read
 public struct InputFeatureSettings {
     private enum Key {
         static let translationLanguages = "TranslationTargetLanguages"
@@ -15,6 +15,7 @@ public struct InputFeatureSettings {
         static let passwordInputSourceRecovery =
             "PasswordInputSourceRecoveryEnabled"
         static let disabledImportedDictionaries = "DisabledImportedDictionaries"
+        static let applicationExclusions = "ApplicationExclusions"
         static let selectionBracketClipboard = "SelectionBracketClipboardEnabled"
         static let selectionReconversionClipboard =
             "SelectionReconversionClipboardEnabled"
@@ -130,6 +131,24 @@ public struct InputFeatureSettings {
             disabled.sorted(),
             forKey: Key.disabledImportedDictionaries
         )
+    }
+
+    /// The features turned off in the applications registered; none until
+    /// the user registers one
+    public var applicationExclusions: ApplicationExclusionList {
+        get {
+            ApplicationExclusionList(
+                propertyList: defaults.array(
+                    forKey: Key.applicationExclusions
+                ) ?? []
+            )
+        }
+        nonmutating set {
+            defaults.set(
+                newValue.propertyList,
+                forKey: Key.applicationExclusions
+            )
+        }
     }
 
     private func consent(_ key: String) -> Bool? {
