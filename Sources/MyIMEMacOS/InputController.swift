@@ -1692,7 +1692,8 @@ final class InputController: IMKInputController {
                         .filter { available.contains($0) }
                 }
             },
-            setSystemDictionaryNames: { setSystemDictionaryNames($0) },
+            systemDictionaryOrder: { featureSettings.systemDictionaryOrder },
+            setSystemDictionaries: { setSystemDictionaries($0) },
             importedDictionaries: {
                 ImportedDictionaryChecklist.items(
                     dictionaries: sharedImportedDictionaryRuntime.dictionaries,
@@ -2347,8 +2348,11 @@ final class InputController: IMKInputController {
         }
     }
 
-    private static func setSystemDictionaryNames(_ names: [String]) {
-        featureSettings.setSystemDictionaryNames(names)
+    private static func setSystemDictionaries(
+        _ checklist: SystemDictionaryChecklist
+    ) {
+        featureSettings.systemDictionaryOrder = checklist.order
+        featureSettings.setSystemDictionaryNames(checklist.usedNames)
         settingsController?.followSystemDictionaryChange()
     }
 

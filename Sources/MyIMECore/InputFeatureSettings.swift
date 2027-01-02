@@ -8,6 +8,7 @@ public struct InputFeatureSettings {
         static let translationLanguages = "TranslationTargetLanguages"
         static let legacyTranslationLanguage = "DefaultTranslationLanguage"
         static let systemDictionaryNames = "SystemDictionaryNames"
+        static let systemDictionaryOrder = "SystemDictionaryOrder"
         /// Emoji among the conversion candidates, which the emoji panel
         /// took over
         static let retiredEmojiCandidates = "EmojiCandidatesEnabled"
@@ -101,6 +102,15 @@ public struct InputFeatureSettings {
 
     public func setSystemDictionaryNames(_ names: [String]) {
         defaults.set(names, forKey: Key.systemDictionaryNames)
+    }
+
+    /// The order of the list in the settings, used or not; empty until it
+    /// is first changed
+    public var systemDictionaryOrder: [String] {
+        get { defaults.stringArray(forKey: Key.systemDictionaryOrder) ?? [] }
+        nonmutating set {
+            defaults.set(newValue, forKey: Key.systemDictionaryOrder)
+        }
     }
 
     public var disabledImportedDictionaryFilenames: Set<String> {

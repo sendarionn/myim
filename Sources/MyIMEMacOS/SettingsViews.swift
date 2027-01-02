@@ -160,77 +160,69 @@ private struct SystemDictionarySettingsView: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
-        let used = model.usedSystemDictionaries
-        let unused = model.unusedSystemDictionaries
-        Form {
-            if model.availableSystemDictionaries.isEmpty {
+        let names = model.systemDictionaries
+        // A List, whose rows can be dragged
+        List {
+            if names.isEmpty {
                 Text("利用可能な辞書なし").foregroundColor(.secondary)
             }
-            if !used.isEmpty {
-                Section("使用中（表示順）") {
-                    ForEach(used, id: \.self) { name in
-                        HStack {
-                            nameText(name)
-                            Spacer()
-                            moveButton("上へ", "chevron.up", name, by: -1)
-                                .disabled(name == used.first)
-                            moveButton("下へ", "chevron.down", name, by: 1)
-                                .disabled(name == used.last)
-                            Button("除外") {
-                                model.releaseFocus()
-                                model.useSystemDictionary(name, false)
-                            }
-                            .accessibilityLabel("\(name)を除外")
-                        }
-                    }
-                }
+            ForEach(names, id: \.self) {
+                SystemDictionaryRow(model: model, name: $0)
             }
-            if !unused.isEmpty {
-                Section("未使用") {
-                    ForEach(unused, id: \.self) { name in
-                        HStack {
-                            nameText(name)
-                            Spacer()
-                            Button("追加") {
-                                model.releaseFocus()
-                                model.useSystemDictionary(name, true)
-                            }
-                            .accessibilityLabel("\(name)を追加")
-                        }
-                    }
-                }
+            .onMove { source, offset in
+                var names = names
+                names.move(fromOffsets: source, toOffset: offset)
+                model.reorderSystemDictionaries(names)
             }
         }
-        .formStyle(.grouped)
+        .listStyle(.inset)
     }
+}
 
-    private func nameText(_ name: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(name)
-            Text(model.systemDictionaryDescriptions[name] ?? "辞書")
-                .font(.caption)
+/// Observes the model itself, so that a row whose name is the same is still
+/// updated. It has no content shape or gesture of its own, which could come
+/// between the mouse and the checkbox or the dragging by the list
+private struct SystemDictionaryRow: View {
+    @ObservedObject var model: SettingsModel
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Toggle(name, isOn: Binding(
+                get: { model.usesSystemDictionary(name) },
+                set: { model.useSystemDictionary(name, $0) }
+            ))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            // In place of dragging with assistive technologies
+            .accessibilityAction(named: "上へ") { move(by: -1) }
+            .accessibilityAction(named: "下へ") { move(by: 1) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(name)
+                    .accessibilityHidden(true)
+                Text(model.systemDictionaryDescriptions[name] ?? "辞書")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            // Dragged by the list, as the rest of the row
+            Image(systemName: "line.3.horizontal")
                 .foregroundColor(.secondary)
-                .lineLimit(1)
+                .accessibilityHidden(true)
         }
+        .padding(.vertical, 4)
     }
 
-    private func moveButton(
-        _ title: String,
-        _ symbolName: String,
-        _ name: String,
-        by offset: Int
-    ) -> some View {
-        Button {
-            model.moveSystemDictionary(name, by: offset)
-        } label: {
-            Image(systemName: symbolName)
-        }
-        .buttonStyle(.borderless)
-        .help(title)
-        .accessibilityLabel("\(name)を\(title)")
+    private func move(by offset: Int) {
+        var names = model.systemDictionaries
+        guard let index = names.firstIndex(of: name),
+              names.indices.contains(index + offset) else { return }
+        names.swapAt(index, index + offset)
+        model.reorderSystemDictionaries(names)
     }
 }
 
@@ -246,34 +238,34 @@ private struct SKKDictionarySettingsView: View {
                     perform: model.actions.importSKKDictionaries
                 )
             }
-            section("使用中", action: "除外", isEnabled: true)
-            section("未使用", action: "追加", isEnabled: false)
+            if !model.importedDictionaries.isEmpty {
+                Section {
+                    ForEach(model.importedDictionaries, id: \.filename) {
+                        row($0)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
     }
 
-    @ViewBuilder
-    private func section(
-        _ title: String,
-        action: String,
-        isEnabled: Bool
-    ) -> some View {
-        let dictionaries = model.importedDictionaries
-            .filter { $0.isEnabled == isEnabled }
-        if !dictionaries.isEmpty {
-            Section(title) {
-                ForEach(dictionaries, id: \.filename) { dictionary in
-                    SettingsActionRow(
-                        title: dictionary.filename.hasSuffix(".tsv")
-                            ? String(dictionary.filename.dropLast(4))
-                            : dictionary.filename,
-                        action: action
-                    ) {
-                        model.releaseFocus()
-                        model.useImportedDictionary(dictionary.filename, !isEnabled)
-                    }
-                }
+    private func row(_ dictionary: ImportedDictionaryChecklistItem) -> some View {
+        let filename = dictionary.filename
+        let name = filename.hasSuffix(".tsv")
+            ? String(filename.dropLast(4))
+            : filename
+        return HStack {
+            Toggle(isOn: Binding(
+                get: { model.usesImportedDictionary(filename) },
+                set: { model.useImportedDictionary(filename, $0) }
+            )) {
+                Text(name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(name)
             }
+            .toggleStyle(.checkbox)
+            Spacer(minLength: 0)
         }
     }
 }

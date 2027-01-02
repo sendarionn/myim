@@ -65,7 +65,8 @@ final class SettingsModel: ObservableObject {
         let useTranslationLanguage: (String, Bool) -> Void
         /// Given the names macOS has
         let systemDictionaryNames: ([String]) -> [String]
-        let setSystemDictionaryNames: ([String]) -> Void
+        let systemDictionaryOrder: () -> [String]
+        let setSystemDictionaries: (SystemDictionaryChecklist) -> Void
         let importedDictionaries: () -> [ImportedDictionaryChecklistItem]
         let useImportedDictionary: (String, Bool) -> Void
         let importSKKDictionaries: () -> Void
@@ -114,10 +115,14 @@ final class SettingsModel: ObservableObject {
     @Published private(set) var translationLanguages: Set<String> = []
     @Published private(set) var unpreparedLanguages: [UnpreparedLanguage] = []
     @Published private(set) var shortcutRevision = 0
-    @Published private(set) var availableSystemDictionaries: [String] = []
+    @Published private var availableSystemDictionaries: [String] = []
     @Published private(set) var systemDictionaryDescriptions: [String: String] = [:]
-    /// As saved, also those macOS does not have now
-    @Published private var savedSystemDictionaries: [String] = []
+    /// Also those macOS does not have now
+    @Published private var systemDictionaryChecklist = SystemDictionaryChecklist(
+        available: [],
+        used: [],
+        savedOrder: []
+    )
     @Published private(set) var importedDictionaries: [ImportedDictionaryChecklistItem] = []
     @Published private(set) var idsDownloadDate: Date?
     @Published var isDownloadingIDS = false
@@ -168,8 +173,11 @@ final class SettingsModel: ObservableObject {
                 availableSystemDictionaries = provider.availableDictionaryNames()
                 systemDictionaryDescriptions = provider.contentDescriptions()
             }
-            savedSystemDictionaries = actions
-                .systemDictionaryNames(availableSystemDictionaries)
+            systemDictionaryChecklist = SystemDictionaryChecklist(
+                available: availableSystemDictionaries,
+                used: actions.systemDictionaryNames(availableSystemDictionaries),
+                savedOrder: actions.systemDictionaryOrder()
+            )
         case .skkDictionaries:
             importedDictionaries = actions.importedDictionaries()
         case .candidateFilter:
@@ -243,38 +251,31 @@ final class SettingsModel: ObservableObject {
 
     // MARK: macOS dictionaries
 
-    /// In the order they are shown
-    var usedSystemDictionaries: [String] {
-        savedSystemDictionaries.filter(availableSystemDictionaries.contains)
+    /// Those macOS has, used or not, in the order of the list
+    var systemDictionaries: [String] {
+        systemDictionaryChecklist.order.filter(availableSystemDictionaries.contains)
     }
 
-    var unusedSystemDictionaries: [String] {
-        availableSystemDictionaries.filter { !savedSystemDictionaries.contains($0) }
+    func usesSystemDictionary(_ name: String) -> Bool {
+        systemDictionaryChecklist.isUsed(name)
     }
 
     func useSystemDictionary(_ name: String, _ isUsed: Bool) {
-        var names = usedSystemDictionaries.filter { $0 != name }
-        if isUsed { names.append(name) }
-        saveSystemDictionaries(names)
+        systemDictionaryChecklist.setUsed(name, isUsed)
+        actions.setSystemDictionaries(systemDictionaryChecklist)
     }
 
-    func moveSystemDictionary(_ name: String, by offset: Int) {
-        var names = usedSystemDictionaries
-        guard let index = names.firstIndex(of: name),
-              names.indices.contains(index + offset) else { return }
-        names.swapAt(index, index + offset)
-        saveSystemDictionaries(names)
-    }
-
-    private func saveSystemDictionaries(_ names: [String]) {
-        let missing = savedSystemDictionaries.filter {
-            !availableSystemDictionaries.contains($0)
-        }
-        actions.setSystemDictionaryNames(names + missing)
-        refresh(.systemDictionaries)
+    func reorderSystemDictionaries(_ names: [String]) {
+        guard names != systemDictionaries else { return }
+        systemDictionaryChecklist.reorder(names)
+        actions.setSystemDictionaries(systemDictionaryChecklist)
     }
 
     // MARK: Others
+
+    func usesImportedDictionary(_ filename: String) -> Bool {
+        importedDictionaries.contains { $0.filename == filename && $0.isEnabled }
+    }
 
     func useImportedDictionary(_ filename: String, _ isUsed: Bool) {
         actions.useImportedDictionary(filename, isUsed)
